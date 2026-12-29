@@ -9,7 +9,7 @@ This repository contains only the Russian translation by the Nirosystem team: no
 
 ## What is translated
 
-- The whole in-game UI: settings, hub, boards, orders, notifications, tooltips, search.
+- The whole in-game UI: settings, hub, boards, orders, notifications, tooltips, search (the translation dictionary currently contains approximately 6,900 entries.).
 - Corps board ("Orders of the day", "Corps log", "In Memoriam"), ranks, promotions and awards.
 - Diplomacy, politics, war ledger, contracts, news, chat windows and dialogue sidebars.
 - The AI itself answers in Russian: `SETTINGS > OTHER > PROMPTS` holds the system prompt (reset button included).
@@ -60,7 +60,7 @@ See [`Script for adding Russian localization/README.md`](Script%20for%20adding%2
 
 ## Что переведено
 
-- Весь интерфейс в игре: настройки, хаб, доски, приказы, уведомления, подсказки, поиск.
+- Весь интерфейс в игре: настройки, хаб, доски, приказы, уведомления, подсказки, поиск (словарь перевода сейчас содержит ≈6900 записей).
 - «Корпус»: «Приказы дня», «Журнал корпуса», «Памятник», звания, повышения и награды.
 - Дипломатия, власть, военный журнал, контракты, новости, окна чата и боковая информация в диалогах.
 - Нейросеть отвечает по-русски: промт лежит в `НАСТРОЙКИ > ПРОЧЕЕ > ПРОМТЫ` (там же кнопка сброса).
