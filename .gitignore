@@ -1,0 +1,10 @@
+# Python caches
+__pycache__/
+*.pyc
+
+# Installer run artifacts (recreated on every run)
+**/ru_patch/last_run.log
+**/ru_patch/backup/
+
+# Intermediate build output of tools_ru/sync_release.py (the release copy lives in the installer folder)
+tools_ru/ru_patch/

@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<aiscript name="order.aic.opord.protectposition" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="aiscripts.xsd">
+  <!-- OPORD execution order: a ship holds/defends an anchor (the fleet "deploy" picket and the legacy single order).
+       Built on the vanilla protect-position pattern (order.protect.position): Kha'ak-only requirement,
+       infestation goalkeys and the destroy_object fallback REMOVED; reports go to Lua (AIChat.opord_order_event).
+       #843 (research 2026-10-26, verified against the 9.00 files):
+       - REFLEXES ON THE WAY: it carried no handlers, so a ship flying to its post could not return fire, dodge a missile lock
+         or resupply until it reached move.seekenemies. It now carries vanilla ProtectPosition's handler set plus
+         AttackHandler and MissileLockHandler: the ship's own response to being attacked runs on every leg.
+       - IT ENDS PROPERLY: a finite order makes set_order_syncpoint_reached a no-op, and it held forever, so an order queued
+         behind it never started. Now `timeout` (infinitevalue 0s, the vanilla ProtectPosition contract): 0s = infinite (it
+         hands over at its sync point when something is queued behind it, like vanilla), a duration = hold that long, then end.
+       - TRUE REPORTS: an immediate order (a reflex Attack) interrupts and restarts the order; it re-reported "arrived" on
+         every restart and "interrupted" on every pause. Now "arrived" once per order (the ship remembers it) and
+         "interrupted" only when the order is really gone from the ship's queue. -->
+  <order id="AICOpordProtect" name="{1041, 10027}" category="internal" allowinloop="false">
+    <params>
+      <param name="destination" type="position" text="{1041, 10027}" comment="OPORD anchor: sector + position">
+        <input_param name="class" value="class.sector"/>
+      </param>
+      <param name="opordradius" type="number" default="30000" text="{1041, 10126}" comment="hold radius around the anchor (m)"/>
+      <param name="aggressive" type="bool" default="0" text="{1041, 10086}" comment="0 = defensive (engage on contact); 1 = aggressive (engage on sight)"/>
+      <param name="leasetag" type="internal" default="''" comment="who ordered it, echoed in execution reports (MD passes a text tag)"/>
+      <param name="returnoncomplete" type="bool" default="0" text="{1041, 10086}" comment="(reserved) return to prior posting when released"/>
+      <param name="timeout" type="time" default="0s" infinitevalue="0s" text="{1041, 10034}" advanced="true" comment="#843 how long to hold; 0s = until relieved (infinite)"/>
+      <!-- CODEX DEC98: optional exact timer witness for a campaign defense. -->
+      <!-- CLAUDE AGENT-WAYS 387 (DEC98): text for the Forge (order_param_missing_text) --><param name="aicdefend" type="bool" default="false" text="{1041, 10086}"/>
+      <param name="aicstation" type="bool" default="false" text="{1041, 10086}"/>
+      <param name="aicanchor" type="object" default="null" text="{1041, 10024}"/>
+    </params>
+    <requires>
+      <match shiptype="shiptype.lasertower" negate="true"/>
+      <match class="class.spacesuit" negate="true"/>
+    </requires>
+    <location object="$destination.{1}" position="$destination.{2}" radius="this.ship.maxradarrange"/>
+  </order>
+  <interrupts>
+    <handler ref="SectorChangeHandler"/>
+    <handler ref="AttackHandler"/>
+    <handler ref="MissileLockHandler"/>
+    <handler ref="ScannedHandler"/>
+    <handler ref="InspectedHandler"/>
+    <handler ref="ResupplyHandler"/>
+    <handler ref="TideHandler"/>
+  </interrupts>
+  <init>
+    <set_command command="command.patrol"/>
+    <do_if value="$destination.{1}.isclass.sector">
+      <set_value name="$targetsector" exact="$destination.{1}"/>
+    </do_if>
+    <do_else>
+      <set_value name="$abort"/>
+    </do_else>
+    <do_if value="not $position?">
+      <set_value name="$position" exact="$destination.{2}"/>
+    </do_if>
+  </init>
+  <attention min="unknown">
+    <actions>
+      <do_if value="$abort?">
+        <raise_lua_event name="'AIChat.opord_order_event'" param="'event=failed|reason=bad_destination|lease=' + $leasetag"/>
+        <resume label="finish"/>
+      </do_if>
+      <label name="start"/>
+      <set_value name="$defenseWitness" exact="$aicdefend? and $aicdefend"/>
+      <set_value name="$arrivalRadius" exact="if $defenseWitness then $opordradius * 1m else this.ship.maxradarrange"/>
+      <do_if value="$defenseWitness and $aicstation and (not @$aicanchor.exists or $aicanchor.ishostileto.{this.ship})">
+        <resume label="finish"/>
+      </do_if>
+      <!-- Move to the anchor sector/position if not already there. -->
+      <do_if value="(this.sector != $targetsector) or (this.ship.distanceto.[$targetsector, $position] gt $arrivalRadius)">
+        <do_if value="$defenseWitness and this.$aicProtectArrived? and this.$aicProtectArrived == this.ship.order">
+          <remove_value name="this.$aicProtectArrived"/>
+          <remove_value name="this.$aicProtectSince"/>
+        </do_if>
+        <run_script name="'move.generic'" result="$movesuccess">
+          <param name="destination" value="$targetsector"/>
+          <param name="position" value="$position"/>
+          <param name="recallsubordinates" value="false"/>
+        </run_script>
+        <do_if value="not $movesuccess">
+          <raise_lua_event name="'AIChat.opord_order_event'" param="'event=failed|reason=unreachable|lease=' + $leasetag"/>
+          <resume label="finish"/>
+        </do_if>
+      </do_if>
+      <get_zone_at_position name="$targetzone" sector="$targetsector" value="$position"/>
+      <do_if value="not $targetzone">
+        <move_to object="this.ship" destination="$targetsector" uselocalhighways="false" finishonapproach="true">
+          <position value="$position"/>
+        </move_to>
+        <get_zone_at_position name="$targetzone" sector="$targetsector" value="$position"/>
+      </do_if>
+      <do_if value="$targetzone">
+        <create_position name="$zoneposition" space="$targetzone" value="$position" object="$targetsector"/>
+      </do_if>
+      <do_if value="$defenseWitness and (not $targetzone or this.sector != $targetsector or this.ship.distanceto.[$targetsector, $position] gt $arrivalRadius)">
+        <resume label="finish"/>
+      </do_if>
+      <!-- the vanilla infinite-order contract: an order queued behind this one may start from here on -->
+      <do_if value="this.ship.order">
+        <set_order_syncpoint_reached order="this.ship.order"/>
+      </do_if>
+      <!-- ARRIVED, once per order: a restart after a reflex Attack is not a new arrival -->
+      <do_if value="not (this.$aicProtectArrived? and this.$aicProtectArrived == this.ship.order)">
+        <set_value name="this.$aicProtectArrived" exact="this.ship.order"/>
+        <set_value name="this.$aicProtectSince" exact="player.age"/>
+        <raise_lua_event name="'AIChat.opord_order_event'" param="'event=arrived|lease=' + $leasetag"/>
+      </do_if>
+      <!-- Hold the anchor: seek + engage enemies inside the OPORD radius; a finite order ends when its time is up -->
+      <do_while value="$targetzone.exists and ($timeout == 0s or player.age lt (if this.$aicProtectSince? then this.$aicProtectSince else player.age) + $timeout)">
+        <do_if value="global.$aicPerfBisectAiUntil? and player.age lt global.$aicPerfBisectAiUntil">
+          <wait exact="[global.$aicPerfBisectAiUntil - player.age, 15s].min"/>
+          <continue/>
+        </do_if>
+        <get_safe_pos result="$pos" zone="$targetzone" radius="this.ship.size/2f" max="this.ship.maxradarrange" value="$zoneposition"/>
+        <run_script name="'move.seekenemies'">
+          <param name="destination" value="$targetzone"/>
+          <param name="pos" value="$pos"/>
+          <param name="pursuetargets" value="false"/>
+          <param name="pursuedistance" value="$opordradius"/>
+          <param name="targetclasses" value="[class.ship, class.station]"/>
+          <param name="radius" value="this.ship.maxradarrange"/>
+          <param name="radiusanchorpos" value="$position"/>
+          <param name="radiusanchorspace" value="$targetsector"/>
+          <param name="engageonsight" value="$aggressive"/>
+          <param name="enforceradius" value="true"/>
+          <param name="internalorder" value="true"/>
+        </run_script>
+        <do_if value="$defenseWitness? and $defenseWitness and $aicstation and (not @$aicanchor.exists or $aicanchor.ishostileto.{this.ship})"><resume label="finish"/></do_if>
+        <do_if value="$defenseWitness? and $defenseWitness and (this.sector != $targetsector or this.ship.distanceto.[$targetsector, $position] gt $arrivalRadius)">
+          <resume label="start"/>
+        </do_if>
+        <wait exact="500ms"/>
+      </do_while>
+      <!-- Normal expiry has a distinct witness. Early exits jump directly to finish. -->
+      <do_if value="$defenseWitness? and $defenseWitness and $timeout gt 0s and $targetzone.exists and (not $aicstation or (@$aicanchor.exists and not $aicanchor.ishostileto.{this.ship})) and this.ship.order and this.ship.order.id == 'AICOpordProtect' and this.$aicProtectArrived? and this.$aicProtectArrived == this.ship.order and this.$aicProtectSince? and this.sector == $targetsector and this.ship.distanceto.[$targetsector, $position] le $arrivalRadius and player.age ge this.$aicProtectSince + $timeout">
+        <set_value name="this.$aicDefendDone" exact="[this.ship.order, player.age - this.$aicProtectSince]"/>
+      </do_if>
+      <label name="finish"/>
+    </actions>
+  </attention>
+  <on_abort>
+    <!-- #843 a pause (a reflex Attack runs on top, then this order restarts) is not an interruption: report it only when
+         no AICOpordProtect order is left in the ship's queue. Never destroy a faction asset. -->
+    <set_value name="$stillQueued" exact="false"/>
+    <do_if value="this.ship.orders? and this.ship.orders.count gt 0">
+      <do_for_each name="$qo" in="this.ship.orders">
+        <do_if value="$qo.exists and $qo.id == 'AICOpordProtect'">
+          <set_value name="$stillQueued" exact="true"/>
+        </do_if>
+      </do_for_each>
+    </do_if>
+    <do_if value="not $stillQueued">
+      <raise_lua_event name="'AIChat.opord_order_event'" param="'event=interrupted|lease=' + $leasetag"/>
+    </do_if>
+  </on_abort>
+</aiscript>

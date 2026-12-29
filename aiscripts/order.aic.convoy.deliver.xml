@@ -1,0 +1,194 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<aiscript name="order.aic.convoy.deliver" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="aiscripts.xsd">
+  <!-- CLAUDE SPEC-AISCRIPTS-1 (#185, Ken 2026-11-30: "real ships making real actions"): a realm trade deal carried by a REAL
+       freighter. Two legs, each the vanilla single-trade order (order.trade.single, the same one the vanilla SingleTrade order runs):
+         1. LOAD: buy the deal's ware at the seller's station (up to the amount, less what the hold already carries);
+         2. DELIVER: sell it at the buyer's station.
+       The engine flies, docks, trades and pays; this script owns only the deal's legs and its receipts.
+       S0 witness (builds 1002/1003, #185): a Teladi freighter ordered this way crossed from Hewa's Twin V to Heretic's End and
+       traded into the buyer (stock 470 -> 990).
+       RECEIPTS (AIChat.convoy_event): assigned / loaded qty / delivered qty / failed reason. "delivered" is the quantity the
+       hold really lost at the buyer - payment, grievance and news read it, never the intention.
+       A freighter often already carries some of the ware from its own trading: that cargo stays its own. The deal counts only
+       what this order bought at the seller (the hold above its level at assignment), so "loaded" is never claimed for cargo the
+       ship did not buy here (build 1005 live: PBR-288 held 7073 Spices and reported "loaded 2000" without docking).
+       Every receipt also reaches MD (signal_objects on player.galaxy, param 'aic_convoy', the vanilla aiscript-to-MD route our
+       traffic and carrier orders use), so a realm trade pact advances on the delivery itself (build 1007).
+       PRICE: the engine's own sale pays the selling realm at docking. The unit price of that sale (event_trade_completed, the
+       trade's unitprice) is kept, so "delivered" carries the money that really changed hands.
+       RESTART-SAFE: a reflex order (Attack, Flee) interrupts and restarts this order; the leg reached is kept per order on the
+       pilot (this.$aicConvoy*), so a restart neither re-loads nor re-reports. Vanilla behaviour is untouched (ADD-only). -->
+  <order id="AICConvoyDeliver" name="{1041, 131}" description="{1041, 132}" category="internal" allowinloop="false">
+    <params>
+      <param name="ware" required="true" type="ware" text="{1041, 10145}" comment="the deal's ware"/>
+      <param name="seller" required="true" type="object" text="{1041, 10049}" comment="the seller's station (load here)"/>
+      <param name="buyer" required="true" type="object" text="{1041, 10049}" comment="the buyer's station (deliver here)"/>
+      <param name="amount" required="true" type="number" text="{1041, 10051}" comment="how much this voyage carries"/>
+      <param name="dealid" type="internal" default="''" comment="the deal this voyage serves, echoed in every receipt"/>
+    </params>
+    <requires>
+      <match shiptype="shiptype.lasertower" negate="true"/>
+      <match class="class.spacesuit" negate="true"/>
+    </requires>
+  </order>
+  <interrupts>
+    <handler ref="SectorChangeHandler"/>
+    <handler ref="AttackHandler"/>
+    <handler ref="MissileLockHandler"/>
+    <handler ref="ScannedHandler"/>
+    <handler ref="InspectedHandler"/>
+    <handler ref="ResupplyHandler"/>
+    <handler ref="TideHandler"/>
+    <!-- the engine's own sale to the deal's buyer: keep the price it really paid (build 1007) -->
+    <handler>
+      <conditions>
+        <event_trade_completed seller="this.ship" buyer="$buyer"/>
+      </conditions>
+      <actions>
+        <!-- build 1025 (live 1024: "paid at docking 0 Cr"): param is the station's trade OFFER, spent once the sale fills it (its
+             unitprice reads 0); param2 is the executed deal - its unitprice is the price that really changed hands -->
+        <set_value name="this.$aicConvoyUnit" exact="if @event.param2.unitprice gt 0Cr then event.param2.unitprice else @event.param.unitprice"/>
+      </actions>
+    </handler>
+  </interrupts>
+  <init>
+    <set_command command="command.trade"/>
+  </init>
+  <attention min="unknown">
+    <actions>
+      <label name="start"/>
+      <set_value name="$myOrder" exact="this.ship.order"/>
+      <do_if value="not $myOrder or $myOrder.id != 'AICConvoyDeliver'">
+        <resume label="finish"/>
+      </do_if>
+      <do_if value="not $seller.exists or not $buyer.exists or not $seller.isoperational or not $buyer.isoperational">
+        <raise_lua_event name="'AIChat.convoy_event'" param="'event=failed|reason=station_gone|deal=' + $dealid + '|ship=' + this.ship.idcode"/>
+        <signal_objects object="player.galaxy" param="'aic_convoy'" param2="table[$event = 'failed', $deal = $dealid, $ship = this.ship, $qty = 0, $reason = 'station_gone', $unit = null]"/>
+        <resume label="finish"/>
+      </do_if>
+      <!-- the first start of THIS order: remember it and report the assignment once -->
+      <do_if value="not (this.$aicConvoyOrder? and this.$aicConvoyOrder == $myOrder)">
+        <set_value name="this.$aicConvoyOrder" exact="$myOrder"/>
+        <set_value name="this.$aicConvoyLeg" exact="'load'"/>
+        <set_value name="this.$aicConvoyStart" exact="this.ship.cargo.{$ware}.count"/>
+        <raise_lua_event name="'AIChat.convoy_event'" param="'event=assigned|deal=' + $dealid + '|ship=' + this.ship.idcode + '|name=' + this.ship.knownname + '|ware=' + $ware.id + '|amount=' + $amount + '|seller=' + $seller.knownname + '|buyer=' + $buyer.knownname"/>
+      </do_if>
+
+      <!-- LEG 1: load at the seller -->
+      <do_if value="this.$aicConvoyLeg == 'load'">
+        <!-- bought here so far (after a restart part of the load may be aboard already) -->
+        <set_value name="$want" exact="$amount - [this.ship.cargo.{$ware}.count - this.$aicConvoyStart, 0].max"/>
+        <do_if value="$want gt 0">
+          <run_script name="'order.trade.single'">
+            <param name="ware" value="$ware"/>
+            <param name="locations" value="[$seller]"/>
+            <param name="maxamount" value="$want"/>
+            <param name="pricethreshold" value="$ware.maxprice"/>
+            <param name="sell" value="false"/>
+            <param name="internalorder" value="true"/>
+          </run_script>
+        </do_if>
+        <set_value name="$carried" exact="[[this.ship.cargo.{$ware}.count - this.$aicConvoyStart, 0].max, $amount].min"/>
+        <do_if value="$carried le 0">
+          <raise_lua_event name="'AIChat.convoy_event'" param="'event=failed|reason=could_not_load|deal=' + $dealid + '|ship=' + this.ship.idcode"/>
+          <signal_objects object="player.galaxy" param="'aic_convoy'" param2="table[$event = 'failed', $deal = $dealid, $ship = this.ship, $qty = 0, $reason = 'could_not_load', $unit = null]"/>
+          <resume label="finish"/>
+        </do_if>
+        <set_value name="this.$aicConvoyLeg" exact="'deliver'"/>
+        <set_value name="this.$aicConvoyCarried" exact="$carried"/>
+        <set_value name="this.$aicConvoyBefore" exact="this.ship.cargo.{$ware}.count"/>
+        <raise_lua_event name="'AIChat.convoy_event'" param="'event=loaded|deal=' + $dealid + '|ship=' + this.ship.idcode + '|qty=' + $carried + '|at=' + $seller.knownname"/>
+        <signal_objects object="player.galaxy" param="'aic_convoy'" param2="table[$event = 'loaded', $deal = $dealid, $ship = this.ship, $qty = $carried, $reason = '', $unit = null]"/>
+      </do_if>
+
+      <!-- LEG 2: deliver at the buyer -->
+      <do_if value="this.$aicConvoyLeg == 'deliver'">
+        <!-- the hold as the delivery leg began (kept across restarts, so a sale interrupted half-way is still counted in full) -->
+        <set_value name="$before" exact="if this.$aicConvoyBefore? then this.$aicConvoyBefore else this.ship.cargo.{$ware}.count"/>
+        <!-- build 1014 (live 1013): a buyer that would take nothing just now (its budget, its stock) is asked again, at most three
+             times, ten minutes apart, before the delivery fails; the attempts are kept per order so a restart does not reset them.
+             (A do_while, not a label: an aiscript label must sit at the top of its actions - the Forge refused a nested one.) -->
+        <do_while value="this.$aicConvoyLeg == 'deliver'">
+          <set_value name="this.$aicConvoyTries" exact="(if this.$aicConvoyTries? then this.$aicConvoyTries else 0) + 1"/>
+          <!-- build 1026 (#185, live 1025 "an unread price"): the vanilla single trade does not sell inside this order - it queues an
+               immediate trade order that interrupts this one, so no handler here sees the sale. Ask it first, in its own read-only
+               mode (gotrade=false, as vanilla order.salvage.routine does), which offer it would sell to: the trade order is created
+               from that offer, so its unit price is the price the engine charges. Kept per order across restarts. -->
+          <do_if value="not this.$aicConvoyUnit?">
+            <run_script name="'order.trade.single'" result="$aicPick">
+              <param name="ware" value="$ware"/>
+              <param name="locations" value="[$buyer]"/>
+              <param name="maxamount" value="[this.$aicConvoyCarried - ($before - this.ship.cargo.{$ware}.count), 0].max"/>
+              <param name="pricethreshold" value="$ware.minprice"/>
+              <param name="sell" value="true"/>
+              <param name="internalorder" value="true"/>
+              <param name="gotrade" value="false"/>
+            </run_script>
+            <do_if value="@$aicPick.unitprice gt 0Cr">
+              <set_value name="this.$aicConvoyUnit" exact="$aicPick.unitprice"/>
+            </do_if>
+          </do_if>
+          <run_script name="'order.trade.single'">
+            <param name="ware" value="$ware"/>
+            <param name="locations" value="[$buyer]"/>
+            <param name="maxamount" value="[this.$aicConvoyCarried - ($before - this.ship.cargo.{$ware}.count), 0].max"/>
+            <param name="pricethreshold" value="$ware.minprice"/>
+            <param name="sell" value="true"/>
+            <param name="internalorder" value="true"/>
+          </run_script>
+          <set_value name="$sold" exact="[$before - this.ship.cargo.{$ware}.count, 0].max"/>
+          <!-- build 1015 DIAGNOSIS (#185, live 1012-1014: three refusals in a second, two guessed causes): on the first refusal, re-run
+               the vanilla single trade's own buy-offer search one filter at a time, so the log names the filter that drops the
+               buyer instead of another guess. Read-only: it finds offers and logs, nothing else. -->
+          <do_if value="$sold le 0 and this.$aicConvoyTries == 1 and $buyer.exists">
+            <set_value name="$dgD" exact="this.ship.gatedistance.{$buyer}"/>
+            <find_buy_offer result="$dg1" buyer="$buyer" wares="[$ware]" multiple="true"/>
+            <find_buy_offer result="$dg2" tradepartner="this.ship" buyer="$buyer" wares="[$ware]" multiple="true"/>
+            <find_buy_offer result="$dg3" tradepartner="this.ship" buyer="$buyer" wares="[$ware]" multiple="true">
+              <match_buyer tradesknownto="this.owner"/>
+            </find_buy_offer>
+            <find_buy_offer result="$dg4" tradepartner="this.ship" buyer="$buyer" wares="[$ware]" multiple="true">
+              <match_buyer tradesknownto="this.owner">
+                <match_use_blacklist group="blacklistgroup.civilian" type="blacklisttype.objectactivity" object="this.ship"/>
+              </match_buyer>
+            </find_buy_offer>
+            <find_buy_offer result="$dg5" tradepartner="this.ship" buyer="$buyer" wares="[$ware]" multiple="true">
+              <match_buyer tradesknownto="this.owner">
+                <match_use_blacklist group="blacklistgroup.civilian" type="blacklisttype.objectactivity" object="this.ship"/>
+              </match_buyer>
+              <price min="$ware.minprice" tradepartner="this.ship"/>
+            </find_buy_offer>
+            <set_value name="$dgA" exact="if $dg5.count gt 0 then $dg5.{1}.offeramount.{this.ship} else -1"/>
+            <debug_text text="'AIC CONVOY DIAG deal=' + $dealid + ' ship=' + this.ship.idcode + ' buyer=' + $buyer.knownname + ' gatedist=' + $dgD + ' offers: bare=' + $dg1.count + ' +partner=' + $dg2.count + ' +known=' + $dg3.count + ' +blacklist=' + $dg4.count + ' +price=' + $dg5.count + ' takes=' + $dgA + ' hold=' + this.ship.cargo.{$ware}.count" filter="general"/>
+          </do_if>
+          <do_if value="$sold le 0 and this.$aicConvoyTries lt 3 and $buyer.exists and $buyer.isoperational">
+            <raise_lua_event name="'AIChat.convoy_event'" param="'event=waiting|reason=buyer_not_buying_yet|deal=' + $dealid + '|ship=' + this.ship.idcode + '|try=' + this.$aicConvoyTries"/>
+            <wait exact="10min"/>
+          </do_if>
+          <do_else>
+            <set_value name="this.$aicConvoyLeg" exact="'done'"/>
+          </do_else>
+        </do_while>
+        <do_if value="$sold gt 0">
+          <!-- build 1025: a price that was not read is unknown (-1), never 0 - the sale's floor is the ware's minimum price -->
+          <set_value name="$unitCr" exact="if this.$aicConvoyUnit? and this.$aicConvoyUnit gt 0Cr then (this.$aicConvoyUnit / 1Cr)i else -1"/>
+          <raise_lua_event name="'AIChat.convoy_event'" param="'event=delivered|deal=' + $dealid + '|ship=' + this.ship.idcode + '|qty=' + $sold + '|at=' + $buyer.knownname + '|unit=' + $unitCr"/>
+          <signal_objects object="player.galaxy" param="'aic_convoy'" param2="table[$event = 'delivered', $deal = $dealid, $ship = this.ship, $qty = $sold, $reason = '', $unit = $unitCr]"/>
+        </do_if>
+        <do_else>
+          <raise_lua_event name="'AIChat.convoy_event'" param="'event=failed|reason=buyer_would_not_buy|deal=' + $dealid + '|ship=' + this.ship.idcode + '|qty=' + this.$aicConvoyCarried"/>
+          <signal_objects object="player.galaxy" param="'aic_convoy'" param2="table[$event = 'failed', $deal = $dealid, $ship = this.ship, $qty = this.$aicConvoyCarried, $reason = 'buyer_would_not_buy', $unit = null]"/>
+        </do_else>
+      </do_if>
+
+      <label name="finish"/>
+      <remove_value name="this.$aicConvoyLeg"/>
+      <remove_value name="this.$aicConvoyCarried"/>
+      <remove_value name="this.$aicConvoyStart"/>
+      <remove_value name="this.$aicConvoyBefore"/>
+      <remove_value name="this.$aicConvoyOrder"/>
+      <remove_value name="this.$aicConvoyUnit"/>
+      <remove_value name="this.$aicConvoyTries"/>
+    </actions>
+  </attention>
+</aiscript>

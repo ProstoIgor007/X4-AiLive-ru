@@ -1,0 +1,513 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_recon_payoff" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- GEMINI SPEC-RECON-PAYOFF-1 S1: station recon telemetry (OOS-safe dwell + set_object_scanned + set_known updatesnapshot),
+       anomaly destination intel (.destinations, no warp shortcut), diplomatic trade subscriptions (add_trade_subscription),
+       timed station discounts (add_player_discount + event_player_discount_added with 24h per-station cooldown),
+       and underworld shadyguy unlock mission offers (md.GM_BringItems.Start, never free unlock). Zero vanilla diffs. -->
+  <cues>
+    <cue name="Recon_payoff" namespace="this">
+      <actions>
+        <set_value name="$DiscCool" exact="table[]"/>
+        <set_value name="$PendingDisc" exact="table[]"/>
+        <set_value name="$SubLog" exact="table[]"/>
+        <set_value name="$StationsByCode" exact="table[]"/>
+        <set_value name="$ShipsByCode" exact="table[]"/>
+        <do_if value="not player.entity.$aicReconPayoffOn?">
+          <set_value name="player.entity.$aicReconPayoffOn" exact="1"/>
+        </do_if>
+        <set_value name="$On" exact="if @player.entity.$aicReconPayoffOn == 0 then 0 else 1"/>
+        <raise_lua_event name="'AIChat.recon_payoff_md_ready'" param="'' + $On"/>
+        <debug_text text="'AIC RECON PAYOFF ready on=' + $On" filter="general"/>
+      </actions>
+      <cues>
+        <cue name="Recon_payoff_on_load" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_game_started/>
+              <event_game_loaded/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not md.aic_recon_payoff.Recon_payoff.$DiscCool?">
+              <set_value name="md.aic_recon_payoff.Recon_payoff.$DiscCool" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_recon_payoff.Recon_payoff.$PendingDisc?">
+              <set_value name="md.aic_recon_payoff.Recon_payoff.$PendingDisc" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_recon_payoff.Recon_payoff.$SubLog?">
+              <set_value name="md.aic_recon_payoff.Recon_payoff.$SubLog" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_recon_payoff.Recon_payoff.$StationsByCode?">
+              <set_value name="md.aic_recon_payoff.Recon_payoff.$StationsByCode" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_recon_payoff.Recon_payoff.$ShipsByCode?">
+              <set_value name="md.aic_recon_payoff.Recon_payoff.$ShipsByCode" exact="table[]"/>
+            </do_if>
+            <do_if value="not player.entity.$aicReconPayoffOn?">
+              <set_value name="player.entity.$aicReconPayoffOn" exact="1"/>
+            </do_if>
+            <set_value name="md.aic_recon_payoff.Recon_payoff.$On" exact="if @player.entity.$aicReconPayoffOn == 0 then 0 else 1"/>
+            <raise_lua_event name="'AIChat.recon_payoff_md_ready'" param="'' + md.aic_recon_payoff.Recon_payoff.$On"/>
+            <debug_text text="'AIC RECON PAYOFF ready (loaded) on=' + md.aic_recon_payoff.Recon_payoff.$On" filter="general"/>
+          </actions>
+        </cue>
+
+        <cue name="Recon_payoff_cfg" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'recon_payoff_cfg_1'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'recon_payoff_cfg_1'"/>
+              <event_ui_triggered screen="'ai_influence'" control="'recon_payoff_cfg_0'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'recon_payoff_cfg_0'"/>
+              <event_ui_triggered screen="'ai_influence'" control="'recon_payoff_cfg'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'recon_payoff_cfg'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$cfgOn" exact="if event.param2 == 'recon_payoff_cfg_1' then 1 else if event.param2 == 'recon_payoff_cfg_0' then 0 else if event.param3? and event.param3.$on? then (if event.param3.$on then 1 else 0) else 1"/>
+            <set_value name="md.aic_recon_payoff.Recon_payoff.$On" exact="$cfgOn"/>
+            <set_value name="player.entity.$aicReconPayoffOn" exact="$cfgOn"/>
+            <raise_lua_event name="'AIChat.recon_payoff_md_ready'" param="'' + $cfgOn"/>
+            <debug_text text="'AIC RECON PAYOFF cfg on=' + $cfgOn" filter="general"/>
+          </actions>
+        </cue>
+
+        <!-- Library helper: find station by idcode with cache fallback (no global find on every call) -->
+        <library name="Find_station_by_code" purpose="run_actions">
+          <params>
+            <param name="stid" default="''"/>
+          </params>
+          <actions>
+            <set_value name="$res" exact="null"/>
+            <do_if value="$stid != ''">
+              <do_if value="md.aic_recon_payoff.Recon_payoff.$StationsByCode.{'$' + $stid}?">
+                <set_value name="$cand" exact="md.aic_recon_payoff.Recon_payoff.$StationsByCode.{'$' + $stid}"/>
+                <do_if value="$cand.exists and $cand.isclass.station">
+                  <set_value name="$res" exact="$cand"/>
+                </do_if>
+              </do_if>
+              <do_if value="$res == null">
+                <find_station name="$allSt" space="player.galaxy" multiple="true"/>
+                <do_for_each name="$st" in="$allSt">
+                  <do_if value="$st.exists and $st.idcode? and $st.idcode == $stid">
+                    <set_value name="$res" exact="$st"/>
+                    <set_value name="md.aic_recon_payoff.Recon_payoff.$StationsByCode.{'$' + $stid}" exact="$st"/>
+                    <break/>
+                  </do_if>
+                </do_for_each>
+              </do_if>
+            </do_if>
+            <return value="$res"/>
+          </actions>
+        </library>
+
+        <!-- Library helper: find ship by idcode with cache fallback -->
+        <library name="Find_ship_by_code" purpose="run_actions">
+          <params>
+            <param name="shipid" default="''"/>
+          </params>
+          <actions>
+            <set_value name="$res" exact="null"/>
+            <do_if value="$shipid != ''">
+              <do_if value="md.aic_recon_payoff.Recon_payoff.$ShipsByCode.{'$' + $shipid}?">
+                <set_value name="$cand" exact="md.aic_recon_payoff.Recon_payoff.$ShipsByCode.{'$' + $shipid}"/>
+                <do_if value="$cand.exists and $cand.isclass.ship">
+                  <set_value name="$res" exact="$cand"/>
+                </do_if>
+              </do_if>
+              <do_if value="$res == null">
+                <find_ship name="$allSh" space="player.galaxy" multiple="true" checkoperational="true"/>
+                <do_for_each name="$sh" in="$allSh">
+                  <do_if value="$sh.exists and $sh.idcode? and $sh.idcode == $shipid">
+                    <set_value name="$res" exact="$sh"/>
+                    <set_value name="md.aic_recon_payoff.Recon_payoff.$ShipsByCode.{'$' + $shipid}" exact="$sh"/>
+                    <break/>
+                  </do_if>
+                </do_for_each>
+              </do_if>
+            </do_if>
+            <return value="$res"/>
+          </actions>
+        </library>
+
+        <!-- Called directly inside Recon_watch (md/ai_influence_chat.xml) on arrival after 30s sector dwell:
+             OOS-safe station snapshot + set_object_scanned, anomaly destinations (no warp), and shadyguy lead scan. -->
+        <library name="Recon_sector_payoff" purpose="run_actions">
+          <params>
+            <param name="ship" default="null"/>
+            <param name="sector" default="null"/>
+            <param name="stations" default="[]"/>
+            <param name="officer" default="''"/>
+            <param name="seed" default="''"/>
+          </params>
+          <actions>
+            <set_value name="$pOn" exact="if md.aic_recon_payoff.Recon_payoff.$On? then md.aic_recon_payoff.Recon_payoff.$On else (if @player.entity.$aicReconPayoffOn == 0 then 0 else 1)"/>
+            <do_if value="$pOn == 0 or @player.entity.$aicReconPayoffOn == 0 or not $ship or not $ship.exists or not $sector or not $sector.exists">
+              <return value="''"/>
+            </do_if>
+
+            <do_if value="$ship.idcode?">
+              <set_value name="md.aic_recon_payoff.Recon_payoff.$ShipsByCode.{'$' + $ship.idcode}" exact="$ship"/>
+            </do_if>
+
+            <set_value name="$scStr" exact="''"/>
+            <set_value name="$scCodes" exact="''"/>
+            <set_value name="$shStr" exact="''"/>
+            <set_value name="$shCodes" exact="''"/>
+            <set_value name="$scCnt" exact="0"/>
+            <set_value name="$shCnt" exact="0"/>
+
+            <do_if value="$stations and $stations.count?">
+              <do_for_each name="$st" in="$stations">
+                <do_if value="$st.exists and $st.isclass.station and $st.isradarvisible">
+                  <do_if value="$st.idcode?">
+                    <set_value name="md.aic_recon_payoff.Recon_payoff.$StationsByCode.{'$' + $st.idcode}" exact="$st"/>
+                  </do_if>
+                  <do_if value="$st.owner and $st.owner != faction.player and $scCnt lt 4">
+                    <set_known object="$st" known="true" updatesnapshot="true"/>
+                    <set_object_scanned object="$st"/>
+                    <set_value name="$scCnt" operation="add"/>
+                    <set_value name="$scTag" exact="$st.knownname + (if $st.idcode? then ' [' + $st.idcode + ']' else '')"/>
+                    <set_value name="$scStr" exact="$scStr + (if $scStr != '' then ', ' else '') + $scTag"/>
+                    <do_if value="$st.idcode?">
+                      <set_value name="$scCodes" exact="$scCodes + (if $scCodes != '' then ',' else '') + $st.idcode"/>
+                    </do_if>
+                  </do_if>
+
+                  <do_if value="$shCnt lt 4 and $st.owner and $st.owner != faction.player">
+                    <set_value name="$sg" exact="@$st.controlentity.{controlpost.shadyguy}"/>
+                    <do_if value="not ($sg? and $sg != null and $sg.exists)">
+                      <set_value name="$sg" exact="@$st.assignedcontrolentity.{controlpost.shadyguy}"/>
+                    </do_if>
+                    <do_if value="$sg? and $sg != null and $sg.exists and not $sg.tradesvisible">
+                      <set_value name="$shCnt" operation="add"/>
+                      <set_value name="$shTag" exact="$st.knownname + (if $st.idcode? then ' [' + $st.idcode + ']' else '') + ' (' + $sg.knownname + ')'"/>
+                      <set_value name="$shStr" exact="$shStr + (if $shStr != '' then ', ' else '') + $shTag"/>
+                      <do_if value="$st.idcode?">
+                        <set_value name="$shCodes" exact="$shCodes + (if $shCodes != '' then ',' else '') + $st.idcode"/>
+                      </do_if>
+                    </do_if>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+            </do_if>
+
+            <!-- Anomaly exits within radar range (reported verbatim, zero warp shortcut) -->
+            <set_value name="$anStr" exact="''"/>
+            <set_value name="$anCnt" exact="0"/>
+            <do_if value="@$ship.maxradarrange gt 0m">
+              <find_object name="$anoms" class="class.anomaly" space="$sector" multiple="true">
+                <match_distance object="$ship" max="$ship.maxradarrange"/>
+              </find_object>
+              <do_for_each name="$an" in="$anoms">
+                <do_if value="$an.exists and $anCnt lt 4">
+                  <set_known object="$an" known="true"/>
+                  <set_value name="$anCnt" operation="add"/>
+                  <set_value name="$dstNames" exact="''"/>
+                  <set_value name="$seenSecs" exact="[]"/>
+                  <do_if value="$an.destinations? and $an.destinations.count?">
+                    <do_for_each name="$dst" in="$an.destinations">
+                      <do_if value="$dst.exists and $dst.sector? and $dst.sector.exists and $seenSecs.indexof.{$dst.sector} == 0">
+                        <append_to_list name="$seenSecs" exact="$dst.sector"/>
+                        <set_value name="$dstNames" exact="$dstNames + (if $dstNames != '' then ', ' else '') + $dst.sector.knownname"/>
+                      </do_if>
+                    </do_for_each>
+                  </do_if>
+                  <do_if value="$dstNames == ''">
+                    <set_value name="$dstNames" exact="'uncharted exit'"/>
+                  </do_if>
+                  <set_value name="$anStr" exact="$anStr + (if $anStr != '' then '; ' else '') + 'Anomaly -> ' + $dstNames"/>
+                </do_if>
+              </do_for_each>
+            </do_if>
+
+            <set_value name="$out" exact="''"/>
+            <do_if value="$scStr != ''">
+              <set_value name="$out" exact="$out + '|scanned=' + $scStr + '|scids=' + $scCodes"/>
+            </do_if>
+            <do_if value="$anStr != ''">
+              <set_value name="$out" exact="$out + '|anom=' + $anStr"/>
+            </do_if>
+            <do_if value="$shStr != ''">
+              <set_value name="$out" exact="$out + '|shady=' + $shStr + '|shadyst=' + $shCodes"/>
+            </do_if>
+            <debug_text text="'AIC RECON PAYOFF sector=' + $sector.knownname + ' sc=' + $scCnt + ' an=' + $anCnt + ' sh=' + $shCnt" filter="general"/>
+            <return value="$out"/>
+          </actions>
+        </library>
+
+        <!-- Explicit OOS-safe timed station telemetry dwell (15s inside radar range, zero surface raycasts) -->
+        <cue name="Recon_dwell_scan" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'recon_station_scan'"/>
+          </conditions>
+          <actions>
+            <set_value name="$dReq" exact="if event.param3? and event.param3.$reqid? then event.param3.$reqid else ''"/>
+            <set_value name="$dOff" exact="if event.param3? and event.param3.$officer? then event.param3.$officer else 'Fleet Intelligence'"/>
+            <set_value name="$dShipId" exact="if event.param3? and event.param3.$shipid? then event.param3.$shipid else ''"/>
+            <set_value name="$dStId" exact="if event.param3? and event.param3.$stid? then event.param3.$stid else ''"/>
+            <set_value name="$dFail" exact="''"/>
+            <set_value name="$dShip" exact="null"/>
+            <set_value name="$dSt" exact="null"/>
+
+            <do_if value="(md.aic_recon_payoff.Recon_payoff.$On? and md.aic_recon_payoff.Recon_payoff.$On == 0) or @player.entity.$aicReconPayoffOn == 0">
+              <set_value name="$dFail" exact="'recon payoffs setting is OFF'"/>
+            </do_if>
+            <do_else>
+              <run_actions ref="md.aic_recon_payoff.Find_ship_by_code" result="$dShip">
+                <param name="shipid" value="$dShipId"/>
+              </run_actions>
+              <run_actions ref="md.aic_recon_payoff.Find_station_by_code" result="$dSt">
+                <param name="stid" value="$dStId"/>
+              </run_actions>
+              <do_if value="not $dShip or not $dShip.exists">
+                <set_value name="$dFail" exact="'scout ship unavailable'"/>
+              </do_if>
+              <do_elseif value="not $dSt or not $dSt.exists or not $dSt.isclass.station">
+                <set_value name="$dFail" exact="'target station unavailable'"/>
+              </do_elseif>
+              <do_elseif value="$dShip.sector != $dSt.sector or @$dShip.maxradarrange le 0m or $dShip.distanceto.{$dSt} gt $dShip.maxradarrange">
+                <set_value name="$dFail" exact="'scout outside station radar range'"/>
+              </do_elseif>
+            </do_else>
+
+            <do_if value="$dFail != ''">
+              <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=0|kind=scan|reqid=' + $dReq + '|officer=' + $dOff + '|stid=' + $dStId + '|why=' + $dFail"/>
+              <cancel_cue cue="this"/>
+            </do_if>
+          </actions>
+          <cues>
+            <cue name="Recon_dwell_done">
+              <delay exact="15s"/>
+              <actions>
+                <set_value name="$onNow" exact="if md.aic_recon_payoff.Recon_payoff.$On? then md.aic_recon_payoff.Recon_payoff.$On else 1"/>
+                <do_if value="$dFail == ''">
+                  <do_if value="$onNow == 0 or @player.entity.$aicReconPayoffOn == 0 or not $dShip.exists or not $dSt.exists or $dShip.sector != $dSt.sector or $dShip.distanceto.{$dSt} gt $dShip.maxradarrange">
+                    <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=0|kind=scan|reqid=' + $dReq + '|officer=' + $dOff + '|stid=' + $dStId + '|why=scout broke station-range dwell before completion'"/>
+                  </do_if>
+                  <do_else>
+                    <set_known object="$dSt" known="true" updatesnapshot="true"/>
+                    <set_object_scanned object="$dSt"/>
+                    <set_value name="$facId" exact="if $dSt.owner then $dSt.owner.id else ''"/>
+                    <set_value name="$facName" exact="if $dSt.owner then $dSt.owner.knownname else ''"/>
+                    <set_value name="$secName" exact="if $dSt.sector then $dSt.sector.knownname else ''"/>
+                    <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=1|kind=scan|reqid=' + $dReq + '|officer=' + $dOff + '|st=' + $dSt.knownname + '|stid=' + $dStId + '|sector=' + $secName + '|fac=' + $facId + '|fname=' + $facName + '|ship=' + $dShip.knownname + '|shipid=' + $dShipId + '|t=' + (player.age)i"/>
+                    <debug_text text="'AIC RECON PAYOFF dwell scan st=' + $dSt.knownname + ' [' + $dStId + ']'" filter="general"/>
+                  </do_else>
+                </do_if>
+              </actions>
+            </cue>
+          </cues>
+        </cue>
+
+        <!-- Diplomatic concession 1: temporary or standing station trade subscription -->
+        <cue name="Recon_grant_sub" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'recon_grant_sub'"/>
+          </conditions>
+          <actions>
+            <set_value name="$sReq" exact="if event.param3? and event.param3.$reqid? then event.param3.$reqid else ''"/>
+            <set_value name="$sOff" exact="if event.param3? and event.param3.$officer? then event.param3.$officer else 'Trade Envoy'"/>
+            <set_value name="$sStId" exact="if event.param3? and event.param3.$stid? then event.param3.$stid else ''"/>
+            <set_value name="$sDurMin" exact="if event.param3? and event.param3.$dur_min? then [(event.param3.$dur_min)i, 360].min else 240"/>
+            <do_if value="$sDurMin lt 30"><set_value name="$sDurMin" exact="30"/></do_if>
+            <set_value name="$sDur" exact="($sDurMin * 60) * 1s"/>
+
+            <do_if value="(md.aic_recon_payoff.Recon_payoff.$On? and md.aic_recon_payoff.Recon_payoff.$On == 0) or @player.entity.$aicReconPayoffOn == 0">
+              <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=0|kind=sub|reqid=' + $sReq + '|officer=' + $sOff + '|stid=' + $sStId + '|why=recon payoffs setting is OFF'"/>
+            </do_if>
+            <do_else>
+              <run_actions ref="md.aic_recon_payoff.Find_station_by_code" result="$st">
+                <param name="stid" value="$sStId"/>
+              </run_actions>
+              <do_if value="not $st or not $st.exists or not $st.owner or $st.owner == faction.player">
+                <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=0|kind=sub|reqid=' + $sReq + '|officer=' + $sOff + '|stid=' + $sStId + '|why=eligible non-player station not found'"/>
+              </do_if>
+              <do_elseif value="$st.owner.relationto.{faction.player} lt 0">
+                <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=0|kind=sub|reqid=' + $sReq + '|officer=' + $sOff + '|stid=' + $sStId + '|st=' + $st.knownname + '|fac=' + $st.owner.id + '|fname=' + $st.owner.knownname + '|why=hostile standing blocks trade subscription'"/>
+              </do_elseif>
+              <do_elseif value="$st.haspermanenttradesubscription">
+                <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=1|kind=sub|already=1|reqid=' + $sReq + '|officer=' + $sOff + '|stid=' + $sStId + '|st=' + $st.knownname + '|sector=' + $st.sector.knownname + '|fac=' + $st.owner.id + '|fname=' + $st.owner.knownname + '|t=' + (player.age)i"/>
+              </do_elseif>
+              <do_else>
+                <add_trade_subscription object="$st" duration="$sDur"/>
+                <do_if value="$st.hastradesubscription or $st.haspermanenttradesubscription">
+                  <set_value name="md.aic_recon_payoff.Recon_payoff.$SubLog.{'$' + $sStId}" exact="player.age"/>
+                  <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=1|kind=sub|reqid=' + $sReq + '|officer=' + $sOff + '|stid=' + $sStId + '|st=' + $st.knownname + '|sector=' + $st.sector.knownname + '|fac=' + $st.owner.id + '|fname=' + $st.owner.knownname + '|dur=' + $sDurMin + '|t=' + (player.age)i"/>
+                  <debug_text text="'AIC RECON PAYOFF trade sub granted st=' + $st.knownname + ' [' + $sStId + '] dur=' + $sDurMin + 'm'" filter="general"/>
+                </do_if>
+                <do_else>
+                  <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=0|kind=sub|reqid=' + $sReq + '|officer=' + $sOff + '|stid=' + $sStId + '|st=' + $st.knownname + '|why=engine did not confirm trade subscription'"/>
+                </do_else>
+              </do_else>
+            </do_else>
+          </actions>
+        </cue>
+
+        <!-- Diplomatic concession 2: timed station discount (24h cooldown per station + event_player_discount_added witness) -->
+        <cue name="Recon_grant_discount" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'recon_grant_discount'"/>
+          </conditions>
+          <actions>
+            <set_value name="$dReq" exact="if event.param3? and event.param3.$reqid? then event.param3.$reqid else ''"/>
+            <set_value name="$dOff" exact="if event.param3? and event.param3.$officer? then event.param3.$officer else 'Trade Envoy'"/>
+            <set_value name="$dStId" exact="if event.param3? and event.param3.$stid? then event.param3.$stid else ''"/>
+            <set_value name="$dAmt" exact="if event.param3? and event.param3.$pct? then [(event.param3.$pct)i, 15].min else 10"/>
+            <do_if value="$dAmt lt 5"><set_value name="$dAmt" exact="5"/></do_if>
+            <set_value name="$dDurMin" exact="if event.param3? and event.param3.$dur_min? then [(event.param3.$dur_min)i, 120].min else 30"/>
+            <do_if value="$dDurMin lt 10"><set_value name="$dDurMin" exact="10"/></do_if>
+            <set_value name="$dDur" exact="($dDurMin * 60) * 1s"/>
+
+            <do_if value="(md.aic_recon_payoff.Recon_payoff.$On? and md.aic_recon_payoff.Recon_payoff.$On == 0) or @player.entity.$aicReconPayoffOn == 0">
+              <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=0|kind=discount|reqid=' + $dReq + '|officer=' + $dOff + '|stid=' + $dStId + '|why=recon payoffs setting is OFF'"/>
+            </do_if>
+            <do_else>
+              <run_actions ref="md.aic_recon_payoff.Find_station_by_code" result="$st">
+                <param name="stid" value="$dStId"/>
+              </run_actions>
+              <do_if value="not $st or not $st.exists or not $st.owner or $st.owner == faction.player">
+                <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=0|kind=discount|reqid=' + $dReq + '|officer=' + $dOff + '|stid=' + $dStId + '|why=eligible non-player station not found'"/>
+              </do_if>
+              <do_elseif value="$st.owner.relationto.{faction.player} lt 0">
+                <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=0|kind=discount|reqid=' + $dReq + '|officer=' + $dOff + '|stid=' + $dStId + '|st=' + $st.knownname + '|fac=' + $st.owner.id + '|fname=' + $st.owner.knownname + '|why=hostile standing blocks station discount'"/>
+              </do_elseif>
+              <do_else>
+                <set_value name="$ck" exact="'$d' + $dStId"/>
+                <do_if value="md.aic_recon_payoff.Recon_payoff.$DiscCool.{$ck}? and (player.age lt (md.aic_recon_payoff.Recon_payoff.$DiscCool.{$ck} + 86400s))">
+                  <set_value name="$remH" exact="(((md.aic_recon_payoff.Recon_payoff.$DiscCool.{$ck} + 86400s - player.age) / 3600s)i) + 1"/>
+                  <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=0|kind=discount|reqid=' + $dReq + '|officer=' + $dOff + '|stid=' + $dStId + '|st=' + $st.knownname + '|fac=' + $st.owner.id + '|fname=' + $st.owner.knownname + '|why=24h station discount cooldown active (' + $remH + 'h remaining)'"/>
+                </do_if>
+                <do_else>
+                  <set_value name="md.aic_recon_payoff.Recon_payoff.$DiscCool.{$ck}" exact="player.age"/>
+                  <set_value name="md.aic_recon_payoff.Recon_payoff.$PendingDisc.{$ck}" exact="table[$reqid=$dReq, $officer=$dOff, $stid=$dStId, $stname=$st.knownname, $sector=(if $st.sector then $st.sector.knownname else ''), $fac=$st.owner.id, $fname=$st.owner.knownname, $pct=$dAmt, $dur=$dDurMin, $t=player.age]"/>
+                  <add_player_discount object="$st" id="'aic_recon_disc_' + $dStId" name="'Negotiated Trade Concession'" amount="$dAmt" time="$dDur"/>
+                </do_else>
+              </do_else>
+            </do_else>
+          </actions>
+        </cue>
+
+        <!-- Confirms station discount ONLY after native event_player_discount_added fires on that station -->
+        <cue name="Recon_discount_confirmed" instantiate="true" namespace="this">
+          <conditions>
+            <event_player_discount_added/>
+          </conditions>
+          <actions>
+            <do_if value="event.object? and typeof event.object == datatype.component and event.object.idcode? and md.aic_recon_payoff.Recon_payoff.$PendingDisc.{'$d' + event.object.idcode}?">
+              <set_value name="$ck" exact="'$d' + event.object.idcode"/>
+              <set_value name="$p" exact="md.aic_recon_payoff.Recon_payoff.$PendingDisc.{$ck}"/>
+              <remove_value name="md.aic_recon_payoff.Recon_payoff.$PendingDisc.{$ck}"/>
+              <set_value name="$pct" exact="if event.param2? then (event.param2)i else $p.$pct"/>
+              <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=1|kind=discount|confirmed=1|reqid=' + $p.$reqid + '|officer=' + $p.$officer + '|stid=' + $p.$stid + '|st=' + $p.$stname + '|sector=' + $p.$sector + '|fac=' + $p.$fac + '|fname=' + $p.$fname + '|pct=' + $pct + '|dur=' + $p.$dur + '|t=' + (player.age)i"/>
+              <debug_text text="'AIC RECON PAYOFF discount confirmed st=' + $p.$stname + ' pct=' + $pct" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <!-- Underworld / shadyguy unlock mission offer (vanilla GM_BringItems.Start, NEVER free unlock) -->
+        <cue name="Recon_shady_offer" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'recon_shady_offer'"/>
+          </conditions>
+          <actions>
+            <set_value name="$sReq" exact="if event.param3? and event.param3.$reqid? then event.param3.$reqid else ''"/>
+            <set_value name="$sOff" exact="if event.param3? and event.param3.$officer? then event.param3.$officer else 'Reconnaissance'"/>
+            <set_value name="$sStId" exact="if event.param3? and event.param3.$stid? then event.param3.$stid else ''"/>
+            <set_value name="$sFail" exact="''"/>
+            <set_value name="$sSt" exact="null"/>
+            <set_value name="$sSg" exact="null"/>
+
+            <do_if value="(md.aic_recon_payoff.Recon_payoff.$On? and md.aic_recon_payoff.Recon_payoff.$On == 0) or @player.entity.$aicReconPayoffOn == 0">
+              <set_value name="$sFail" exact="'recon payoffs setting is OFF'"/>
+            </do_if>
+            <do_else>
+              <run_actions ref="md.aic_recon_payoff.Find_station_by_code" result="$sSt">
+                <param name="stid" value="$sStId"/>
+              </run_actions>
+              <do_if value="not $sSt or not $sSt.exists or not $sSt.isclass.station">
+                <set_value name="$sFail" exact="'target station not found'"/>
+              </do_if>
+              <do_elseif value="not $sSt.hasrelation.dock.{faction.player}">
+                <set_value name="$sFail" exact="'station refuses docking clearance'"/>
+              </do_elseif>
+              <do_else>
+                <set_value name="$sSg" exact="@$sSt.controlentity.{controlpost.shadyguy}"/>
+                <do_if value="not ($sSg? and $sSg != null and $sSg.exists)">
+                  <set_value name="$sSg" exact="@$sSt.assignedcontrolentity.{controlpost.shadyguy}"/>
+                </do_if>
+                <do_if value="not ($sSg? and $sSg != null and $sSg.exists)">
+                  <set_value name="$sFail" exact="'no black-market contact found at station'"/>
+                </do_if>
+                <do_elseif value="$sSg.tradesvisible">
+                  <set_value name="$sFail" exact="'black-market trader already open on this station'"/>
+                </do_elseif>
+              </do_else>
+            </do_else>
+
+            <do_if value="$sFail != ''">
+              <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=0|kind=shady|reqid=' + $sReq + '|officer=' + $sOff + '|stid=' + $sStId + '|why=' + $sFail"/>
+              <cancel_cue cue="this"/>
+            </do_if>
+            <do_else>
+              <set_value name="$sItem" exact="[ware.inv_decryptionmodule, ware.inv_securitydecryptionsystem, ware.inv_unstablecrystal, ware.inv_agidevice_02].random"/>
+              <set_value name="$sAmt" exact="1"/>
+              <do_if value="$sItem != ware.inv_securitydecryptionsystem">
+                <set_value name="$sAmt" min="2" max="4"/>
+              </do_if>
+              <set_value name="$sFacId" exact="if $sSt.owner then $sSt.owner.id else ''"/>
+              <set_value name="$sFacName" exact="if $sSt.owner then $sSt.owner.knownname else ''"/>
+              <set_value name="$sSec" exact="if $sSt.sector then $sSt.sector.knownname else ''"/>
+              <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=1|kind=shady|stage=offered|reqid=' + $sReq + '|officer=' + $sOff + '|stid=' + $sStId + '|st=' + $sSt.knownname + '|sector=' + $sSec + '|fac=' + $sFacId + '|fname=' + $sFacName + '|npc=' + $sSg.knownname + '|ware=' + $sItem.name + '|amt=' + $sAmt + '|t=' + (player.age)i"/>
+              <debug_text text="'AIC RECON PAYOFF shady offer st=' + $sSt.knownname + ' npc=' + $sSg.knownname" filter="general"/>
+            </do_else>
+          </actions>
+          <cues>
+            <cue name="Recon_shady_done">
+              <conditions>
+                <event_cue_signalled/>
+              </conditions>
+              <actions>
+                <set_value name="$unlocked" exact="if $sSg? and $sSg.exists and $sSg.tradesvisible then 1 else 0"/>
+                <raise_lua_event name="'AIChat.recon_payoff_ack'" param="'ok=' + $unlocked + '|kind=shady|stage=done|unlocked=' + $unlocked + '|reqid=' + $sReq + '|officer=' + $sOff + '|stid=' + $sStId + '|st=' + $sSt.knownname + '|npc=' + $sSg.knownname + '|t=' + (player.age)i"/>
+                <cancel_cue cue="namespace"/>
+              </actions>
+            </cue>
+
+            <cue name="Recon_shady_gm_ref" ref="md.GM_BringItems.Start">
+              <param name="OfferObject" value="$sSt"/>
+              <param name="Client" value="$sSg"/>
+              <param name="MissionLevel" value="1"/>
+              <param name="Difficulty" value="level.easy"/>
+              <param name="Page" value="30135"/>
+              <param name="TextOffset" value="1000"/>
+              <param name="GenerateReward" value="true"/>
+              <param name="RewardObj" value="$sSg"/>
+              <param name="RewardText" value="{30135,106}"/>
+              <param name="DeliveryNPC" value="$sSg"/>
+              <param name="DeliveryStation" value="$sSt"/>
+              <param name="DeliveryItem" value="$sItem"/>
+              <param name="DeliveryAmount" value="$sAmt"/>
+              <param name="MissionDuration" value="1h"/>
+              <param name="DurationUntilBonusDecay" value="0.5h"/>
+              <param name="DurationUntilBonusExpiry" value="0.85h"/>
+              <param name="WithoutOffer" value="false"/>
+              <param name="HideFromBBS" value="false"/>
+              <param name="RemoveOnSectorChange" value="false"/>
+              <param name="ReportSignalCue" value="Recon_shady_done"/>
+            </cue>
+
+            <cue name="Recon_shady_cancelled">
+              <conditions>
+                <event_cue_cancelled cue="Recon_shady_gm_ref"/>
+              </conditions>
+              <actions>
+                <cancel_cue cue="namespace"/>
+              </actions>
+            </cue>
+          </cues>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

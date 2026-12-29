@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="ai_influence_proving" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- STRIPPED (Ken 2026-07-01): the early conversation→gamestate proving slice (force-war hotkey) is retired.
+       DEFECT found during removal: On_Force_War's condition was md.Setup.Start — it re-forced
+       Alliance-of-the-Word→player relation to -1.0 on EVERY GAME LOAD, not on hotkey press. Real relation moves
+       are Player2-decided and band-limited (validate_relation_move); nothing forces set_faction_relation.
+       File kept as an empty stub because the extensions mount forbids deletes. -->
+  <cues>
+  </cues>
+</mdscript>

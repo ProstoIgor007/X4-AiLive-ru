@@ -1,0 +1,262 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<aiscript name="order.aic.carrier.standoff" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="aiscripts.xsd" priority="3">
+  <!-- SPEC-CARRIER-STANDOFF-1 (GEMINI): carrier standoff, fallback, scramble, radar-limited enemy clearance, and hurt-wing RTB.
+       All configuration arrives as order params (no model call ever runs in aiscript). Interrupt-safe start clock lives on pilot entity (this.$*). -->
+  <order id="AICCarrierStandoff" name="{1041, 371}" description="{1041, 372}" category="combat" allowinloop="false">
+    <params>
+      <param name="target" type="object" default="this.ship.commander" text="{1041, 10113}" comment="Battle group flagship or anchor to support">
+        <input_param name="class" value="[class.ship, class.station]"/>
+      </param>
+      <param name="standoffshare" type="number" default="70" text="{1041, 10093}" advanced="true" comment="Percentage of radar range to hold off enemy capitals and stations">
+        <input_param name="min" value="40"/>
+        <input_param name="max" value="95"/>
+        <input_param name="step" value="5"/>
+      </param>
+      <param name="returnhull" type="number" default="50" text="{1041, 10046}" advanced="true" comment="Hull percentage below which hurt wing fighters break off for repair">
+        <input_param name="min" value="15"/>
+        <input_param name="max" value="80"/>
+        <input_param name="step" value="5"/>
+      </param>
+      <param name="leashpct" type="number" default="120" text="{1041, 10093}" advanced="true" comment="Follow leash percentage of radar range around the battle group">
+        <input_param name="min" value="80"/>
+        <input_param name="max" value="200"/>
+        <input_param name="step" value="10"/>
+      </param>
+      <param name="predock" type="bool" default="true" text="{1041, 10086}" advanced="true" comment="Recall wings via vanilla move.generic before crossing sectors"/>
+      <param name="timeout" type="time" default="0s" infinitevalue="0s" text="{1041, 10034}" advanced="true" comment="Duration (0s = hold until relieved)">
+        <input_param name="min" value="0s"/>
+        <input_param name="max" value="10h"/>
+        <input_param name="step" value="30s"/>
+      </param>
+      <param name="leasetag" type="internal" default="''" text="{1041, 10027}" comment="Issuing officer tag"/>
+    </params>
+    <requires>
+      <match shiptype="shiptype.lasertower" negate="true"/>
+      <match class="class.spacesuit" negate="true"/>
+    </requires>
+    <location object="$target" condition="@$target.exists"/>
+  </order>
+  <interrupts>
+    <handler ref="SectorChangeHandler"/>
+    <handler ref="MissileLockHandler"/>
+    <handler ref="ScannedHandler"/>
+    <handler ref="InspectedHandler"/>
+    <handler ref="ResupplyHandler"/>
+    <handler ref="TideHandler"/>
+    <handler>
+      <conditions>
+        <event_object_attacked object="this.ship"/>
+        <check_value value="@event.param.isoperational and (event.param.isclass.ship_l or event.param.isclass.ship_xl or event.param.isclass.station) and event.param.ishostileto.{this.ship}"/>
+      </conditions>
+      <actions>
+        <set_value name="$atk" exact="event.param"/>
+        <set_value name="this.$aicUnderFireAttacker" exact="$atk"/>
+        <set_value name="this.$aicUnderFireAt" exact="player.age"/>
+
+        <!-- Nearest friendly warship on radar to fall back beside -->
+        <set_value name="$fbShip" exact="null"/>
+        <set_value name="$fbBest" exact="9999km"/>
+        <find_gravidar_contact name="$fbCands" object="this.ship" class="[class.ship_l, class.ship_xl, class.ship_m]" multiple="true"/>
+        <do_for_each name="$fc" in="$fbCands">
+          <do_if value="$fc != this.ship and $fc.isoperational and $fc.sector == this.sector and not $fc.ishostileto.{this.ship} and ($fc.owner == this.ship.owner or $fc.hasrelation.ally.{this.ship})">
+            <set_value name="$fd" exact="this.ship.distanceto.{$fc}"/>
+            <do_if value="$fd lt $fbBest">
+              <set_value name="$fbBest" exact="$fd"/>
+              <set_value name="$fbShip" exact="$fc"/>
+            </do_if>
+          </do_if>
+        </do_for_each>
+        <set_value name="this.$aicFallbackShip" exact="$fbShip"/>
+
+        <!-- Scramble available undocked combat wings at the capital/station threat -->
+        <do_if value="not this.$aicScrambleAt? or player.age ge this.$aicScrambleAt + 30s">
+          <set_value name="$scrambled" exact="0"/>
+          <do_for_each name="$wsub" in="this.ship.subordinates">
+            <do_if value="$wsub.isoperational and not $wsub.isunit and $wsub.primarypurpose == purpose.fight and (not $atk.isclass.station or $wsub.iscapitalship) and $wsub != player.occupiedship and (@$wsub.order.state != orderstate.critical) and (not @$wsub.order or ($wsub.order.id != 'AICWingWithdraw' and $wsub.order.id != 'Repair' and $wsub.order.id != 'DockAndWait' and $wsub.order.id != 'Attack'))">
+              <create_order object="$wsub" id="'Attack'" immediate="true">
+                <param name="primarytarget" value="$atk"/>
+              </create_order>
+              <set_value name="$scrambled" exact="$scrambled + 1"/>
+            </do_if>
+          </do_for_each>
+          <set_value name="this.$aicScrambleAt" exact="player.age"/>
+        </do_if>
+
+        <!-- Rate-limited officer call signal -->
+        <do_if value="not this.$aicCallAt? or player.age ge this.$aicCallAt + 90s">
+          <set_value name="this.$aicCallAt" exact="player.age"/>
+          <signal_objects object="player.entity" param="'aic_carrier_under_fire'" param2="[this.ship, $atk, $fbShip]"/>
+        </do_if>
+
+        <abort_called_scripts resume="start"/>
+      </actions>
+    </handler>
+  </interrupts>
+  <init>
+    <set_command command="command.patrol"/>
+    <do_if value="not this.$aicStandoffOrder? or this.$aicStandoffOrder != this.ship.order">
+      <set_value name="this.$aicStandoffOrder" exact="this.ship.order"/>
+      <set_value name="this.$aicStandoffSince" exact="player.age"/>
+    </do_if>
+  </init>
+  <attention min="unknown">
+    <actions>
+      <label name="start"/>
+      <set_value name="$myOrder" exact="this.ship.order"/>
+      <do_if value="not this.ship.exists or not this.ship.isoperational or not $myOrder or $myOrder.id != 'AICCarrierStandoff'">
+        <resume label="finish"/>
+      </do_if>
+      <!-- CLAUDE (Gemini offline) #167 review P2: standoff switched OFF - this order ends at once when it becomes current -->
+      <do_if value="md.aic_carrier_standoff.State.$On? and md.aic_carrier_standoff.State.$On == 0">
+        <resume label="finish"/>
+      </do_if>
+
+      <set_value name="$share" exact="[[$standoffshare, 40].max, 95].min"/>
+      <set_value name="$retHull" exact="[[$returnhull, 15].max, 80].min"/>
+      <set_value name="$leash" exact="[[$leashpct, 80].max, 200].min"/>
+      <set_value name="$radar" exact="[this.ship.maxradarrange, 20km].max"/>
+      <set_value name="$standoffDist" exact="$radar * ($share / 100.0)"/>
+      <set_value name="$leashDist" exact="$radar * ($leash / 100.0)"/>
+
+      <do_while value="this.ship.order == $myOrder and this.ship.isoperational">
+        <do_if value="global.$aicPerfBisectAiUntil? and player.age lt global.$aicPerfBisectAiUntil">
+          <wait exact="[global.$aicPerfBisectAiUntil - player.age, 15s].min"/>
+          <continue/>
+        </do_if>
+        <do_if value="$timeout le 0s">
+          <set_order_syncpoint_reached order="$myOrder"/>
+        </do_if>
+        <do_elseif value="this.$aicStandoffSince? and player.age ge this.$aicStandoffSince + $timeout">
+          <resume label="finish"/>
+        </do_elseif>
+
+        <!-- 1. Check hurt S/M wings and send them home with tiered evasion -->
+        <do_for_each name="$sub" in="this.ship.subordinates">
+          <do_if value="$sub.isoperational and not $sub.isunit and not $sub.dock and ($sub.isclass.ship_s or $sub.isclass.ship_m) and $sub != player.occupiedship and $sub.hullpercentage lt $retHull and (@$sub.order.state != orderstate.critical)">
+            <set_value name="$alreadyRtb" exact="@$sub.order.exists and ($sub.order.id == 'AICWingWithdraw' or $sub.order.id == 'Repair' or $sub.order.id == 'DockAndWait' or $sub.order.id == 'Flee')"/>
+            <do_if value="not $alreadyRtb">
+              <create_order object="$sub" id="'AICWingWithdraw'" immediate="true">
+                <param name="carrier" value="this.ship"/>
+                <param name="attacker" value="if @$sub.lastattacker.isoperational then $sub.lastattacker else null"/>
+                <param name="repairto" value="100"/>
+                <param name="allowdeploy" value="true"/>
+              </create_order>
+            </do_if>
+          </do_if>
+        </do_for_each>
+
+        <!-- 2. Fall back under heavy capital/station fire -->
+        <set_value name="$moved" exact="false"/>
+        <do_if value="this.$aicUnderFireAt? and player.age lt this.$aicUnderFireAt + 45s and this.$aicUnderFireAttacker? and @this.$aicUnderFireAttacker.isoperational and this.$aicUnderFireAttacker.sector == this.sector">
+          <set_value name="$ufAtk" exact="this.$aicUnderFireAttacker"/>
+          <set_value name="$ufFriend" exact="if this.$aicFallbackShip? and @this.$aicFallbackShip.isoperational and this.$aicFallbackShip.sector == this.sector then this.$aicFallbackShip else null"/>
+          <set_value name="$ufReq" exact="[$standoffDist, @$ufAtk.maxcombatrange.all + 6km].max"/>
+          <do_if value="$ufFriend != null and $ufFriend.distanceto.{$ufAtk} ge $standoffDist * 0.7">
+            <create_position name="$fbPos" object="$ufFriend" space="this.sector"/>
+            <set_command command="command.move" param="$ufFriend"/>
+            <set_command_action commandaction="commandaction.flying"/>
+            <run_script name="'move.generic'">
+              <param name="destination" value="this.sector"/>
+              <param name="position" value="$fbPos"/>
+              <param name="useknownpath" value="true"/>
+              <param name="recallsubordinates" value="false"/>
+            </run_script>
+            <set_value name="$moved" exact="true"/>
+          </do_if>
+          <do_elseif value="this.ship.distanceto.{$ufAtk} lt $ufReq">
+            <create_position name="$atkRel" object="$ufAtk" space="this.ship"/>
+            <set_value name="$dNow" exact="[this.ship.distanceto.[this.ship, $atkRel], 1m].max"/>
+            <set_value name="$push" exact="[$ufReq - this.ship.distanceto.{$ufAtk} + 4km, 8km].max"/>
+            <set_value name="$sc" exact="$push / $dNow"/>
+            <create_position name="$fbPos" x="$atkRel.x * -$sc" y="$atkRel.y * -0.25 * $sc" z="$atkRel.z * -$sc" object="this.ship" space="this.sector"/>
+            <set_command command="command.withdrawbattle" param="$ufAtk"/>
+            <set_command_action commandaction="commandaction.flying"/>
+            <run_script name="'move.generic'">
+              <param name="destination" value="this.sector"/>
+              <param name="position" value="$fbPos"/>
+              <param name="useknownpath" value="true"/>
+              <param name="recallsubordinates" value="false"/>
+            </run_script>
+            <set_value name="$moved" exact="true"/>
+          </do_elseif>
+        </do_if>
+
+        <!-- 3. Radar-limited standoff from hostile capitals/stations -->
+        <do_if value="not $moved and this.sector">
+          <find_gravidar_contact name="$capFoes" object="this.ship" class="[class.ship_l, class.ship_xl, class.station]" multiple="true"/>
+          <set_value name="$closestFoe" exact="null"/>
+          <set_value name="$closestReq" exact="0m"/>
+          <set_value name="$closestDist" exact="9999km"/>
+          <do_for_each name="$foe" in="$capFoes">
+            <do_if value="$foe.isoperational and $foe.sector == this.sector and $foe.ishostileto.{this.ship}">
+              <set_value name="$reqD" exact="[$standoffDist, @$foe.maxcombatrange.all + 4km].max"/>
+              <set_value name="$fd2" exact="this.ship.distanceto.{$foe}"/>
+              <do_if value="$fd2 lt $reqD and $fd2 lt $closestDist">
+                <set_value name="$closestDist" exact="$fd2"/>
+                <set_value name="$closestReq" exact="$reqD"/>
+                <set_value name="$closestFoe" exact="$foe"/>
+              </do_if>
+            </do_if>
+          </do_for_each>
+          <do_if value="$closestFoe != null">
+            <create_position name="$fRel" object="$closestFoe" space="this.ship"/>
+            <set_value name="$dFoe" exact="[this.ship.distanceto.[this.ship, $fRel], 1m].max"/>
+            <set_value name="$backStep" exact="[$closestReq - $closestDist + 3km, 5km].max"/>
+            <set_value name="$scF" exact="$backStep / $dFoe"/>
+            <create_position name="$backPos" x="$fRel.x * -$scF" y="$fRel.y * -0.25 * $scF" z="$fRel.z * -$scF" object="this.ship" space="this.sector"/>
+            <set_command command="command.move" param="this.sector"/>
+            <set_command_action commandaction="commandaction.flying"/>
+            <run_script name="'move.generic'">
+              <param name="destination" value="this.sector"/>
+              <param name="position" value="$backPos"/>
+              <param name="useknownpath" value="true"/>
+              <param name="recallsubordinates" value="false"/>
+            </run_script>
+            <set_value name="$moved" exact="true"/>
+          </do_if>
+        </do_if>
+
+        <!-- 4. Follow battle group target across sectors (pre-dock wings via move.generic) or within leash -->
+        <do_if value="not $moved and @$target.exists and $target.isoperational and $target != this.ship and @$target.sector">
+          <do_if value="this.sector != $target.sector">
+            <create_position name="$tgPos" object="$target" space="$target.sector"/>
+            <set_command command="command.movetozone" param="$target.sector"/>
+            <set_command_action commandaction="commandaction.flying"/>
+            <run_script name="'move.generic'">
+              <param name="destination" value="$target.sector"/>
+              <param name="position" value="$tgPos"/>
+              <param name="useknownpath" value="true"/>
+              <param name="recallsubordinates" value="$predock"/>
+            </run_script>
+            <set_value name="$moved" exact="true"/>
+          </do_if>
+          <do_elseif value="this.ship.distanceto.{$target} gt $leashDist">
+            <create_position name="$tgPos" object="$target" space="this.sector"/>
+            <set_command command="command.move" param="$target"/>
+            <set_command_action commandaction="commandaction.flying"/>
+            <run_script name="'move.generic'">
+              <param name="destination" value="this.sector"/>
+              <param name="position" value="$tgPos"/>
+              <param name="useknownpath" value="true"/>
+              <param name="recallsubordinates" value="false"/>
+            </run_script>
+            <set_value name="$moved" exact="true"/>
+          </do_elseif>
+        </do_if>
+
+        <do_if value="not $moved">
+          <stop_moving object="this.ship"/>
+          <set_command command="command.patrol"/>
+          <set_command_action commandaction="commandaction.standingby"/>
+        </do_if>
+        <wait exact="5s"/>
+      </do_while>
+
+      <label name="finish"/>
+      <stop_moving object="this.ship"/>
+    </actions>
+  </attention>
+  <on_abort>
+    <stop_moving object="this.ship"/>
+  </on_abort>
+</aiscript>

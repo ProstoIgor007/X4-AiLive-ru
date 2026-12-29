@@ -1,0 +1,999 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_tradewar" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- AiLive #895 SPEC-895 TRADE WAR BY FORCE (N7), slices S0 and S1 only. The council decides; code gives facts, validates and
+       executes; the engine fights. Nothing here moves money, cargo or relations (no transfer_money, reward_player, add_cargo,
+       remove_cargo, set_tradeoffers_enabled, set_faction_relation, add_faction_relation, set_relation_boost, create_ship).
+         TradeWar    the record (MD is the truth for live ops from S2): $V, $Ops, $Recall, $StopAll, $Probed - every keyed lookup
+                     rebuilds a missing table inline (the Registry.$ByJob #132 pattern).
+         TW_boot     every load: the record is rebuilt if missing and said ('AIC TW boot v1').
+         TW_tick     every 30 min: AIChat.tw_tick. Lua (aic_tradewar.lua) decides which at-war pairs to rescan (oldest first,
+                     at most 8, one tw_scan every 2 s) - and none while "Raids on supply lines" is OFF. (Lua also ticks itself
+                     5 min after each load and when the setting turns ON: this tick's checktime holds only for its first run.)
+         TW_scan     S1 LANES AS FACTS: for one ordered pair at war (a raids b), the b-owned sectors within reach of a's own
+                     space that carry at least MIN_ECON b trade or mining hulls of class M/L/XL (not mass traffic, not docked),
+                     KEPT by jump distance then sector name (traffic is only the threshold, never a sort key - no hidden
+                     ranking), up to `lanes`; up to `stations` b shipyards, wharfs, equipment docks or trading stations in
+                     them; one bindable b freighter per lane (the S4a convoy candidate); and how many of a's warships are
+                     FREE (TW_pick's rule as a count, at most 20: fleet leaders on their standing order, commandeerable, not
+                     tagged by the combat MD ($AIINF_order) or by an op (the $Probes record), not attacked in 30 min, within comms when
+                     range rules are on, within reach of a kept lane). Distances come from ONE vanilla engine search per a
+                     sector and per kept lane (find_sector_in_range distances=, factionlogic_economy.xml:40): exact, with no
+                     path cap and nothing half-counted. The answer is AIChat.tw_lanes (facts for the council, never a verdict).
+         TW_stopall  "Raids on supply lines" turned OFF: $StopAll stamps the time (the S2 hunt ends every op from it).
+         TW_probe    S0 ENGINE PROBES (a dev rig, Lua A.TW_PROBE; never reached in normal play; ONCE per pair per save):
+                     P1 a free a-warship gets a forced Attack (checkrelation=false, allowothertargets=false) on the nearest
+                        b trader - does it fire in the killmilitary band? "Fired" is a hit the raider itself landed
+                        (event_object_attacked_object), never a hull drop alone; an Attack that ended without one (target
+                        docked, in a highway, lost to another, never in range, order gone) is INCONCLUSIVE and can never set
+                        the band. Its boost reset is tested while the boost is known to be live (at most 9 min after the
+                        Attack; vanilla holds it 10 min): mayattack read just before and just after the reset (P1 RESULT).
+                     P3 the kill event on that ship and its wing: is the victim readable, does the class filter hold?
+                     P3b (diagnostic only) b trade/mining deaths in that sector that P3 did not credit (drones, wings).
+                     P4 two free a-warships hold 5 km off the nearest b gate, ProtectPosition attackonsight=false and ship-only
+                        target classes, 10 min: what do they (and their wings) engage, and which of those had fired first
+                        (provoked)? P4b P1's ship then holds 15 km off the nearest b station: does it engage the station, does
+                        the station fire on it? Its mayattack is logged at the start and every 30 s (boosted, then reset).
+                        P5 trades at that station in 30 min. P6 the blockade hold point: its distance, and is it reached.
+                     Probe ships are commandeered and tagged (the $Probes record: $tag = the probe id, $twf = the owner it was taken
+                     from), and handed back by TW_handback only while still tagged AND still that owner's: orders cancelled,
+                     released, a job ship's own job default restored, the relation boost reset (wings too), the tags removed.
+                     A player loss to a tagged probe ship, its wing or its drones is always announced (event_player_owned_destroyed).
+       NEW FILE: the first deploy needs a save-reload (slot 8) - /refreshmd never registers a new MD file. -->
+  <cues>
+    <cue name="TradeWar" namespace="this">
+      <actions>
+        <set_value name="$V" exact="1"/>
+        <set_value name="$Ops" exact="table[]"/>
+        <set_value name="$Recall" exact="table[]"/>
+        <set_value name="$StopAll" exact="0"/>
+        <set_value name="$Probed" exact="table[]"/>
+        <!-- CLAUDE TRADEWAR-BB-1 (#176, Ken 2026-11-29): probe tags live HERE, keyed by "$" + the ship's idcode - X4 keeps $variables only on cues
+             and entities (scriptproperties.xml), so the old ship-side $AIINF_tw / $AIINF_twf never stuck -->
+        <set_value name="$Probes" exact="table[]"/>
+        <debug_text text="'AIC TW boot v' + $V + ' (record created)'" filter="general"/>
+      </actions>
+      <cues>
+        <!-- every load: the record is rebuilt inline where a table is missing, and said -->
+        <cue name="TW_boot" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_game_loaded/>
+              <event_game_started/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not $V?">
+              <set_value name="$V" exact="1"/>
+            </do_if>
+            <do_if value="not $Ops?">
+              <set_value name="$Ops" exact="table[]"/>
+            </do_if>
+            <do_if value="not $Recall?">
+              <set_value name="$Recall" exact="table[]"/>
+            </do_if>
+            <do_if value="not $StopAll?">
+              <set_value name="$StopAll" exact="0"/>
+            </do_if>
+            <do_if value="not $Probed?">
+              <set_value name="$Probed" exact="table[]"/>
+            </do_if>
+            <!-- CLAUDE TRADEWAR-BB-1 (#176): the probe tag record, keyed by "$" + idcode (never a component: a destroyed key breaks a load) -->
+            <do_if value="not $Probes?">
+              <set_value name="$Probes" exact="table[]"/>
+            </do_if>
+            <debug_text text="'AIC TW boot v' + $V + ': ' + $Ops.keys.count + ' op(s) on record'" filter="general"/>
+          </actions>
+        </cue>
+        <!-- every 30 min: Lua decides which pairs to rescan (none while the setting is OFF) -->
+        <cue name="TW_tick" instantiate="true" checkinterval="30min" checktime="player.age + 5min">
+          <conditions>
+            <check_value value="$V?"/>
+          </conditions>
+          <actions>
+            <raise_lua_event name="'AIChat.tw_tick'" param="'at=' + (player.age / 1s)i"/>
+          </actions>
+        </cue>
+        <!-- "Raids on supply lines" OFF: every op ends from this time (the S2 hunt reads it) -->
+        <cue name="TW_stopall" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'tw_stopall'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'tw_stopall'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not $Ops?">
+              <set_value name="$Ops" exact="table[]"/>
+            </do_if>
+            <set_value name="$StopAll" exact="player.age"/>
+            <debug_text text="'AIC TW STAND DOWN: ' + $Ops.keys.count + ' op(s) ending (' + (if event.param3.$why? then '' + event.param3.$why else '?') + ')'" filter="general"/>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+
+    <!-- ============================================================================================ S1 LANES AS FACTS -->
+    <cue name="TW_scan" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'tw_scan'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'tw_scan'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$q" exact="event.param3"/>
+        <set_value name="$a" exact="if $q.$a? then '' + $q.$a else ''"/>
+        <set_value name="$b" exact="if $q.$b? then '' + $q.$b else ''"/>
+        <set_value name="$reach" exact="if $q.$reach? then [[($q.$reach)i, 1].max, 3].min else 2"/>
+        <set_value name="$lanes" exact="if $q.$lanes? then [[($q.$lanes)i, 1].max, 5].min else 3"/>
+        <set_value name="$range" exact="if $q.$range? then [[($q.$range)i, 0].max, 2].min else 0"/>
+        <set_value name="$minecon" exact="if $q.$minecon? then [[($q.$minecon)i, 1].max, 20].min else 3"/>
+        <set_value name="$stations" exact="if $q.$stations? then [[($q.$stations)i, 0].max, 4].min else 2"/>
+        <debug_text text="'AIC TW SCAN read: a=' + $a + ' b=' + $b + ' reach=' + $reach + ' lanes=' + $lanes + ' range=' + $range + ' minecon=' + $minecon + ' stations=' + $stations" filter="general"/>
+        <set_value name="$bad" exact="''"/>
+        <do_if value="$a == '' or $b == '' or $a == $b or $a == 'player' or $b == 'player' or not faction.{$a}? or not faction.{$b}?">
+          <set_value name="$bad" exact="'invalid pair'"/>
+        </do_if>
+        <do_elseif value="faction.{$a}.relationto.{faction.{$b}} gt -0.1">
+          <set_value name="$bad" exact="'not at war'"/>
+        </do_elseif>
+        <do_if value="$bad != ''">
+          <debug_text text="'AIC TW SCAN REFUSED ' + $a + '>' + $b + ': ' + $bad" filter="general"/>
+          <raise_lua_event name="'AIChat.tw_lanes'" param="'a=' + $a + '|b=' + $b + '|bad=' + $bad"/>
+        </do_if>
+        <do_else>
+          <set_value name="$fA" exact="faction.{$a}"/>
+          <set_value name="$fB" exact="faction.{$b}"/>
+          <find_sector name="$aS" space="player.galaxy" owner="$fA" multiple="true"/>
+          <!-- ONE engine search per a sector (step 3) and per kept lane (step 8): vanilla find_sector_in_range distances=
+               (factionlogic_economy.xml:40), a jump being a gate, an accelerator or a superhighway entry. No cap, no partial. -->
+          <set_value name="$searches" exact="0"/>
+          <set_value name="$nd" exact="table[]"/>
+          <!-- step 3: each b sector's least jump distance to a's space (1 is the least two owners' sectors can have) -->
+          <do_for_each name="$t" in="$aS">
+            <set_value name="$dT" exact="table[]"/>
+            <find_sector_in_range distances="$dT" object="$t" maxdistance="$reach" multiple="true"/>
+            <set_value name="$searches" exact="$searches + 1"/>
+            <do_for_each name="$s" in="$dT.keys.list">
+              <do_if value="$s.owner == $fB and $dT.{$s} ge 1 and (not $nd.{$s}? or $dT.{$s} lt $nd.{$s})">
+                <set_value name="$nd.{$s}" exact="$dT.{$s}"/>
+              </do_if>
+            </do_for_each>
+          </do_for_each>
+          <set_value name="$near" exact="$nd.keys.list"/>
+          <!-- step 4: the traffic threshold (the target find shape: class M/L/XL, not mass traffic, not docked) -->
+          <set_value name="$cand" exact="[]"/>
+          <set_value name="$E" exact="table[]"/>
+          <do_for_each name="$s" in="$near">
+            <find_ship name="$tr" space="$s" owner="$fB" class="[class.ship_m, class.ship_l, class.ship_xl]" primarypurpose="purpose.trade" masstraffic="false" checkoperational="true" docked="false" multiple="true"/>
+            <find_ship name="$mi" space="$s" owner="$fB" class="[class.ship_m, class.ship_l, class.ship_xl]" primarypurpose="purpose.mine" masstraffic="false" checkoperational="true" docked="false" multiple="true"/>
+            <find_ship name="$wa" space="$s" owner="$fB" class="[class.ship_s, class.ship_m, class.ship_l, class.ship_xl]" primarypurpose="purpose.fight" masstraffic="false" checkoperational="true" multiple="true"/>
+            <do_if value="$tr.count + $mi.count ge $minecon">
+              <!-- warships: launched defence drones are ship_s units, not warships (E10) -->
+              <set_value name="$nwa" exact="0"/>
+              <do_for_each name="$y" in="$wa">
+                <do_if value="not $y.isunit">
+                  <set_value name="$nwa" exact="$nwa + 1"/>
+                </do_if>
+              </do_for_each>
+              <append_to_list name="$cand" exact="$s"/>
+              <set_value name="$E.{$s}" exact="table[$econ = $tr.count + $mi.count, $war = $nwa]"/>
+            </do_if>
+          </do_for_each>
+          <!-- step 5: SELECTED, never ranked - by jump distance, then by sector name -->
+          <sort_list list="$cand" sortbyvalue="'' + $nd.{loop.element} + '~' + loop.element.knownname"/>
+          <set_value name="$keep" exact="[]"/>
+          <do_for_each name="$s" in="$cand">
+            <do_if value="$keep.count lt $lanes">
+              <append_to_list name="$keep" exact="$s"/>
+            </do_if>
+          </do_for_each>
+          <set_value name="$more" exact="$cand.count - $keep.count"/>
+          <!-- steps 6, 7, 9: per kept lane its b stations (up to $stations in all), one bindable freighter, names stripped -->
+          <set_value name="$W" exact="''"/>
+          <set_value name="$SW" exact="''"/>
+          <set_value name="$li" exact="0"/>
+          <set_value name="$ns" exact="0"/>
+          <do_for_each name="$s" in="$keep">
+            <set_value name="$li" exact="$li + 1"/>
+            <set_value name="$sn" exact="$s.knownname"/>
+            <substitute_text text="$sn">
+              <replace string="'|'" with="' '"/>
+              <replace string="'='" with="' '"/>
+              <replace string="'~'" with="' '"/>
+              <replace string="'^'" with="' '"/>
+            </substitute_text>
+            <find_station name="$st" space="$s" owner="$fB" multiple="true"/>
+            <do_for_each name="$x" in="$st">
+              <do_if value="$ns lt $stations and ($x.isshipyard or $x.iswharf or $x.isequipmentdock or $x.istradestation)">
+                <set_value name="$ns" exact="$ns + 1"/>
+                <set_value name="$xn" exact="$x.knownname"/>
+                <substitute_text text="$xn">
+                  <replace string="'|'" with="' '"/>
+                  <replace string="'='" with="' '"/>
+                  <replace string="'~'" with="' '"/>
+                  <replace string="'^'" with="' '"/>
+                </substitute_text>
+                <set_value name="$SW" exact="$SW + '|S' + $ns + '=' + $xn + '~' + $x.idcode + '~' + $sn + '~' + (if $x.isshipyard then 'shipyard' else (if $x.iswharf then 'wharf' else (if $x.isequipmentdock then 'equipment dock' else 'trading station')))"/>
+              </do_if>
+            </do_for_each>
+            <find_ship name="$cv" space="$s" owner="$fB" class="[class.ship_m, class.ship_l]" primarypurpose="purpose.trade" commandeerable="true" masstraffic="false" checkoperational="true" docked="false"/>
+            <set_value name="$cvn" exact="if $cv then $cv.knownname else ''"/>
+            <substitute_text text="$cvn">
+              <replace string="'|'" with="' '"/>
+              <replace string="'='" with="' '"/>
+              <replace string="'~'" with="' '"/>
+              <replace string="'^'" with="' '"/>
+            </substitute_text>
+            <set_value name="$W" exact="$W + '|L' + $li + '=' + $sn + '~' + $nd.{$s} + '~' + $E.{$s}.$econ + '~' + $E.{$s}.$war + '~' + $st.count + '~' + $cvn + '~' + (if $cv then $cv.idcode else '')"/>
+          </do_for_each>
+          <!-- step 8: a's FREE warships (TW_pick's rule, a count only, at most 20) within reach of a kept lane -->
+          <set_value name="$free" exact="0"/>
+          <set_value name="$seen" exact="0"/>
+          <do_if value="$keep.count gt 0">
+            <!-- every sector within reach of a kept lane: one engine search per lane -->
+            <set_value name="$LR" exact="table[]"/>
+            <do_for_each name="$k" in="$keep">
+              <set_value name="$LR.{$k}" exact="1"/>
+              <set_value name="$kT" exact="table[]"/>
+              <find_sector_in_range distances="$kT" object="$k" maxdistance="$reach" multiple="true"/>
+              <set_value name="$searches" exact="$searches + 1"/>
+              <do_for_each name="$z" in="$kT.keys.list">
+                <set_value name="$LR.{$z}" exact="1"/>
+              </do_for_each>
+            </do_for_each>
+            <find_ship_by_true_owner name="$own" faction="$fA" space="player.galaxy" checkoperational="true" masstraffic="false" multiple="true">
+              <match primarypurpose="purpose.fight"/>
+            </find_ship_by_true_owner>
+            <set_value name="$CM" exact="table[]"/>
+            <do_for_each name="$x" in="$own">
+              <do_if value="$free ge 20">
+                <break/>
+              </do_if>
+              <do_if value="md.ai_influence_combat.State.$OrderTags? and md.ai_influence_combat.State.$OrderTags.{$x}?">
+                <continue/>
+              </do_if>
+              <do_if value="$x.owner == $fA and not $x.isplayerowned and not $x.commander and $x.sector and not ($x.order and $x.order != $x.defaultorder) and not $x.iscommandeered and $x.iscommandeerable and ($x.lastattacktime lt 0s or player.age - $x.lastattacktime ge 30min) and not $x.$AIINF_order? and not md.aic_tradewar.TradeWar.$Probes.{'$' + $x.idcode}?">
+                <set_value name="$seen" exact="$seen + 1"/>
+                <set_value name="$xs" exact="$x.sector"/>
+                <!-- comms (SPEC-739, R11): ON = a sector a owns; SATELLITE = that, or one where a holds a station -->
+                <do_if value="$range ge 1 and not $CM.{$xs}?">
+                  <set_value name="$CM.{$xs}" exact="if $xs.owner == $fA then 1 else 0"/>
+                  <do_if value="$range == 2 and $CM.{$xs} == 0">
+                    <find_station name="$cst" space="$xs" owner="$fA"/>
+                    <set_value name="$CM.{$xs}" exact="if $cst then 1 else 0"/>
+                  </do_if>
+                </do_if>
+                <do_if value="($range == 0 or $CM.{$xs} == 1) and $LR.{$xs}?">
+                  <set_value name="$free" exact="$free + 1"/>
+                </do_if>
+              </do_if>
+            </do_for_each>
+          </do_if>
+          <raise_lua_event name="'AIChat.tw_lanes'" param="'a=' + $a + '|b=' + $b + '|free=' + $free + '|n=' + $keep.count + '|more=' + $more + '|near=' + $near.count + '|reach=' + $reach + '|range=' + $range + '|searches=' + $searches + $W + $SW"/>
+          <debug_text text="'AIC TW SCAN ' + $a + '>' + $b + ': ' + $keep.count + ' lane(s) of ' + $near.count + ' ' + $b + ' sector(s) within ' + $reach + ' jump(s), more=' + $more + ', free=' + $free + (if $free ge 20 then '+' else '') + ' (' + $seen + ' free leader(s) checked, comms=' + $range + '), searches=' + $searches" filter="general"/>
+        </do_else>
+      </actions>
+    </cue>
+
+    <!-- ============================================================================================ S0 the hand-over -->
+    <!-- a ship taken for an op or a probe: commandeered (vanilla's borrow) and tagged, with the owner it was taken from, so only
+         its own op hands it back, and only while that owner still has it -->
+    <library name="TW_take" purpose="run_actions">
+      <params>
+        <param name="tsh"/>
+        <param name="tag"/>
+      </params>
+      <actions>
+        <commandeer_object object="$tsh"/>
+        <set_value name="md.aic_tradewar.TradeWar.$Probes.{'$' + $tsh.idcode}" exact="table[$tag = $tag, $twf = $tsh.trueowner]"/>
+        <return value="$tsh.iscommandeered"/>
+      </actions>
+    </library>
+    <!-- handed back ONLY while still tagged to this op AND still owned by the faction it was taken from: a ship another task
+         took (E6), or one that changed hands (sold, boarded), is never touched - its stale tags are dropped, nothing else -->
+    <library name="TW_handback" purpose="run_actions">
+      <params>
+        <param name="hsh"/>
+        <param name="tag"/>
+        <param name="enemy"/>
+      </params>
+      <actions>
+        <set_value name="$hbOut" exact="'no longer there'"/>
+        <do_if value="@$hsh.exists and @md.aic_tradewar.TradeWar.$Probes.{'$' + $hsh.idcode}.$tag == $tag and @$hsh.trueowner == @md.aic_tradewar.TradeWar.$Probes.{'$' + $hsh.idcode}.$twf">
+          <do_if value="$hsh.isoperational">
+            <do_if value="not @$hsh.zone.isclass.highway"><cancel_all_orders object="$hsh"/></do_if>
+            <do_else><run_actions ref="md.aic_order_priority.Orders_cancel_when_clear"><param name="object" value="$hsh"/></run_actions></do_else>
+          </do_if>
+          <do_if value="$hsh.iscommandeered">
+            <release_commandeered_object object="$hsh"/>
+          </do_if>
+          <!-- vanilla's own job default comes back (not an N7 order: the job ship's home patrol) -->
+          <do_if value="$hsh.isoperational and not $hsh.defaultorder and $hsh.isjobship and $hsh.jobmainsector">
+            <create_order object="$hsh" id="'Patrol'" default="true">
+              <param name="space" value="$hsh.jobmainsector"/>
+            </create_order>
+          </do_if>
+          <!-- vanilla's relation boost (lib.boost.relations, set inside Attack) ends with the op, for the wing too (E8) -->
+          <do_if value="$enemy">
+            <reset_relation_boost object="$hsh" faction="$enemy"/>
+            <do_for_each name="$hbW" in="$hsh.allsubordinates">
+              <reset_relation_boost object="$hbW" faction="$enemy"/>
+            </do_for_each>
+          </do_if>
+          <remove_value name="md.aic_tradewar.TradeWar.$Probes.{'$' + $hsh.idcode}"/>
+          <set_value name="$hbOut" exact="'order=' + (if $hsh.order and $hsh.order.id? then '' + $hsh.order.id else 'none')"/>
+        </do_if>
+        <do_elseif value="@$hsh.exists and @md.aic_tradewar.TradeWar.$Probes.{'$' + $hsh.idcode}.$tag == $tag">
+          <set_value name="$hbOut" exact="'left alone - it changed hands (now ' + (if @$hsh.trueowner then '' + $hsh.trueowner.id else '?') + ', taken from ' + (if @md.aic_tradewar.TradeWar.$Probes.{'$' + $hsh.idcode}.$twf then '' + md.aic_tradewar.TradeWar.$Probes.{'$' + $hsh.idcode}.$twf.id else '?') + '); only its stale tags dropped'"/>
+          <remove_value name="md.aic_tradewar.TradeWar.$Probes.{'$' + $hsh.idcode}"/>
+        </do_elseif>
+        <do_elseif value="@$hsh.exists">
+          <set_value name="$hbOut" exact="'left alone - another task holds it'"/>
+        </do_elseif>
+        <debug_text text="'AIC TW RELEASED ' + (if @$hsh.exists then $hsh.idcode else 'a ship') + ' ' + $hbOut" filter="general"/>
+        <return value="$hbOut"/>
+      </actions>
+    </library>
+
+    <!-- ============================================================================================ S0 ENGINE PROBES -->
+    <cue name="TW_probe" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'tw_probe'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'tw_probe'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$q" exact="event.param3"/>
+        <set_value name="$p" exact="if $q.$p? then '' + $q.$p else 'all'"/>
+        <set_value name="$a" exact="if $q.$a? then '' + $q.$a else ''"/>
+        <set_value name="$b" exact="if $q.$b? then '' + $q.$b else ''"/>
+        <debug_text text="'AIC TW PROBE read: p=' + $p + ' a=' + $a + ' b=' + $b" filter="general"/>
+        <set_value name="$P1Phase" exact="0"/>
+        <set_value name="$P3Open" exact="0"/>
+        <!-- CLAUDE (Forge md.variable_initial_state burn-down, Ken 2026-12-01): the counters the child cues add to start at 0 on
+             every path, not only inside the phase branch that also resets them -->
+        <set_value name="$P4bBoostS" exact="0"/>
+        <set_value name="$P5N" exact="0"/>
+        <set_value name="$P4Ships" exact="[]"/>
+        <set_value name="$p5Sta" exact="null"/>
+        <set_value name="$pk" exact="'$' + $a + '_' + $b"/>
+        <set_value name="$bad" exact="''"/>
+        <do_if value="$a == '' or $b == '' or $a == $b or $a == 'player' or $b == 'player' or not faction.{$a}? or not faction.{$b}?">
+          <set_value name="$bad" exact="'invalid pair'"/>
+        </do_if>
+        <do_elseif value="faction.{$a}.relationto.{faction.{$b}} gt -0.1">
+          <set_value name="$bad" exact="'not at war'"/>
+        </do_elseif>
+        <!-- ONCE per pair per save: Lua's rig is rebuilt on every load, so the save holds the guard (L6) -->
+        <do_elseif value="TradeWar.$Probed? and TradeWar.$Probed.{$pk}?">
+          <set_value name="$bad" exact="'already probed in this save (at ' + (TradeWar.$Probed.{$pk} / 1s)i + ' s) - load a save from before it to probe again'"/>
+        </do_elseif>
+        <do_if value="$bad != ''">
+          <debug_text text="'AIC TW PROBE REFUSED ' + $a + '>' + $b + ': ' + $bad" filter="general"/>
+          <cancel_cue cue="this"/>
+        </do_if>
+        <do_else>
+          <do_if value="not TradeWar.$Probed?">
+            <set_value name="TradeWar.$Probed" exact="table[]"/>
+          </do_if>
+          <set_value name="TradeWar.$Probed.{$pk}" exact="player.age"/>
+          <set_value name="$fA" exact="faction.{$a}"/>
+          <set_value name="$fB" exact="faction.{$b}"/>
+          <set_value name="$rel0" exact="$fA.relationto.{$fB}"/>
+          <set_value name="$t0" exact="player.age"/>
+          <set_value name="$tag" exact="'probe_' + $a + '_' + $b + '_' + (player.age / 1s)i"/>
+          <create_group groupname="$PRaid"/>
+          <create_group groupname="$PWings"/>
+          <create_group groupname="$P4G"/>
+          <create_group groupname="$PWatch"/>
+          <set_value name="$P3" exact="table[$n = 0, $ids = table[]]"/>
+          <set_value name="$P3b" exact="[]"/>
+          <set_value name="$P3Open" exact="1"/>
+          <!-- per phase: what the probe ships engaged (and the unprovoked part), who fired on them; keys '$' + phase + idcode -->
+          <set_value name="$Eng" exact="table[$p1 = '', $p4 = '', $p4b = '', $p1u = '', $p4u = '', $p4bu = '', $seen = table[]]"/>
+          <set_value name="$Atk" exact="table[$p1 = '', $p4 = '', $p4b = '', $seen = table[]]"/>
+          <set_value name="$P4bSta" exact="table[$engaged = 0, $fired = 0]"/>
+          <set_value name="$P4bT0" exact="player.age"/>
+          <set_value name="$P4bBoostS" exact="0"/>
+          <set_value name="$pD" exact="table[]"/>
+          <set_value name="$pPaths" exact="0"/>
+          <!-- the free a-warships: TW_pick's rule (the probe ignores comms) -->
+          <find_ship_by_true_owner name="$pOwn" faction="$fA" space="player.galaxy" checkoperational="true" masstraffic="false" multiple="true">
+            <match primarypurpose="purpose.fight"/>
+          </find_ship_by_true_owner>
+          <set_value name="$pFree" exact="[]"/>
+          <do_for_each name="$x" in="$pOwn">
+            <do_if value="md.ai_influence_combat.State.$OrderTags? and md.ai_influence_combat.State.$OrderTags.{$x}?">
+              <continue/>
+            </do_if>
+            <do_if value="$pFree.count lt 40 and $x.owner == $fA and not $x.isplayerowned and not $x.commander and $x.sector and not ($x.order and $x.order != $x.defaultorder) and not $x.iscommandeered and $x.iscommandeerable and ($x.lastattacktime lt 0s or player.age - $x.lastattacktime ge 30min) and not $x.$AIINF_order? and not md.aic_tradewar.TradeWar.$Probes.{'$' + $x.idcode}?">
+              <append_to_list name="$pFree" exact="$x"/>
+            </do_if>
+          </do_for_each>
+          <!-- P1: the nearest (fewest jumps, at most 2) pair of a free a-warship and a b trader - the target find shape -->
+          <find_ship name="$pTr" space="player.galaxy" owner="$fB" class="[class.ship_m, class.ship_l, class.ship_xl]" primarypurpose="purpose.trade" masstraffic="false" checkoperational="true" docked="false" multiple="true"/>
+          <set_value name="$p1S" exact="null"/>
+          <set_value name="$p1T" exact="null"/>
+          <set_value name="$p1G" exact="-1"/>
+          <do_for_each name="$t" in="$pTr">
+            <do_if value="$p1G == 0">
+              <break/>
+            </do_if>
+            <do_if value="not $t.isplayerowned and $t.sector">
+              <do_for_each name="$x" in="$pFree">
+                <do_if value="$p1G == 0">
+                  <break/>
+                </do_if>
+                <set_value name="$g" exact="-1"/>
+                <do_if value="not $pD.{$x.sector}?">
+                  <set_value name="$pD.{$x.sector}" exact="table[]"/>
+                </do_if>
+                <do_if value="$pD.{$x.sector}.{$t.sector}?">
+                  <set_value name="$g" exact="$pD.{$x.sector}.{$t.sector}"/>
+                </do_if>
+                <do_elseif value="$pPaths lt 400">
+                  <set_value name="$g" exact="$x.sector.gatedistance.{$t.sector}"/>
+                  <set_value name="$pPaths" exact="$pPaths + 1"/>
+                  <set_value name="$pD.{$x.sector}.{$t.sector}" exact="$g"/>
+                </do_elseif>
+                <do_if value="$g ge 0 and $g le 2 and ($p1G lt 0 or $g lt $p1G)">
+                  <set_value name="$p1S" exact="$x"/>
+                  <set_value name="$p1T" exact="$t"/>
+                  <set_value name="$p1G" exact="$g"/>
+                </do_if>
+              </do_for_each>
+            </do_if>
+          </do_for_each>
+          <set_value name="$P1Phase" exact="0"/>
+          <set_value name="$p1Fired" exact="0"/>
+          <set_value name="$p1Wing" exact="0"/>
+          <set_value name="$p1Hull" exact="-1"/>
+          <set_value name="$p1Boost" exact="-1"/>
+          <set_value name="$p1At" exact="-1"/>
+          <set_value name="$p1Dock" exact="0"/>
+          <set_value name="$p1Hwy" exact="0"/>
+          <set_value name="$p1Dmg" exact="0"/>
+          <set_value name="$p1Close" exact="0"/>
+          <set_value name="$p1Ord" exact="''"/>
+          <set_value name="$p1Verdict" exact="'not run'"/>
+          <set_value name="$p1Before" exact="-1"/>
+          <set_value name="$p1Reset" exact="0"/>
+          <set_value name="$p1Said" exact="0"/>
+          <set_value name="$p1BR" exact="-1"/>
+          <set_value name="$p1AR" exact="-1"/>
+          <set_value name="$p1RAt" exact="-1"/>
+          <set_value name="$p1RV" exact="'not run'"/>
+          <do_if value="$p1S">
+            <set_value name="$p1Before" exact="if $p1S.mayattack.{$fB} then 1 else 0"/>
+            <set_value name="$p1Hull0" exact="$p1T.hullpercentage"/>
+            <set_value name="$p1Sh0" exact="$p1T.shieldpercentage"/>
+            <set_value name="$p1Sec" exact="$p1T.sector"/>
+            <run_actions ref="TW_take" result="$tk">
+              <param name="tsh" value="$p1S"/>
+              <param name="tag" value="$tag"/>
+            </run_actions>
+            <create_order name="$o1" object="$p1S" id="'Attack'" immediate="true">
+              <param name="primarytarget" value="$p1T"/>
+              <param name="allowothertargets" value="false"/>
+              <param name="checkrelation" value="false"/>
+              <param name="pursuetargets" value="true"/>
+            </create_order>
+            <add_to_group groupname="$PRaid" object="$p1S"/>
+            <add_to_group groupname="$PWings" list="$p1S.allsubordinates"/>
+            <debug_text text="'AIC TW PROBE P1 ' + $a + '>' + $b + ' rel=' + $rel0 + ' raider=' + $p1S.idcode + ' target=' + $p1T.idcode + ' (' + $p1T.knownname + ', ' + $p1G + ' jump(s), hull ' + ($p1Hull0)i + '%, shield ' + ($p1Sh0)i + '%) mayattack_before=' + $p1Before + ' order=' + (if @$o1.id then '' + $o1.id else 'NOT TAKEN') + ' commandeered=' + (if $tk then 1 else 0) + ' wings=' + $p1S.allsubordinates.count" filter="general"/>
+            <set_value name="$P1Phase" exact="if @$o1.id == 'Attack' then 1 else 0"/>
+            <do_if value="$P1Phase == 0">
+              <debug_text text="'AIC TW PROBE P1 ' + $p1S.idcode + ' did not take the Attack - handed back, P1 and P4b not run'" filter="general"/>
+              <run_actions ref="TW_handback" result="$hb">
+                <param name="hsh" value="$p1S"/>
+                <param name="tag" value="$tag"/>
+                <param name="enemy" value="$fB"/>
+              </run_actions>
+            </do_if>
+            <!-- P3b (diagnostic only, never a counter): every b trade/mining hull of M/L/XL in the target's sector, watched -->
+            <find_ship name="$pW1" space="$p1Sec" owner="$fB" class="[class.ship_m, class.ship_l, class.ship_xl]" primarypurpose="purpose.trade" masstraffic="false" checkoperational="true" multiple="true"/>
+            <find_ship name="$pW2" space="$p1Sec" owner="$fB" class="[class.ship_m, class.ship_l, class.ship_xl]" primarypurpose="purpose.mine" masstraffic="false" checkoperational="true" multiple="true"/>
+            <add_to_group groupname="$PWatch" list="$pW1"/>
+            <add_to_group groupname="$PWatch" list="$pW2"/>
+          </do_if>
+          <do_else>
+            <debug_text text="'AIC TW PROBE P1 SKIPPED ' + $a + '>' + $b + ': no free ' + $a + ' warship within 2 jumps of a ' + $b + ' trader (' + $pFree.count + ' free leader(s), ' + $pTr.count + ' trader(s), paths=' + $pPaths + ')'" filter="general"/>
+          </do_else>
+          <!-- P4: the two free a-warships nearest b space hold 5 km off a gate of its nearest b sector, 10 min -->
+          <find_sector name="$pBS" space="player.galaxy" owner="$fB" multiple="true"/>
+          <set_value name="$p4A" exact="null"/>
+          <set_value name="$p4B" exact="null"/>
+          <set_value name="$p4AG" exact="-1"/>
+          <set_value name="$p4BG" exact="-1"/>
+          <set_value name="$p4Lane" exact="null"/>
+          <set_value name="$pN" exact="table[]"/>
+          <do_for_each name="$x" in="$pFree">
+            <do_if value="$x != $p1S">
+              <do_if value="not $pN.{$x.sector}?">
+                <set_value name="$pN.{$x.sector}" exact="table[$g = -1, $sec = null]"/>
+                <do_for_each name="$s" in="$pBS">
+                  <do_if value="$pN.{$x.sector}.$g == 0">
+                    <break/>
+                  </do_if>
+                  <do_if value="$pPaths lt 400">
+                    <set_value name="$g" exact="$x.sector.gatedistance.{$s}"/>
+                    <set_value name="$pPaths" exact="$pPaths + 1"/>
+                    <do_if value="$g ge 0 and ($pN.{$x.sector}.$g lt 0 or $g lt $pN.{$x.sector}.$g)">
+                      <set_value name="$pN.{$x.sector}" exact="table[$g = $g, $sec = $s]"/>
+                    </do_if>
+                  </do_if>
+                </do_for_each>
+              </do_if>
+              <set_value name="$g" exact="$pN.{$x.sector}.$g"/>
+              <do_if value="$g ge 0 and $g le 2">
+                <do_if value="$p4AG lt 0 or $g lt $p4AG">
+                  <set_value name="$p4B" exact="$p4A"/>
+                  <set_value name="$p4BG" exact="$p4AG"/>
+                  <set_value name="$p4A" exact="$x"/>
+                  <set_value name="$p4AG" exact="$g"/>
+                  <set_value name="$p4Lane" exact="$pN.{$x.sector}.$sec"/>
+                </do_if>
+                <do_elseif value="$p4BG lt 0 or $g lt $p4BG">
+                  <set_value name="$p4B" exact="$x"/>
+                  <set_value name="$p4BG" exact="$g"/>
+                </do_elseif>
+              </do_if>
+            </do_if>
+          </do_for_each>
+          <set_value name="$P4Ships" exact="[]"/>
+          <set_value name="$p4Gate" exact="null"/>
+          <do_if value="$p4A and $p4Lane">
+            <find_gate name="$pGates" space="$p4Lane" active="true" multiple="true"/>
+            <set_value name="$p4GG" exact="-1"/>
+            <do_for_each name="$gt" in="$pGates">
+              <do_if value="@$gt.exit.sector and $pPaths lt 400">
+                <set_value name="$g" exact="$p4A.sector.gatedistance.{$gt.exit.sector}"/>
+                <set_value name="$pPaths" exact="$pPaths + 1"/>
+                <do_if value="$p4Gate == null or ($g ge 0 and ($p4GG lt 0 or $g lt $p4GG))">
+                  <set_value name="$p4Gate" exact="$gt"/>
+                  <set_value name="$p4GG" exact="$g"/>
+                </do_if>
+              </do_if>
+            </do_for_each>
+          </do_if>
+          <do_if value="$p4Gate">
+            <create_position name="$p4Hold" object="$p4Gate" space="$p4Lane" z="5km"/>
+            <do_for_each name="$x" in="[$p4A, $p4B]">
+              <do_if value="$x">
+                <run_actions ref="TW_take" result="$tk">
+                  <param name="tsh" value="$x"/>
+                  <param name="tag" value="$tag"/>
+                </run_actions>
+                <create_order name="$o4" object="$x" id="'ProtectPosition'" immediate="true">
+                  <param name="destination" value="[$p4Lane, $p4Hold]"/>
+                  <param name="radius" value="5km"/>
+                  <param name="attackonsight" value="false"/>
+                  <param name="targetclasses" value="[class.ship_s, class.ship_m, class.ship_l, class.ship_xl]"/>
+                  <param name="timeout" value="10min"/>
+                </create_order>
+                <do_if value="@$o4.id == 'ProtectPosition'">
+                  <append_to_list name="$P4Ships" exact="$x"/>
+                  <add_to_group groupname="$P4G" object="$x"/>
+                  <add_to_group groupname="$PWings" list="$x.allsubordinates"/>
+                </do_if>
+                <do_else>
+                  <debug_text text="'AIC TW PROBE P4 ' + $x.idcode + ' did not take the hold order - handed back'" filter="general"/>
+                  <run_actions ref="TW_handback" result="$hb">
+                    <param name="hsh" value="$x"/>
+                    <param name="tag" value="$tag"/>
+                    <param name="enemy" value="$fB"/>
+                  </run_actions>
+                </do_else>
+              </do_if>
+            </do_for_each>
+            <debug_text text="'AIC TW PROBE P4 ' + $a + '>' + $b + ' picket of ' + $P4Ships.count + ' at the ' + (if @$p4Gate.exit.sector then $p4Gate.exit.sector.knownname else '?') + ' gate in ' + $p4Lane.knownname + ' (5 km off, attackonsight=0, ship classes only, 10 min)'" filter="general"/>
+          </do_if>
+          <do_else>
+            <debug_text text="'AIC TW PROBE P4 SKIPPED ' + $a + '>' + $b + ': no free ' + $a + ' warship within 2 jumps of ' + $b + ' space, or no gate there'" filter="general"/>
+          </do_else>
+          <!-- P4b / P5 / P6: the b shipyard, wharf, equipment dock or trading station nearest P1's raider (else P4's lead) -->
+          <set_value name="$pRef" exact="if $p1S then $p1S else $p4A"/>
+          <set_value name="$p5Sta" exact="null"/>
+          <do_if value="$pRef">
+            <find_station name="$pSta" space="player.galaxy" owner="$fB" multiple="true"/>
+            <set_value name="$p5G" exact="-1"/>
+            <do_for_each name="$st" in="$pSta">
+              <do_if value="($st.isshipyard or $st.iswharf or $st.isequipmentdock or $st.istradestation) and $st.sector and $pPaths lt 400">
+                <set_value name="$g" exact="$pRef.sector.gatedistance.{$st.sector}"/>
+                <set_value name="$pPaths" exact="$pPaths + 1"/>
+                <do_if value="$g ge 0 and ($p5G lt 0 or $g lt $p5G)">
+                  <set_value name="$p5Sta" exact="$st"/>
+                  <set_value name="$p5G" exact="$g"/>
+                </do_if>
+              </do_if>
+            </do_for_each>
+          </do_if>
+          <set_value name="$P5N" exact="0"/>
+          <set_value name="$P6Reached" exact="-1"/>
+          <do_if value="$p5Sta">
+            <!-- P6: vanilla's own hold-point shape (factionsubgoal: object= z=), in the station's sector space -->
+            <create_position name="$p6Hold" object="$p5Sta" space="$p5Sta.sector" z="15km"/>
+            <set_value name="$p6Dist" exact="$p5Sta.distanceto.[$p5Sta.sector, $p6Hold]"/>
+            <debug_text text="'AIC TW PROBE P6 hold built ' + (($p6Dist / 100m)i / 10.0) + ' km off ' + $p5Sta.knownname + ' (' + $p5Sta.idcode + ') in ' + $p5Sta.sector.knownname + ' (' + $p5G + ' jump(s) from the probe ship)'" filter="general"/>
+            <debug_text text="'AIC TW PROBE P5 counting trades at ' + $p5Sta.knownname + ' (' + $p5Sta.idcode + ') for 30 min'" filter="general"/>
+          </do_if>
+          <do_else>
+            <debug_text text="'AIC TW PROBE P5/P6 SKIPPED: no ' + $b + ' shipyard, wharf, equipment dock or trading station found'" filter="general"/>
+          </do_else>
+          <debug_text text="'AIC TW PROBE ' + $tag + ' armed: P1=' + (if $p1S then 1 else 0) + ' P4=' + $P4Ships.count + ' station=' + (if $p5Sta then 1 else 0) + ' paths=' + $pPaths" filter="general"/>
+        </do_else>
+      </actions>
+      <cues>
+        <!-- P1: every 10 s - the order, the target's dock and highway state, damage, the range - until the Attack ends (target
+             gone, order gone) or 5 min pass. "Fired" is set ONLY by TWP_engaged (a hit the raider itself landed on the target). -->
+        <cue name="TWP_p1" instantiate="true" checkinterval="10s">
+          <conditions>
+            <check_value value="$P1Phase == 1"/>
+          </conditions>
+          <actions>
+            <set_value name="$p1Ord" exact="if @$p1S.order.id then '' + $p1S.order.id else 'none'"/>
+            <do_if value="$p1T.exists">
+              <do_if value="@$p1T.dock">
+                <set_value name="$p1Dock" exact="1"/>
+              </do_if>
+              <do_if value="@$p1T.zone.isclass.highway">
+                <set_value name="$p1Hwy" exact="1"/>
+              </do_if>
+              <do_if value="$p1T.hullpercentage lt $p1Hull0 or $p1T.shieldpercentage lt $p1Sh0">
+                <set_value name="$p1Dmg" exact="1"/>
+              </do_if>
+              <do_if value="$p1S.exists and $p1S.sector == $p1T.sector and $p1S.distanceto.{$p1T} le 5km">
+                <set_value name="$p1Close" exact="1"/>
+              </do_if>
+            </do_if>
+            <do_if value="not $p1S.exists or not $p1T.exists or $p1Ord != 'Attack' or player.age ge $t0 + 5min">
+              <set_value name="$P1Phase" exact="2"/>
+              <!-- the verdict: "fired" only on the raider's own hit; anything that ended or clouded the Attack without one is
+                   INCONCLUSIVE; only a raider that stayed on its Attack, came within 5 km of a target that never docked, never
+                   took a highway, took no damage from anyone and lived, and still never fired, "held fire" - the ONLY reading
+                   that may set BAND = "kill" -->
+              <set_value name="$p1Why" exact="''"/>
+              <do_if value="$p1Fired == 0">
+                <do_if value="$p1Dock == 1">
+                  <set_value name="$p1Why" exact="$p1Why + ' target docked;'"/>
+                </do_if>
+                <do_if value="$p1Hwy == 1">
+                  <set_value name="$p1Why" exact="$p1Why + ' target took a highway;'"/>
+                </do_if>
+                <do_if value="not $p1T.exists">
+                  <set_value name="$p1Why" exact="$p1Why + ' target lost to another;'"/>
+                </do_if>
+                <do_if value="not $p1S.exists">
+                  <set_value name="$p1Why" exact="$p1Why + ' raider lost;'"/>
+                </do_if>
+                <do_if value="$p1Ord != 'Attack'">
+                  <set_value name="$p1Why" exact="$p1Why + ' order ended (' + $p1Ord + ');'"/>
+                </do_if>
+                <do_if value="$p1Dmg == 1">
+                  <set_value name="$p1Why" exact="$p1Why + ' target damaged, no hit by the raider credited;'"/>
+                </do_if>
+                <do_if value="$p1Close == 0">
+                  <set_value name="$p1Why" exact="$p1Why + ' never within 5 km;'"/>
+                </do_if>
+              </do_if>
+              <set_value name="$p1Verdict" exact="if $p1Fired == 1 then 'fired' else (if $p1Why == '' then 'held_fire' else 'INCONCLUSIVE (' + $p1Why + ' )')"/>
+              <do_if value="$p1Fired == 0">
+                <set_value name="$p1Hull" exact="if $p1T.exists then ($p1T.hullpercentage)i else 0"/>
+                <set_value name="$p1Boost" exact="if $p1S.exists and $p1S.mayattack.{$fB} then 1 else 0"/>
+              </do_if>
+              <debug_text text="'AIC TW PROBE P1 attack phase over after ' + ((player.age - $t0) / 1s)i + ' s: fired=' + $p1Fired + ' verdict=' + $p1Verdict + ' order=' + $p1Ord + ' target ' + (if $p1T.exists then 'alive' else 'gone') + ', raider ' + (if $p1S.exists then 'alive' else 'lost') + ' docked=' + $p1Dock + ' highway=' + $p1Hwy + ' damaged=' + $p1Dmg + ' in_range=' + $p1Close + ' wing_hit=' + $p1Wing + ' engaged=[' + $Eng.$p1 + '] fired_on_by=[' + $Atk.$p1 + ']'" filter="general"/>
+              <!-- P4b: P1's raider holds 15 km off the station, attackonsight=false, ship classes only, 10 min -->
+              <do_if value="$p1S.exists and $p5Sta and $p5Sta.exists">
+                <do_if value="not @$p1S.zone.isclass.highway"><cancel_all_orders object="$p1S"/></do_if>
+                <do_else><run_actions ref="md.aic_order_priority.Orders_cancel_when_clear"><param name="object" value="$p1S"/></run_actions></do_else>
+                <create_order name="$o4b" object="$p1S" id="'ProtectPosition'" immediate="true">
+                  <param name="destination" value="[$p5Sta.sector, $p6Hold]"/>
+                  <param name="radius" value="5km"/>
+                  <param name="attackonsight" value="false"/>
+                  <param name="targetclasses" value="[class.ship_s, class.ship_m, class.ship_l, class.ship_xl]"/>
+                  <param name="timeout" value="10min"/>
+                </create_order>
+                <set_value name="$P4bT0" exact="player.age"/>
+                <set_value name="$P6Reached" exact="0"/>
+                <set_value name="$P1Phase" exact="3"/>
+                <debug_text text="'AIC TW PROBE P4b ' + $p1S.idcode + ' to hold 15 km off ' + $p5Sta.knownname + ' order=' + (if @$o4b.id then '' + $o4b.id else 'NOT TAKEN') + ' mayattack=' + (if $p1S.mayattack.{$fB} then 1 else 0)" filter="general"/>
+              </do_if>
+              <do_else>
+                <set_value name="$P1Phase" exact="4"/>
+              </do_else>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- P4b / P6 every 30 s: mayattack and the distance to the hold. P1's boost reset while the boost is known to be live
+             (at most 9 min after the Attack; vanilla holds a boost 10 min, lib.boost.relations.xml:49) or at once when P4b does
+             not run; then P1 RESULT. At 10 min of P4b: P4b, P6, hand back. -->
+        <cue name="TWP_p4b" instantiate="true" checkinterval="30s">
+          <conditions>
+            <check_value value="$P1Phase == 3 or $P1Phase == 4"/>
+          </conditions>
+          <actions>
+            <set_value name="$p4bEl" exact="((player.age - $P4bT0) / 1s)i"/>
+            <do_if value="$P1Phase == 3 and $p1S.exists">
+              <set_value name="$p4bMk" exact="if $p1S.mayattack.{$fB} then 1 else 0"/>
+              <do_if value="$p4bMk == 1">
+                <set_value name="$P4bBoostS" exact="$P4bBoostS + 30"/>
+              </do_if>
+              <debug_text text="'AIC TW PROBE P4b tick +' + $p4bEl + ' s mayattack=' + $p4bMk + ' to_hold=' + (if $p5Sta.exists then '' + (($p1S.distanceto.[$p5Sta.sector, $p6Hold] / 100m)i / 10.0) + ' km' else '?')" filter="general"/>
+              <do_if value="$p5Sta.exists and $P6Reached != 1 and $p1S.distanceto.[$p5Sta.sector, $p6Hold] le 5km">
+                <set_value name="$P6Reached" exact="1"/>
+                <debug_text text="'AIC TW PROBE P6 ' + $p1S.idcode + ' reached the hold after ' + $p4bEl + ' s'" filter="general"/>
+              </do_if>
+            </do_if>
+            <!-- P1's boost reset, its own test: mayattack read just before and just after, while the boost is live (E1) -->
+            <do_if value="$p1Reset == 0 and $p1S.exists and ($P1Phase == 4 or player.age ge $t0 + 9min)">
+              <set_value name="$p1Reset" exact="1"/>
+              <set_value name="$p1RAt" exact="((player.age - $t0) / 1s)i"/>
+              <set_value name="$p1BR" exact="if $p1S.mayattack.{$fB} then 1 else 0"/>
+              <reset_relation_boost object="$p1S" faction="$fB"/>
+              <do_for_each name="$w" in="$p1S.allsubordinates">
+                <reset_relation_boost object="$w" faction="$fB"/>
+              </do_for_each>
+              <set_value name="$p1AR" exact="if $p1S.mayattack.{$fB} then 1 else 0"/>
+              <set_value name="$p1RV" exact="if $p1Before == 1 then 'n/a (free to fire before the Attack)' else (if $p1BR == 0 then 'INCONCLUSIVE (no live boost to reset)' else (if $p1AR == 0 then 'reset works' else 'BOOST OUTLIVES THE RESET'))"/>
+            </do_if>
+            <do_if value="$p1Reset == 0 and not $p1S.exists">
+              <set_value name="$p1Reset" exact="1"/>
+              <set_value name="$p1RV" exact="'INCONCLUSIVE (the raider was lost before the reset)'"/>
+            </do_if>
+            <do_if value="$p1Reset == 1 and $p1Said == 0">
+              <set_value name="$p1Said" exact="1"/>
+              <debug_text text="'AIC TW PROBE P1 RESULT fired=' + $p1Fired + ' verdict=' + $p1Verdict + ' hull=' + $p1Hull + ' rel_after=' + $fA.relationto.{$fB} + ' mayattack_boosted=' + $p1Boost + ' before_reset=' + $p1BR + ' after_reset=' + $p1AR + ' reset=' + $p1RV + ' (rel before ' + $rel0 + ', first hit ' + $p1At + ' s, reset at ' + $p1RAt + ' s)'" filter="general"/>
+            </do_if>
+            <do_if value="$P1Phase == 4 or not $p1S.exists or player.age ge $P4bT0 + 10min">
+              <do_if value="$P1Phase == 3">
+                <debug_text text="'AIC TW PROBE P4b hold ' + (($p6Dist / 100m)i / 10.0) + ' km off ' + (if $p5Sta.exists then $p5Sta.knownname else 'a station since lost') + ' station_engaged=' + $P4bSta.$engaged + ' station_fired=' + (if $P4bSta.$fired gt 0 then 1 else 0) + ' boosted_s=' + $P4bBoostS + ' of ' + $p4bEl + ' engaged=[' + $Eng.$p4b + '] unprovoked=[' + $Eng.$p4bu + '] fired_on_by=[' + $Atk.$p4b + ']'" filter="general"/>
+                <debug_text text="'AIC TW PROBE P6 hold dist=' + (($p6Dist / 100m)i / 10.0) + ' km reached=' + $P6Reached" filter="general"/>
+              </do_if>
+              <do_else>
+                <debug_text text="'AIC TW PROBE P4b SKIPPED: ' + (if not $p5Sta then 'no station' else 'the raider was lost') + '; P6 hold dist=' + (if $p5Sta then '' + (($p6Dist / 100m)i / 10.0) else '-') + ' km reached=-1'" filter="general"/>
+              </do_else>
+              <set_value name="$P1Phase" exact="5"/>
+              <run_actions ref="TW_handback" result="$hb">
+                <param name="hsh" value="$p1S"/>
+                <param name="tag" value="$tag"/>
+                <param name="enemy" value="$fB"/>
+              </run_actions>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- P4: at 10 min, what the picket and its wings engaged (the unprovoked part apart) and who fired on them, then hand back -->
+        <cue name="TWP_p4end" onfail="cancel">
+          <conditions>
+            <check_value value="$P4Ships.count gt 0"/>
+          </conditions>
+          <delay exact="10min"/>
+          <actions>
+            <debug_text text="'AIC TW PROBE P4 picket ' + (if @$p4Gate.exit.sector then $p4Gate.exit.sector.knownname + ' gate' else 'gate') + ' attackonsight=0 engaged=[' + $Eng.$p4 + '] unprovoked=[' + $Eng.$p4u + '] fired_on_by=[' + $Atk.$p4 + ']'" filter="general"/>
+            <do_for_each name="$x" in="$P4Ships">
+              <run_actions ref="TW_handback" result="$hb">
+                <param name="hsh" value="$x"/>
+                <param name="tag" value="$tag"/>
+                <param name="enemy" value="$fB"/>
+              </run_actions>
+            </do_for_each>
+          </actions>
+        </cue>
+        <!-- P3: kills by the probe ships and their wings (every one logged, the S2 filter marked; counted only while the killer
+             or its leader is still the probe's), 16 min -->
+        <cue name="TWP_kill" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_object_killed_object group="$PRaid"/>
+              <event_object_killed_object group="$PWings"/>
+              <event_object_killed_object group="$P4G"/>
+            </check_any>
+            <check_value value="$P3Open == 1"/>
+          </conditions>
+          <actions>
+            <set_value name="$kv" exact="event.param"/>
+            <set_value name="$kk" exact="event.object"/>
+            <set_value name="$kid" exact="@$kv.idcode"/>
+            <set_value name="$ktag" exact="if @md.aic_tradewar.TradeWar.$Probes.{'$' + $kk.idcode}.$tag == $tag or @md.aic_tradewar.TradeWar.$Probes.{'$' + $kk.commander.idcode}.$tag == $tag then 1 else 0"/>
+            <set_value name="$kship" exact="if @$kv.isclass.ship and not @$kv.isclass.ship_xs then 1 else 0"/>
+            <set_value name="$kpur" exact="if @$kv.primarypurpose == purpose.trade then 'trade' else (if @$kv.primarypurpose == purpose.mine then 'mine' else (if @$kv.primarypurpose == purpose.fight then 'fight' else 'other'))"/>
+            <set_value name="$kcls" exact="if @$kv.isclass.ship_xl then 'ship_xl' else (if @$kv.isclass.ship_l then 'ship_l' else (if @$kv.isclass.ship_m then 'ship_m' else (if @$kv.isclass.ship_s then 'ship_s' else (if @$kv.isclass.ship_xs then 'ship_xs' else 'not a ship'))))"/>
+            <set_value name="$kown" exact="if @$kv.owner then '' + $kv.owner.id else '?'"/>
+            <set_value name="$kcount" exact="if $ktag == 1 and $kship == 1 and $kown == $b and ($kpur == 'trade' or $kpur == 'mine') and $kcls != 'ship_s' then 1 else 0"/>
+            <do_if value="$kid">
+              <set_value name="$P3.$ids.{'$' + $kid}" exact="1"/>
+            </do_if>
+            <set_value name="$P3.$n" exact="$P3.$n + $kcount"/>
+            <debug_text text="'AIC TW PROBE P3 kill killer=' + (if @$kk.idcode then $kk.idcode else '?') + ' killed=' + (if @$kv.knownname then $kv.knownname else '?') + ' ' + (if $kid then $kid else '?') + ' owner=' + $kown + ' purpose=' + $kpur + ' class=' + $kcls + ' readable=' + (if $kid and @$kv.knownname then 1 else 0) + ' tagged=' + $ktag + ' counted=' + $kcount" filter="general"/>
+          </actions>
+        </cue>
+        <!-- a player loss to a probe ship, its wing or its drones is ALWAYS announced (every loss the mod causes) - for as long
+             as the killer, its leader or its carrier is still the probe's, never by a time window or a group (L5) -->
+        <cue name="TWP_ploss" instantiate="true">
+          <conditions>
+            <event_player_owned_destroyed/>
+            <check_value value="@md.aic_tradewar.TradeWar.$Probes.{'$' + event.param2.idcode}.$tag == $tag or @md.aic_tradewar.TradeWar.$Probes.{'$' + event.param2.commander.idcode}.$tag == $tag or @md.aic_tradewar.TradeWar.$Probes.{'$' + event.param2.container.idcode}.$tag == $tag"/>
+          </conditions>
+          <actions>
+            <set_value name="$lv" exact="event.param"/>
+            <set_value name="$lk" exact="event.param2"/>
+            <set_value name="$lmsg" exact="'Your ' + (if @$lv.knownname then $lv.knownname else 'ship') + (if @$lv.idcode then ' ' + $lv.idcode else '') + ' was destroyed' + (if @$lv.sector then ' in ' + $lv.sector.knownname else '') + ' by ' + $fA.knownname + ' warships on a sortie against the ' + $fB.knownname + '.'"/>
+            <show_notification text="$lmsg"/>
+            <run_actions ref="md.ai_influence_galaxynews.Log_write">
+              <param name="title" value="if @$lv.isclass.ship then 'Ship Lost' else 'Property Lost'"/>
+              <param name="body" value="$lmsg"/><param name="cat" value="'general'"/><param name="tab" value="'mil'"/><param name="high" value="true"/><param name="fac" value="$fA"/>
+            </run_actions>
+            <debug_text text="'AIC TW PLAYER LOSS (probe) killer=' + (if @$lk.idcode then $lk.idcode else '?') + ' ' + $lmsg" filter="general"/>
+          </actions>
+        </cue>
+        <cue name="TWP_dead" instantiate="true">
+          <conditions>
+            <event_object_destroyed group="$PWatch"/>
+            <check_value value="$P3Open == 1"/>
+          </conditions>
+          <actions>
+            <set_value name="$dk" exact="event.param"/>
+            <set_value name="$dours" exact="if $dk and (@md.aic_tradewar.TradeWar.$Probes.{'$' + $dk.idcode}.$tag == $tag or @md.aic_tradewar.TradeWar.$Probes.{'$' + $dk.commander.idcode}.$tag == $tag or @md.aic_tradewar.TradeWar.$Probes.{'$' + $dk.container.idcode}.$tag == $tag) then 1 else 0"/>
+            <append_to_list name="$P3b" exact="table[$id = (if @event.object.idcode then '' + event.object.idcode else '?'), $ours = $dours, $by = (if @$dk.idcode then '' + $dk.idcode else '?')]"/>
+          </actions>
+        </cue>
+        <cue name="TWP_p3end" onfail="cancel">
+          <conditions>
+            <check_value value="$P3Open == 1"/>
+          </conditions>
+          <delay exact="16min"/>
+          <actions>
+            <set_value name="$P3Open" exact="0"/>
+            <set_value name="$un" exact="0"/>
+            <set_value name="$byus" exact="0"/>
+            <do_for_each name="$r" in="$P3b">
+              <do_if value="$r.$ours == 1">
+                <set_value name="$byus" exact="$byus + 1"/>
+                <do_if value="$r.$id == '?' or not $P3.$ids.{'$' + $r.$id}?">
+                  <set_value name="$un" exact="$un + 1"/>
+                </do_if>
+              </do_if>
+            </do_for_each>
+            <debug_text text="'AIC TW PROBE P3b uncredited=' + $un + ' (' + $P3b.count + ' watched ' + $b + ' hull(s) destroyed in the lane, ' + $byus + ' by a probe ship or its drones/wing; P3 counted ' + $P3.$n + ')'" filter="general"/>
+          </actions>
+        </cue>
+        <!-- what the probe ships and their wings hit (one line per target per phase), credited to the probe ship whose phase it
+             is: P1 attack (and P1's evidence - its own hit on its target), P4 picket, P4b hold. Provoked = it, its commander or
+             its station had fired on the probe in that phase first (E4). Keys are '$' + phase + idcode (E14). -->
+        <cue name="TWP_engaged" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_object_attacked_object group="$PRaid"/>
+              <event_object_attacked_object group="$P4G"/>
+              <event_object_attacked_object group="$PWings"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1 and md.ai_influence_chat.Chat_boot.$perfListenCounts?">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfListenCounts.$TWP_engaged" exact="(if md.ai_influence_chat.Chat_boot.$perfListenCounts.$TWP_engaged? then md.ai_influence_chat.Chat_boot.$perfListenCounts.$TWP_engaged else 0) + 1"/>
+            </do_if>
+            <set_value name="$ev" exact="event.param"/>
+            <set_value name="$eo" exact="event.object"/>
+            <set_value name="$eb" exact="if @md.aic_tradewar.TradeWar.$Probes.{'$' + $eo.idcode}.$tag == $tag then $eo else (if @md.aic_tradewar.TradeWar.$Probes.{'$' + $eo.commander.idcode}.$tag == $tag then $eo.commander else null)"/>
+            <!-- P1's evidence (E2): the raider's OWN hit on its target; a wing's hit is noted, never "fired" -->
+            <do_if value="$P1Phase == 1 and $ev and ($ev == $p1T or @$ev.container == $p1T)">
+              <do_if value="$eo == $p1S and $p1Fired == 0">
+                <set_value name="$p1Fired" exact="1"/>
+                <set_value name="$p1At" exact="((player.age - $t0) / 1s)i"/>
+                <set_value name="$p1Hull" exact="if $p1T.exists then ($p1T.hullpercentage)i else 0"/>
+                <set_value name="$p1Boost" exact="if $p1S.mayattack.{$fB} then 1 else 0"/>
+                <debug_text text="'AIC TW PROBE P1 fired at ' + $p1At + ' s: target hull ' + $p1Hull + '% mayattack_boosted=' + $p1Boost" filter="general"/>
+              </do_if>
+              <do_elseif value="$eo != $p1S and $p1Wing == 0">
+                <set_value name="$p1Wing" exact="1"/>
+                <debug_text text="'AIC TW PROBE P1 wing ' + (if @$eo.idcode then $eo.idcode else '?') + ' hit the target'" filter="general"/>
+              </do_elseif>
+            </do_if>
+            <set_value name="$eph" exact="if not $eb then '' else (if $eb == $p1S then (if $P1Phase == 1 then 'p1' else (if $P1Phase == 3 then 'p4b' else '')) else 'p4')"/>
+            <!-- P4b: EVERY hit on the station or its parts counts, outside the first-sight list (E5) -->
+            <do_if value="$eph == 'p4b' and $ev and ($ev == $p5Sta or @$ev.container == $p5Sta)">
+              <set_value name="$P4bSta.$engaged" exact="$P4bSta.$engaged + 1"/>
+            </do_if>
+            <set_value name="$ek" exact="'$' + $eph + '_' + (if @$ev.idcode then $ev.idcode else (if @$ev.container.idcode then $ev.container.idcode + '_part' else 'x'))"/>
+            <do_if value="$eph != '' and $ev and not $Eng.$seen.{$ek}?">
+              <set_value name="$Eng.$seen.{$ek}" exact="1"/>
+              <set_value name="$ekc" exact="if @$ev.commander.idcode then '$' + $eph + '_' + $ev.commander.idcode else '$none'"/>
+              <set_value name="$ekk" exact="if @$ev.container.idcode then '$' + $eph + '_' + $ev.container.idcode else '$none'"/>
+              <set_value name="$epr" exact="if $Atk.$seen.{$ek}? or $Atk.$seen.{$ekc}? or $Atk.$seen.{$ekk}? then 1 else 0"/>
+              <set_value name="$es" exact="(if @$ev.knownname then $ev.knownname else '?') + ' (' + (if @$ev.owner then '' + $ev.owner.id else '?') + (if @$ev.isclass.station then ', station' else (if @$ev.container.isclass.station then ', station part' else '')) + (if $epr == 1 then ', provoked' else '') + ')'"/>
+              <set_value name="$Eng.{'$' + $eph}" exact="$Eng.{'$' + $eph} + (if $Eng.{'$' + $eph} == '' then '' else '; ') + $es"/>
+              <do_if value="$epr == 0">
+                <set_value name="$Eng.{'$' + $eph + 'u'}" exact="$Eng.{'$' + $eph + 'u'} + (if $Eng.{'$' + $eph + 'u'} == '' then '' else '; ') + $es"/>
+              </do_if>
+              <debug_text text="'AIC TW PROBE engaged [' + $eph + '] ' + (if @$eo.idcode then $eo.idcode else '?') + ' -> ' + $es" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+        <cue name="TWP_fired_on" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_object_attacked group="$PRaid"/>
+              <event_object_attacked group="$P4G"/>
+              <event_object_attacked group="$PWings"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1 and md.ai_influence_chat.Chat_boot.$perfListenCounts?">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfListenCounts.$TWP_fired_on" exact="(if md.ai_influence_chat.Chat_boot.$perfListenCounts.$TWP_fired_on? then md.ai_influence_chat.Chat_boot.$perfListenCounts.$TWP_fired_on else 0) + 1"/>
+            </do_if>
+            <set_value name="$av" exact="event.param"/>
+            <set_value name="$ao" exact="event.object"/>
+            <set_value name="$ab" exact="if @md.aic_tradewar.TradeWar.$Probes.{'$' + $ao.idcode}.$tag == $tag then $ao else (if @md.aic_tradewar.TradeWar.$Probes.{'$' + $ao.commander.idcode}.$tag == $tag then $ao.commander else null)"/>
+            <set_value name="$aph" exact="if not $ab then '' else (if $ab == $p1S then (if $P1Phase == 1 then 'p1' else (if $P1Phase == 3 then 'p4b' else '')) else 'p4')"/>
+            <do_if value="$aph == 'p4b' and $av and ($av == $p5Sta or @$av.container == $p5Sta)">
+              <set_value name="$P4bSta.$fired" exact="$P4bSta.$fired + 1"/>
+            </do_if>
+            <set_value name="$ak" exact="'$' + $aph + '_' + (if @$av.idcode then $av.idcode else (if @$av.container.idcode then $av.container.idcode + '_part' else 'x'))"/>
+            <do_if value="$aph != '' and $av and not $Atk.$seen.{$ak}?">
+              <set_value name="$Atk.$seen.{$ak}" exact="1"/>
+              <set_value name="$as" exact="(if @$av.knownname then $av.knownname else '?') + ' (' + (if @$av.owner then '' + $av.owner.id else '?') + ')'"/>
+              <set_value name="$Atk.{'$' + $aph}" exact="$Atk.{'$' + $aph} + (if $Atk.{'$' + $aph} == '' then '' else '; ') + $as"/>
+            </do_if>
+          </actions>
+        </cue>
+        <cue name="TWP_listeners_bisect" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_perf_listeners'"/>
+          </conditions>
+          <actions>
+            <do_if value="event.param2 == 'detach'">
+              <do_if value="TWP_engaged.state != cuestate.cancelled and TWP_engaged.state != cuestate.disabled">
+                <cancel_cue cue="TWP_engaged"/>
+              </do_if>
+              <do_if value="TWP_fired_on.state != cuestate.cancelled and TWP_fired_on.state != cuestate.disabled">
+                <cancel_cue cue="TWP_fired_on"/>
+              </do_if>
+            </do_if>
+            <do_elseif value="event.param2 == 'restore'">
+              <do_if value="TWP_engaged.state == cuestate.cancelled">
+                <reset_cue cue="TWP_engaged"/>
+              </do_if>
+              <do_if value="TWP_fired_on.state == cuestate.cancelled">
+                <reset_cue cue="TWP_fired_on"/>
+              </do_if>
+            </do_elseif>
+          </actions>
+        </cue>
+        <!-- P5: trades at the station for 30 min (the listener only exists when there is a station - E10) -->
+        <cue name="TWP_trade_gate" onfail="cancel">
+          <conditions>
+            <check_value value="$p5Sta and $p5Sta.exists"/>
+          </conditions>
+          <cues>
+            <cue name="TWP_trade" instantiate="true">
+              <conditions>
+                <check_any>
+                  <event_trade_completed seller="$p5Sta"/>
+                  <event_trade_completed buyer="$p5Sta"/>
+                </check_any>
+              </conditions>
+              <actions>
+                <set_value name="$P5N" exact="$P5N + 1"/>
+              </actions>
+            </cue>
+            <cue name="TWP_p5end">
+              <delay exact="30min"/>
+              <actions>
+                <debug_text text="'AIC TW PROBE P5 trades at ' + (if $p5Sta.exists then $p5Sta.knownname else 'the station') + ': ' + $P5N + ' in 30 min'" filter="general"/>
+              </actions>
+            </cue>
+          </cues>
+        </cue>
+        <!-- the probe ends at 31 min: every listener with it (each ship was handed back at the end of its own phase) -->
+        <cue name="TWP_done">
+          <delay exact="31min"/>
+          <actions>
+            <debug_text text="'AIC TW PROBE ' + $tag + ' done'" filter="general"/>
+            <cancel_cue cue="namespace"/>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

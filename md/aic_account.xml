@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_account" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- AiLive #893 SPEC-893 A2a (Notion 4064618ed15b81daaaadd175159aacc2): YOUR ACCOUNT's balance readings. READ ONLY: this file
+       moves no money, sets no relation, owner or order - it reads player.money ("Money in player account", scriptproperties.xml)
+       and tells Lua. Acct_snap reads it once a game hour (Lua keeps 168: the page's "Everything else" over the last 24 h is the
+       balance's change less what AiLive's own rows moved); Acct_read answers the page when it opens (control 'acct_read').
+       t = player.age in game seconds - the clock C.GetCurrentGameTime reads in Lua. Only the Acct_* cues of A2a live here;
+       the trade receipts (Acct_trade / Acct_expect) wait for their probes. A NEW md file: a save-reload (slot 8) registers it. -->
+  <cues>
+    <cue name="Acct_snap" namespace="this">
+      <delay exact="1h"/>
+      <actions>
+        <raise_lua_event name="'AIChat.acct_snap'" param="'t=' + (player.age / 1s)i + '|m=' + (player.money / 1Cr)i"/>
+        <debug_text text="'AIC ACCOUNT hourly reading ' + (player.money / 1Cr)i + ' Cr'" filter="general"/>
+        <reset_cue cue="Acct_snap"/>
+      </actions>
+    </cue>
+    <cue name="Acct_read" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'acct_read'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'acct_read'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <raise_lua_event name="'AIChat.acct_snap'" param="'t=' + (player.age / 1s)i + '|m=' + (player.money / 1Cr)i + '|now=1'"/>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

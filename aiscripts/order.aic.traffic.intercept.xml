@@ -1,0 +1,271 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<aiscript name="order.aic.traffic.intercept" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="aiscripts.xsd">
+  <!-- TRAFFIC-CONTROL-1 S1b: close on a named vessel (or vessels of a named faction in a sector), issue the vanilla
+       policehalt interrupt signal, wait briefly for MD/Lua inspection settlement, and loop until timeout on faction sweeps.
+       Zero model calls inside aiscript; clock & seen-table keyed to this.ship.order so interrupt restarts survive. -->
+  <order id="AICTrafficIntercept" name="{1041, 10027}" category="internal" allowinloop="false">
+    <params>
+      <param name="target" type="object" default="null" text="{1041, 10126}" comment="Target ship to intercept">
+        <input_param name="class" value="class.ship"/>
+      </param>
+      <param name="targetfaction" type="internal" default="null" text="{1041, 10045}" comment="Target faction for sector traffic sweep"/>
+      <param name="targetsector" type="object" default="null" text="{1041, 10027}" comment="Sector to patrol/intercept in">
+        <input_param name="class" value="class.sector"/>
+      </param>
+      <param name="targetpurpose" type="internal" default="''" text="{1041, 10045}" comment="Optional purpose filter (trade/mine/fight)"/>
+      <param name="single" type="bool" default="false" text="{1041, 10086}" comment="Stop after inspecting one matching vessel"/>
+      <param name="harass" type="bool" default="false" text="{1041, 10086}" comment="Harassing order even without contraband"/>
+      <param name="pursue" type="bool" default="true" text="{1041, 10086}" comment="Pursue if halted ship flees"/>
+      <param name="timeout" type="time" default="30min" infinitevalue="0s" text="{1041, 10034}" advanced="true" comment="Order duration (0s = infinite until cancelled)">
+        <input_param name="min" value="0s"/>
+        <input_param name="max" value="24h"/>
+        <input_param name="step" value="5min"/>
+      </param>
+      <param name="reqid" type="internal" default="''" text="{1041, 10024}" comment="Dispatch request id echoed to MD/Lua"/>
+    </params>
+    <requires>
+      <match shiptype="shiptype.lasertower" negate="true"/>
+      <match class="class.spacesuit" negate="true"/>
+    </requires>
+    <location condition="$target?" object="$target" radius="4km"/>
+    <location condition="$targetsector?" object="$targetsector" radius="this.ship.maxradarrange"/>
+  </order>
+  <interrupts>
+    <handler ref="SectorChangeHandler"/>
+    <handler ref="AttackHandler"/>
+    <handler ref="MissileLockHandler"/>
+    <handler ref="ScannedHandler"/>
+    <handler ref="InspectedHandler"/>
+    <handler ref="ResupplyHandler"/>
+    <handler ref="TideHandler"/>
+  </interrupts>
+  <init>
+    <set_command command="command.patrol"/>
+    <do_if value="not (this.$aicTrafficOrd? and this.$aicTrafficOrd == this.ship.order)">
+      <set_value name="this.$aicTrafficOrd" exact="this.ship.order"/>
+      <set_value name="this.$aicTrafficSince" exact="player.age"/>
+      <set_value name="this.$aicTrafficSeen" exact="table[]"/>
+    </do_if>
+  </init>
+  <attention min="unknown">
+    <actions>
+      <label name="start"/>
+      <set_value name="$didHalt" exact="false"/>
+      <set_value name="$evSent" exact="false"/>
+      <do_if value="not $target and not $targetfaction">
+        <set_value name="$evSent" exact="true"/>
+        <signal_objects object="player.galaxy" param="'aic_traffic_event'" param2="table[$ev='bad_params', $reqid=$reqid, $patrol=this.assignedcontrolled]"/>
+        <resume label="finish"/>
+      </do_if>
+
+      <!-- Main loop: single ship stops once; faction sweep keeps stopping non-cooled targets until timeout -->
+      <do_while value="$timeout le 0s or player.age lt (if this.$aicTrafficSince? then this.$aicTrafficSince else player.age) + $timeout">
+        <do_if value="global.$aicPerfBisectAiUntil? and player.age lt global.$aicPerfBisectAiUntil">
+          <wait exact="[global.$aicPerfBisectAiUntil - player.age, 15s].min"/>
+          <continue/>
+        </do_if>
+        <set_value name="$curTarget" exact="null"/>
+        <do_if value="$target">
+          <do_if value="$target.exists and $target.isoperational and not $target.isplayerowned and not @$target.dock and $target.sector">
+            <set_value name="$curTarget" exact="$target"/>
+            <do_if value="not $harass and global.$aicSafePass? and $curTarget.isclass.ship and $curTarget.owner and this.trueowner and not this.mayattack.{$curTarget} and global.$aicSafePass.{'$' + this.trueowner.id}?">
+              <set_value name="$aicSpTab" exact="global.$aicSafePass.{'$' + this.trueowner.id}"/>
+              <set_value name="$aicSpHolder" exact="$curTarget.owner.id"/>
+              <set_value name="$aicSpSkip" exact="false"/>
+              <do_if value="not ($aicSpTab.{'$b_' + $aicSpHolder}? and player.age lt $aicSpTab.{'$b_' + $aicSpHolder})">
+                <set_value name="$aicSpSec" exact="if $curTarget.sector and $curTarget.sector.macro then '__' + $curTarget.sector.macro.id else ''"/>
+                <set_value name="$aicSpPurp" exact="$curTarget.primarypurpose == purpose.trade or $curTarget.primarypurpose == purpose.mine"/>
+                <set_value name="$aicSpSKey" exact="$aicSpHolder + '__' + $curTarget.idcode"/>
+                <do_if value="($aicSpTab.{'$cs_' + $aicSpSKey}? and player.age lt $aicSpTab.{'$cs_' + $aicSpSKey}) or ($aicSpTab.{'$ps_' + $aicSpSKey}? and player.age lt $aicSpTab.{'$ps_' + $aicSpSKey}) or ($aicSpTab.{'$bs_' + $aicSpSKey}? and player.age lt $aicSpTab.{'$bs_' + $aicSpSKey})">
+                  <set_value name="$aicSpSkip" exact="true"/>
+                </do_if>
+                <do_elseif value="$aicSpSec != '' and (($aicSpTab.{'$cs_' + $aicSpSKey + $aicSpSec}? and player.age lt $aicSpTab.{'$cs_' + $aicSpSKey + $aicSpSec}) or ($aicSpTab.{'$ps_' + $aicSpSKey + $aicSpSec}? and player.age lt $aicSpTab.{'$ps_' + $aicSpSKey + $aicSpSec}) or ($aicSpTab.{'$bs_' + $aicSpSKey + $aicSpSec}? and player.age lt $aicSpTab.{'$bs_' + $aicSpSKey + $aicSpSec}))">
+                  <set_value name="$aicSpSkip" exact="true"/>
+                </do_elseif>
+                <do_elseif value="($aicSpTab.{'$pf_' + $aicSpHolder}? and player.age lt $aicSpTab.{'$pf_' + $aicSpHolder}) or ($aicSpPurp and (($aicSpTab.{'$cf_' + $aicSpHolder}? and player.age lt $aicSpTab.{'$cf_' + $aicSpHolder}) or ($aicSpTab.{'$bf_' + $aicSpHolder}? and player.age lt $aicSpTab.{'$bf_' + $aicSpHolder})))">
+                  <set_value name="$aicSpSkip" exact="true"/>
+                </do_elseif>
+                <do_elseif value="$aicSpSec != '' and (($aicSpTab.{'$pf_' + $aicSpHolder + $aicSpSec}? and player.age lt $aicSpTab.{'$pf_' + $aicSpHolder + $aicSpSec}) or ($aicSpPurp and (($aicSpTab.{'$cf_' + $aicSpHolder + $aicSpSec}? and player.age lt $aicSpTab.{'$cf_' + $aicSpHolder + $aicSpSec}) or ($aicSpTab.{'$bf_' + $aicSpHolder + $aicSpSec}? and player.age lt $aicSpTab.{'$bf_' + $aicSpHolder + $aicSpSec}))))">
+                  <set_value name="$aicSpSkip" exact="true"/>
+                </do_elseif>
+                <remove_value name="$aicSpSKey"/>
+                <remove_value name="$aicSpSec"/>
+                <remove_value name="$aicSpPurp"/>
+              </do_if>
+              <do_if value="$aicSpSkip">
+                <debug_text text="'AIC SAFEPASS intercept skip ' + $curTarget.idcode + ' (' + $aicSpHolder + ') by ' + @this.assignedcontrolled.idcode + ' (' + this.trueowner.id + ')'" filter="general"/>
+                <remove_value name="$aicSpTab"/>
+                <remove_value name="$aicSpHolder"/>
+                <remove_value name="$aicSpSkip"/>
+                <set_value name="$evSent" exact="true"/>
+                <signal_objects object="player.galaxy" param="'aic_traffic_event'" param2="table[$ev='safepass_skip', $reqid=$reqid, $patrol=this.assignedcontrolled, $target=$curTarget]"/>
+                <resume label="finish"/>
+              </do_if>
+              <remove_value name="$aicSpTab"/>
+              <remove_value name="$aicSpHolder"/>
+              <remove_value name="$aicSpSkip"/>
+            </do_if>
+          </do_if>
+          <do_else>
+            <set_value name="$evSent" exact="true"/>
+            <signal_objects object="player.galaxy" param="'aic_traffic_event'" param2="table[$ev='lost', $reqid=$reqid, $patrol=this.assignedcontrolled, $target=$target]"/>
+            <resume label="finish"/>
+          </do_else>
+        </do_if>
+        <do_else>
+          <set_value name="$scanSec" exact="if $targetsector and $targetsector.exists then $targetsector else this.sector"/>
+          <do_if value="not $scanSec or not $scanSec.exists">
+            <resume label="finish"/>
+          </do_if>
+          <do_if value="this.sector != $scanSec">
+            <run_script name="'move.generic'" result="$moveSecOk">
+              <param name="destination" value="$scanSec"/>
+              <param name="recallsubordinates" value="false"/>
+            </run_script>
+          </do_if>
+          <do_if value="this.sector == $scanSec">
+            <find_ship name="$cands" space="$scanSec" owner="$targetfaction" docked="false" multiple="true"/>
+            <set_value name="$bestDist" exact="100000km"/>
+            <do_for_each name="$cand" in="$cands">
+              <do_if value="$cand.exists and $cand.isoperational and not $cand.isplayerowned and not @$cand.dock and not $cand.zone.isclass.highway and $cand != this.assignedcontrolled and (not @$cand.order or $cand.order.state != orderstate.critical)">
+                <do_if value="$targetpurpose == '' or ($targetpurpose == 'trade' and $cand.primarypurpose == purpose.trade) or ($targetpurpose == 'mine' and $cand.primarypurpose == purpose.mine) or ($targetpurpose == 'fight' and $cand.primarypurpose == purpose.fight)">
+                  <set_value name="$seenKey" exact="'$' + $cand.idcode"/>
+                  <do_if value="not this.$aicTrafficSeen.{$seenKey}? or player.age ge this.$aicTrafficSeen.{$seenKey} + 10min">
+                    <set_value name="$aicSpSkip" exact="false"/>
+                    <do_if value="not $harass and global.$aicSafePass? and $cand.isclass.ship and $cand.owner and this.trueowner and not this.mayattack.{$cand} and global.$aicSafePass.{'$' + this.trueowner.id}?">
+                      <set_value name="$aicSpTab" exact="global.$aicSafePass.{'$' + this.trueowner.id}"/>
+                      <set_value name="$aicSpHolder" exact="$cand.owner.id"/>
+                      <do_if value="not ($aicSpTab.{'$b_' + $aicSpHolder}? and player.age lt $aicSpTab.{'$b_' + $aicSpHolder})">
+                        <set_value name="$aicSpSec" exact="if $cand.sector and $cand.sector.macro then '__' + $cand.sector.macro.id else ''"/>
+                        <set_value name="$aicSpPurp" exact="$cand.primarypurpose == purpose.trade or $cand.primarypurpose == purpose.mine"/>
+                        <set_value name="$aicSpSKey" exact="$aicSpHolder + '__' + $cand.idcode"/>
+                        <do_if value="($aicSpTab.{'$cs_' + $aicSpSKey}? and player.age lt $aicSpTab.{'$cs_' + $aicSpSKey}) or ($aicSpTab.{'$ps_' + $aicSpSKey}? and player.age lt $aicSpTab.{'$ps_' + $aicSpSKey}) or ($aicSpTab.{'$bs_' + $aicSpSKey}? and player.age lt $aicSpTab.{'$bs_' + $aicSpSKey})">
+                          <set_value name="$aicSpSkip" exact="true"/>
+                        </do_if>
+                        <do_elseif value="$aicSpSec != '' and (($aicSpTab.{'$cs_' + $aicSpSKey + $aicSpSec}? and player.age lt $aicSpTab.{'$cs_' + $aicSpSKey + $aicSpSec}) or ($aicSpTab.{'$ps_' + $aicSpSKey + $aicSpSec}? and player.age lt $aicSpTab.{'$ps_' + $aicSpSKey + $aicSpSec}) or ($aicSpTab.{'$bs_' + $aicSpSKey + $aicSpSec}? and player.age lt $aicSpTab.{'$bs_' + $aicSpSKey + $aicSpSec}))">
+                          <set_value name="$aicSpSkip" exact="true"/>
+                        </do_elseif>
+                        <do_elseif value="($aicSpTab.{'$pf_' + $aicSpHolder}? and player.age lt $aicSpTab.{'$pf_' + $aicSpHolder}) or ($aicSpPurp and (($aicSpTab.{'$cf_' + $aicSpHolder}? and player.age lt $aicSpTab.{'$cf_' + $aicSpHolder}) or ($aicSpTab.{'$bf_' + $aicSpHolder}? and player.age lt $aicSpTab.{'$bf_' + $aicSpHolder})))">
+                          <set_value name="$aicSpSkip" exact="true"/>
+                        </do_elseif>
+                        <do_elseif value="$aicSpSec != '' and (($aicSpTab.{'$pf_' + $aicSpHolder + $aicSpSec}? and player.age lt $aicSpTab.{'$pf_' + $aicSpHolder + $aicSpSec}) or ($aicSpPurp and (($aicSpTab.{'$cf_' + $aicSpHolder + $aicSpSec}? and player.age lt $aicSpTab.{'$cf_' + $aicSpHolder + $aicSpSec}) or ($aicSpTab.{'$bf_' + $aicSpHolder + $aicSpSec}? and player.age lt $aicSpTab.{'$bf_' + $aicSpHolder + $aicSpSec}))))">
+                          <set_value name="$aicSpSkip" exact="true"/>
+                        </do_elseif>
+                        <remove_value name="$aicSpSKey"/>
+                        <remove_value name="$aicSpSec"/>
+                        <remove_value name="$aicSpPurp"/>
+                      </do_if>
+                      <remove_value name="$aicSpTab"/>
+                      <do_if value="$aicSpSkip">
+                        <set_value name="this.$aicTrafficSeen.{$seenKey}" exact="player.age"/>
+                        <debug_text text="'AIC SAFEPASS intercept skip ' + $cand.idcode + ' (' + $aicSpHolder + ') by ' + @this.assignedcontrolled.idcode + ' (' + this.trueowner.id + ')'" filter="general"/>
+                        <remove_value name="$aicSpHolder"/>
+                        <remove_value name="$aicSpSkip"/>
+                        <continue/>
+                      </do_if>
+                      <remove_value name="$aicSpHolder"/>
+                    </do_if>
+                    <remove_value name="$aicSpSkip"/>
+                    <set_value name="$cd" exact="this.assignedcontrolled.distanceto.{$cand}"/>
+                    <do_if value="$cd lt $bestDist">
+                      <set_value name="$bestDist" exact="$cd"/>
+                      <set_value name="$curTarget" exact="$cand"/>
+                    </do_if>
+                  </do_if>
+                </do_if>
+              </do_if>
+            </do_for_each>
+          </do_if>
+        </do_else>
+
+        <do_if value="not $curTarget">
+          <wait exact="10s"/>
+        </do_if>
+        <do_else>
+          <!-- Close to within 4 km of $curTarget -->
+          <do_while value="$curTarget.exists and $curTarget.isoperational and $curTarget.sector and not @$curTarget.dock and ($timeout le 0s or player.age lt (if this.$aicTrafficSince? then this.$aicTrafficSince else player.age) + $timeout) and (this.sector != $curTarget.sector or this.assignedcontrolled.distanceto.{$curTarget} gt 4km)">
+            <do_if value="this.sector != $curTarget.sector">
+              <run_script name="'move.generic'" result="$moveChaseOk">
+                <param name="destination" value="$curTarget.sector"/>
+                <param name="recallsubordinates" value="false"/>
+              </run_script>
+            </do_if>
+            <do_elseif value="$curTarget.zone.isclass.highway">
+              <wait exact="4s"/>
+            </do_elseif>
+            <do_else>
+              <get_safe_pos result="$sectorpos" sector="$curTarget.sector" object="$curTarget" min="1500m" max="3200m" radius="this.assignedcontrolled.safesize / 2"/>
+              <create_position name="$targetpos" space="$curTarget" value="$sectorpos" object="$curTarget.sector"/>
+              <create_orientation name="$rot" refobject="$curTarget" orientation="look_at">
+                <position value="$targetpos" space="$curTarget"/>
+              </create_orientation>
+              <move_to destination="$curTarget" object="this.assignedcontrolled" boost="true" travel="true">
+                <position value="$targetpos"/>
+                <rotation value="$rot"/>
+                <interrupt>
+                  <conditions>
+                    <check_any>
+                      <event_object_destroyed object="$curTarget"/>
+                      <check_all>
+                        <event_object_changed_zone object="$curTarget"/>
+                        <check_value value="event.param.isclass.highway"/>
+                      </check_all>
+                      <event_object_changed_sector object="$curTarget"/>
+                    </check_any>
+                  </conditions>
+                </interrupt>
+                <interrupt_after_time time="31s" comment="Re-evaluate moving target intercept"/>
+              </move_to>
+            </do_else>
+          </do_while>
+
+          <!-- Within 4 km of operational target: send vanilla halt signal and wait for MD/Lua resolution -->
+          <do_if value="$curTarget.exists and $curTarget.isoperational and this.sector == $curTarget.sector and not @$curTarget.dock and not $curTarget.zone.isclass.highway and this.assignedcontrolled.distanceto.{$curTarget} le 4km">
+            <stop_moving object="this.assignedcontrolled"/>
+            <stop_boost object="this.assignedcontrolled"/>
+            <set_value name="this.$aicTrafficSeen.{'$' + $curTarget.idcode}" exact="player.age"/>
+            <signal_objects object="$curTarget" param="'halt'" param2="this.assignedcontrolled" param3="'policehalt'"/>
+            <set_value name="$didHalt" exact="true"/>
+            <signal_objects object="player.galaxy" param="'aic_traffic_halt_sent'" param2="table[$reqid=$reqid, $patrol=this.assignedcontrolled, $target=$curTarget, $harass=$harass, $pursue=$pursue]"/>
+            <wait exact="90s">
+              <interrupt>
+                <conditions>
+                  <check_any>
+                    <event_object_signalled object="this.assignedcontrolled" param="'aic_traffic_done'"/>
+                    <event_object_destroyed object="$curTarget"/>
+                  </check_any>
+                </conditions>
+              </interrupt>
+            </wait>
+            <do_if value="$target or $single">
+              <resume label="finish"/>
+            </do_if>
+          </do_if>
+          <do_elseif value="$target">
+            <set_value name="$evSent" exact="true"/>
+            <signal_objects object="player.galaxy" param="'aic_traffic_event'" param2="table[$ev='lost', $reqid=$reqid, $patrol=this.assignedcontrolled, $target=$curTarget]"/>
+            <resume label="finish"/>
+          </do_elseif>
+        </do_else>
+      </do_while>
+
+      <label name="finish"/>
+      <do_if value="not $evSent">
+        <signal_objects object="player.galaxy" param="'aic_traffic_event'" param2="table[$ev=(if $didHalt then 'finished' else 'no_halt'), $reqid=$reqid, $patrol=this.assignedcontrolled]"/>
+      </do_if>
+    </actions>
+  </attention>
+  <on_abort>
+    <set_value name="$stillQueued" exact="false"/>
+    <do_if value="this.ship.orders? and this.ship.orders.count gt 0">
+      <do_for_each name="$qo" in="this.ship.orders">
+        <do_if value="$qo.exists and $qo.id == 'AICTrafficIntercept'">
+          <set_value name="$stillQueued" exact="true"/>
+        </do_if>
+      </do_for_each>
+    </do_if>
+    <do_if value="not $stillQueued">
+      <signal_objects object="player.galaxy" param="'aic_traffic_event'" param2="table[$ev='aborted', $reqid=$reqid, $patrol=this.assignedcontrolled]"/>
+    </do_if>
+  </on_abort>
+</aiscript>

@@ -1,0 +1,239 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPEC-BLUEPRINT-THEFT-1 Slice 1 (Gemini, 2026-11-28)
+     Real blueprint-theft MD backend:
+       - Captures real player scans (event_scan_finished) and AI/scout recon scans
+         (aic_recon_scan via additive order.move.recon.xml diff).
+       - Rejects wares with noplayerblueprint, noblueprint, noplayerbuild, inventory,
+         tradeonly, crafting, or missiononly tags, and skips already-owned player blueprints.
+       - Executes real <add_blueprints wares="ware.{$wid}"/> with readback verification
+         and honest failure reporting (no fake unlock).
+       - Exposes player agents via existing On_espionage_exposed listener (no duplicate relation sites).
+       - Strictly silent to HUD/logbook in MD; voiced/plain user messages live in aic_blueprint.lua. -->
+<mdscript name="aic_blueprint_theft" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <cues>
+    <cue name="Blueprint" namespace="this">
+      <actions>
+        <do_if value="not $On?">
+          <set_value name="$On" exact="1"/>
+        </do_if>
+        <set_value name="player.entity.$aicBlueprintOn" exact="$On"/>
+        <do_if value="not $SeenScan?">
+          <set_value name="$SeenScan" exact="table[]"/>
+        </do_if>
+        <raise_lua_event name="'AIChat.blueprint_md_ready'" param="'ok=1|on=' + $On"/>
+        <debug_text text="'AIC BLUEPRINT ready on=' + $On" filter="general"/>
+      </actions>
+      <cues>
+        <cue name="Blueprint_on_load" instantiate="true" namespace="this">
+          <conditions>
+            <event_game_loaded/>
+          </conditions>
+          <actions>
+            <set_value name="$B" exact="md.aic_blueprint_theft.Blueprint"/>
+            <set_value name="player.entity.$aicBlueprintOn" exact="if $B.$On? then $B.$On else 1"/>
+            <raise_lua_event name="'AIChat.blueprint_md_ready'" param="'ok=1|on=' + (if $B.$On? then $B.$On else 1)"/>
+          </actions>
+        </cue>
+        <cue name="Blueprint_cfg" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'blueprint_cfg'"/>
+          </conditions>
+          <actions>
+            <set_value name="$P" exact="event.param3"/>
+            <set_value name="$B" exact="md.aic_blueprint_theft.Blueprint"/>
+            <do_if value="typeof $P == datatype.table and $P.$on?">
+              <set_value name="$nv" exact="if ($P.$on)i == 1 then 1 else 0"/>
+              <set_value name="$B.$On" exact="$nv"/>
+              <set_value name="player.entity.$aicBlueprintOn" exact="$nv"/>
+              <debug_text text="'AIC BLUEPRINT cfg on=' + $nv" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Blueprint_player_scan" instantiate="true" namespace="this">
+          <conditions>
+            <event_scan_finished scanner="global.$PlayerControlledGroup"/>
+            <check_value value="md.aic_blueprint_theft.Blueprint.$On == 1"/>
+          </conditions>
+          <actions>
+            <run_actions ref="Blueprint_emit_scan">
+              <param name="scanner" value="event.object"/>
+              <param name="target" value="event.param"/>
+              <param name="scanlvl" value="if event.param? and event.param.scannedlevel? then event.param.scannedlevel else 1"/>
+              <param name="src" value="'player'"/>
+            </run_actions>
+          </actions>
+        </cue>
+
+        <cue name="Blueprint_recon_scan" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_recon_scan'"/>
+            <check_value value="md.aic_blueprint_theft.Blueprint.$On == 1 and event.param2? and event.param2.count ge 2"/>
+          </conditions>
+          <actions>
+            <run_actions ref="Blueprint_emit_scan">
+              <param name="scanner" value="event.param2.{1}"/>
+              <param name="target" value="event.param2.{2}"/>
+              <param name="scanlvl" value="if event.param2.count ge 3 then event.param2.{3} else 1"/>
+              <param name="src" value="'recon'"/>
+            </run_actions>
+          </actions>
+        </cue>
+
+        <cue name="Blueprint_grant" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'blueprint_grant'"/>
+          </conditions>
+          <actions>
+            <set_value name="$P" exact="event.param3"/>
+            <set_value name="$B" exact="md.aic_blueprint_theft.Blueprint"/>
+            <set_value name="$tid" exact="if typeof $P == datatype.table and $P.$tid? then '' + $P.$tid else ''"/>
+            <set_value name="$wid" exact="if typeof $P == datatype.table and $P.$ware? then '' + $P.$ware else ''"/>
+            <set_value name="$why" exact="''"/>
+
+            <do_if value="$B.$On != 1">
+              <set_value name="$why" exact="'disabled'"/>
+            </do_if>
+            <do_elseif value="$tid == '' or $wid == '' or not ware.{$wid}?">
+              <set_value name="$why" exact="'unknown_ware'"/>
+            </do_elseif>
+            <do_else>
+              <set_value name="$w" exact="ware.{$wid}"/>
+              <do_if value="player.blueprints.{$w}.any.exists">
+                <set_value name="$why" exact="'already_owned'"/>
+              </do_if>
+              <do_elseif value="$w.hastag.noplayerblueprint or $w.hastag.noblueprint or $w.hastag.noplayerbuild or $w.hastag.inventory or $w.hastag.tradeonly or $w.hastag.crafting or $w.hastag.missiononly">
+                <set_value name="$why" exact="'forbidden_tag'"/>
+              </do_elseif>
+            </do_else>
+
+            <do_if value="$why == ''">
+              <add_blueprints wares="ware.{$wid}"/>
+              <set_value name="$ok" exact="if player.blueprints.{ware.{$wid}}.any.exists then 1 else 0"/>
+              <set_value name="$wname" exact="ware.{$wid}.name"/>
+              <do_if value="$ok == 1">
+                <raise_lua_event name="'AIChat.blueprint_granted'" param="'tid=' + $tid + '|ware=' + $wid + '|wname=' + $wname + '|ok=1'"/>
+                <debug_text text="'AIC BLUEPRINT granted tid=' + $tid + ' ware=' + $wid" filter="general"/>
+              </do_if>
+              <do_else>
+                <raise_lua_event name="'AIChat.blueprint_granted'" param="'tid=' + $tid + '|ware=' + $wid + '|wname=' + $wname + '|ok=0|why=engine_refused'"/>
+                <debug_text text="'AIC BLUEPRINT grant refused by engine tid=' + $tid + ' ware=' + $wid" filter="general"/>
+              </do_else>
+            </do_if>
+            <do_else>
+              <raise_lua_event name="'AIChat.blueprint_granted'" param="'tid=' + $tid + '|ware=' + $wid + '|ok=0|why=' + $why"/>
+              <debug_text text="'AIC BLUEPRINT grant blocked tid=' + $tid + ' ware=' + $wid + ' why=' + $why" filter="general"/>
+            </do_else>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+
+    <library name="Blueprint_emit_scan" purpose="run_actions">
+      <params>
+        <param name="scanner"/>
+        <param name="target"/>
+        <param name="scanlvl" default="1"/>
+        <param name="src" default="'recon'"/>
+      </params>
+      <actions>
+        <set_value name="$B" exact="md.aic_blueprint_theft.Blueprint"/>
+        <do_if value="$B.$On != 1">
+          <return/>
+        </do_if>
+        <do_if value="not $scanner or not $scanner.exists or not $target or not $target.exists or not $target.isoperational">
+          <return/>
+        </do_if>
+        <do_if value="not $scanner.owner? or not $target.owner?">
+          <return/>
+        </do_if>
+        <do_if value="$scanner.owner == faction.ownerless or $target.owner == faction.ownerless or $scanner.owner == $target.owner">
+          <return/>
+        </do_if>
+
+        <set_value name="$dir" exact="''"/>
+        <do_if value="$scanner.isplayerowned and not $target.isplayerowned">
+          <set_value name="$dir" exact="'player'"/>
+        </do_if>
+        <do_elseif value="not $scanner.isplayerowned and $target.isplayerowned">
+          <set_value name="$dir" exact="'ai'"/>
+        </do_elseif>
+        <do_if value="$dir == ''">
+          <return/>
+        </do_if>
+
+        <set_value name="$tObj" exact="if $target.isclass.module and $target.station? and $target.station.exists then $target.station else $target"/>
+        <set_value name="$sCode" exact="if $scanner.isclass.ship or $scanner.isclass.station then $scanner.idcode else ''"/>
+        <set_value name="$tCode" exact="if $tObj.isclass.ship or $tObj.isclass.station then $tObj.idcode else ''"/>
+        <set_value name="$sName" exact="if $scanner.knownname? then $scanner.knownname else 'Ship'"/>
+        <set_value name="$tName" exact="if $tObj.knownname? then $tObj.knownname else 'Target'"/>
+        <set_value name="$secNm" exact="if $tObj.sector? and $tObj.sector.knownname? then $tObj.sector.knownname else ''"/>
+        <set_value name="$lvl" exact="if ($scanlvl)i gt 0 then ($scanlvl)i else 1"/>
+        <do_if value="$lvl gt 3">
+          <set_value name="$lvl" exact="3"/>
+        </do_if>
+
+        <set_value name="$wList" exact="[]"/>
+        <set_value name="$mList" exact="[]"/>
+        <set_value name="$cList" exact="[]"/>
+
+        <do_if value="$target.isclass.ship and $target.macro? and $target.macro.ware?">
+          <set_value name="$cls" exact="''"/>
+          <do_if value="$target.isclass.ship_xl"><set_value name="$cls" exact="'ship_xl'"/></do_if>
+          <do_elseif value="$target.isclass.ship_l"><set_value name="$cls" exact="'ship_l'"/></do_elseif>
+          <do_elseif value="$target.isclass.ship_m"><set_value name="$cls" exact="'ship_m'"/></do_elseif>
+          <do_elseif value="$target.isclass.ship_s"><set_value name="$cls" exact="'ship_s'"/></do_elseif>
+          <do_if value="$cls != ''">
+            <append_to_list name="$wList" exact="$target.macro.ware"/>
+            <append_to_list name="$mList" exact="$target.macro.id"/>
+            <append_to_list name="$cList" exact="$cls"/>
+          </do_if>
+        </do_if>
+        <do_elseif value="$target.isclass.module and $target.macro? and $target.macro.ware?">
+          <append_to_list name="$wList" exact="$target.macro.ware"/>
+          <append_to_list name="$mList" exact="$target.macro.id"/>
+          <append_to_list name="$cList" exact="'module'"/>
+        </do_elseif>
+        <do_elseif value="$target.isclass.station">
+          <set_value name="$modAdded" exact="0"/>
+          <do_for_each name="$mod" in="$target.modules.operational.list">
+            <do_if value="$modAdded lt 3 and $mod.exists and $mod.macro? and $mod.macro.ware?">
+              <set_value name="$mw" exact="$mod.macro.ware"/>
+              <do_if value="$wList.indexof.{$mw} == 0 and not $mw.hastag.noplayerblueprint and not $mw.hastag.noblueprint and not $mw.hastag.noplayerbuild and not $mw.hastag.inventory and not $mw.hastag.tradeonly and not $mw.hastag.crafting and not $mw.hastag.missiononly">
+                <append_to_list name="$wList" exact="$mw"/>
+                <append_to_list name="$mList" exact="$mod.macro.id"/>
+                <append_to_list name="$cList" exact="'module'"/>
+                <set_value name="$modAdded" operation="add"/>
+              </do_if>
+            </do_if>
+          </do_for_each>
+        </do_elseif>
+
+        <do_if value="$wList.count == 0">
+          <return/>
+        </do_if>
+
+        <do_if value="$B.$SeenScan.keys.count gt 200">
+          <set_value name="$B.$SeenScan" exact="table[]"/>
+        </do_if>
+
+        <do_all exact="$wList.count" counter="$wi">
+          <set_value name="$w" exact="$wList.{$wi}"/>
+          <set_value name="$mId" exact="$mList.{$wi}"/>
+          <set_value name="$cls" exact="$cList.{$wi}"/>
+          <do_if value="not $w.hastag.noplayerblueprint and not $w.hastag.noblueprint and not $w.hastag.noplayerbuild and not $w.hastag.inventory and not $w.hastag.tradeonly and not $w.hastag.crafting and not $w.hastag.missiononly">
+            <set_value name="$owned" exact="if player.blueprints.{$w}.any.exists then 1 else 0"/>
+            <do_if value="not ($dir == 'player' and $owned == 1)">
+              <set_value name="$sKey" exact="'$' + $sCode + '|' + $tCode + '|' + $w.id"/>
+              <set_value name="$lastAt" exact="if $B.$SeenScan.{$sKey}? then $B.$SeenScan.{$sKey} else -999s"/>
+              <do_if value="player.age - $lastAt ge 600s">
+                <set_value name="$B.$SeenScan.{$sKey}" exact="player.age"/>
+                <raise_lua_event name="'AIChat.blueprint_scan'" param="'dir=' + $dir + '|src=' + $src + '|scanner=' + $sCode + '|sname=' + $sName + '|sfac=' + $scanner.owner.id + '|target=' + $tCode + '|tname=' + $tName + '|tfac=' + $target.owner.id + '|ware=' + $w.id + '|wname=' + $w.name + '|macro=' + $mId + '|cls=' + $cls + '|lvl=' + $lvl + '|owned=' + $owned + '|sec=' + $secNm"/>
+              </do_if>
+            </do_if>
+          </do_if>
+        </do_all>
+      </actions>
+    </library>
+  </cues>
+</mdscript>

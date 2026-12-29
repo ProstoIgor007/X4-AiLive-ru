@@ -1,0 +1,862 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_politics" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- Description: LLM-driven NPCs and factions. Serverless: X4 Lua talks directly to the local Player2 runtime (:4315); validated actions feed back into the live X4 world. -->
+  <!-- #285 GALACTIC POLITICS: vassalage core. Grounded on vanilla MD precedent, code our own:
+       unlock -> set_faction_relation both ways -> relock is the engine's lock discipline;
+       tribute via reward_player; tuned happiness numbers. Registry lives here in MD
+       blackboard (save-persisted); Lua narrates via the existing ledger/war-desk lanes. -->
+  <cues>
+    <cue name="Politics" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_game_started/>
+          <event_game_loaded/>
+        </check_any>
+      </conditions>
+      <actions>
+        <do_if value="not Politics.$Vassals?">
+          <set_value name="Politics.$Vassals" exact="table[]"/>
+        </do_if>
+        <do_if value="not Politics.$Enabled?">
+          <set_value name="Politics.$Enabled" exact="1"/>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- VASSALIZE: the single formation gate every lane calls (conquest, sim, and slice-2's
+         LLM diplomacy verdict + conversational broker). param table: $v, $s (faction id
+         strings), $src ('conquest'|'sim'|'diplomacy'|'broker'), optional $hap0. -->
+    <cue name="On_pol_vassalize" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'pol_vassalize'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'pol_vassalize'"/>
+          <event_cue_signalled/>
+        </check_any>
+      </conditions>
+      <actions>
+        <do_if value="not Politics.$Vassals?">
+          <set_value name="Politics.$Vassals" exact="table[]"/>
+        </do_if>
+        <do_if value="not Politics.$Enabled?">
+          <set_value name="Politics.$Enabled" exact="1"/>
+        </do_if>
+        <set_value name="$P" exact="event.param3"/>
+        <do_if value="not $P? or not $P.$v?">
+          <set_value name="$P" exact="event.param"/>
+        </do_if>
+        <do_if value="Politics.$Enabled? and Politics.$Enabled == 1 and $P?">
+          <set_value name="$v" exact="if $P.$v? then $P.$v else ''"/>
+          <set_value name="$s" exact="if $P.$s? then $P.$s else ''"/>
+          <set_value name="$src" exact="if $P.$src? then $P.$src else 'sim'"/>
+          <do_if value="($v != '' and $s != '' and $v != $s and faction.{$v}? and faction.{$v}.isactive and ($s == 'player' or (faction.{$s}? and faction.{$s}.isactive)) and not Politics.$Vassals.{'$' + $v}?) and not faction.{$v}.isdiplomacyexcluded.{faction.{$s}} and not faction.{$s}.isdiplomacyexcluded.{faction.{$v}}">   <!-- #793 SPEC-409 18.1 active parties only -->
+            <set_value name="$hap0" exact="if $P.$hap0? then $P.$hap0 else (if $src == 'conquest' then 35 else 60)"/>
+            <set_value name="$sfac" exact="if $s == 'player' then faction.player else faction.{$s}"/>
+            <!-- #788 a council that accepted the player's protection agreed to HIS named tribute (1-10) -->
+            <set_value name="$trib0" exact="if $P.$trib? and $P.$trib ge 1 and $P.$trib le 10 then $P.$trib else 5"/>
+            <!-- #799 remember whether the GAME had this realm's relations locked (a plot faction): only then is it locked again on release -->
+            <set_value name="$wasLk" exact="if faction.{$v}.isrelationlocked then 1 else 0"/>
+            <set_value name="Politics.$Vassals.{'$' + $v}" exact="table[$vid = $v, $s = $s, $hap = $hap0, $trib = $trib0, $d0 = player.age, $grace = player.age + 30min, $src = $src, $wasLk = $wasLk, $polFresh = true]"/>
+            <raise_lua_event name="'AIChat.vassal'" param="'v=' + $v + '|s=' + $s + '|hap=' + $hap0 + '|trib=' + $trib0 + '|ageH=0|on=1'"/>
+            <!-- #799 SPEC-4X-POWER-01 C ("a faction may join an association or protectorate while retaining its own faction ID,
+                 infrastructure and SOVEREIGNTY"): the fork re-LOCKED the vassal's relations - with EVERY faction, so a sworn realm
+                 lost its whole foreign policy (its council saw only 'hold'; its wars froze forever). The bond with the suzerain
+                 is set; the vassal keeps its own diplomacy. A war with the suzerain breaks the oath (Pol_eval). -->
+            <set_faction_relation_locked faction="faction.{$v}" locked="false"/>
+            <do_if value="not faction.{$v}.isdiplomacyexcluded.{$sfac} and not $sfac.isdiplomacyexcluded.{faction.{$v}}">
+              <set_faction_relation faction="faction.{$v}" otherfaction="$sfac" value="1.0"/>
+            </do_if>
+            <do_else><debug_text text="'AIC STORY-PAIR relation change held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+            <do_if value="not $sfac.isdiplomacyexcluded.{faction.{$v}} and not faction.{$v}.isdiplomacyexcluded.{$sfac}">
+              <set_faction_relation faction="$sfac" otherfaction="faction.{$v}" value="1.0"/>
+            </do_if>
+            <do_else><debug_text text="'AIC STORY-PAIR relation change held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+            <set_value name="$vn" exact="faction.{$v}.knownname"/>
+            <set_value name="$sn2" exact="if $s == 'player' then 'your dominion' else faction.{$s}.knownname"/>
+            <do_if value="$s == 'player'">
+              <!-- the player is a party to this pact and legitimately knows it -->
+              <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                <param name="title" value="'A New Tributary'"/>
+                <param name="body" value="$vn + ' has entered vassalage under ' + $sn2 + '.'"/>
+                <param name="cat" value="'news'"/><param name="tab" value="'gov'"/><param name="fac" value="faction.{$v}"/>
+              </run_actions>
+            </do_if>
+            <!-- #290 fog-of-war: a vassalage is a PRIVATE political arrangement (secret-terms). No public
+                 announcement; the truth is disclosed only to the two parties, their allies/informants, or an
+                 acquirer. (Open Q for Ken: allow a bare post-conquest "submitted" public outcome?) -->
+            <raise_lua_event name="'AIChat.world_event'" param="'kind=pact|a=' + $v + '|b=' + $s + '|af=' + $v + '|bf=' + $s + '|org=' + $s + '|vis=secret-terms|ap=political|to=|tt=' + $vn + ' has become a tributary of ' + $sn2"/>
+            <debug_text text="'AIC POLITICS vassalized ' + $v + ' under ' + $s + ' (src=' + $src + ' hap=' + $hap0 + ')'" filter="general"/>
+            <signal_cue_instantly cue="On_pol_garrison" param="table[$v = $v, $s = $s]"/>
+            <signal_cue_instantly cue="Vassal_access" param="table[$v = $v]"/>   <!-- #812 -->
+          </do_if>
+          <do_elseif value="($v != '' and $s != '' and $v != $s and faction.{$v}? and faction.{$v}.isactive and ($s == 'player' or (faction.{$s}? and faction.{$s}.isactive)) and not Politics.$Vassals.{'$' + $v}?) and (faction.{$v}.isdiplomacyexcluded.{faction.{$s}} or faction.{$s}.isdiplomacyexcluded.{faction.{$v}})"><debug_text text="'AIC STORY-PAIR protection agreement refused: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_elseif>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- #286a GARRISON FROM EXISTING SHIPS (engine-is-the-treasury; conservation-pure, money-free).
+         The suzerain DIVERTS military ships IT ALREADY OWNS to guard the vassal HQ. Vanilla's own
+         factionsubgoal_defendarea recipe: find_ship_by_true_owner + commandeer_object (TAKEOVER of a
+         real hull, never a spawn) + ProtectPosition. Cap keeps a home-defence floor; no spare ships
+         => the faction DECIDES to forgo. Signalled by On_pol_vassalize with table[$v, $s]. -->
+    <!-- #812 SPEC-4X-POWER-01 (Ken 2026-10-25: "the benefit of vassalage should be more political, as in access to that
+         faction's economy"). The oath opens the vassal's economy to the commander with the vassal's OWN licences
+         (libraries/factions.xml): only those the engine says he may hold (canholdlicence: minrelation + precursor - vanilla's
+         rank ceremonies are respected, never bypassed) and only the PRICED ones - vanilla's UpdateNonPromotionLicences
+         already grants every free one as relation rises - e.g. the 1,000,000 Cr trade subscription (all their trade offers).
+         Re-checked each Pol_eval tick (a later ceremony unlocks more). What the oath granted is recorded and taken back on
+         release; what he earned or bought himself is never touched. -->
+    <!-- #813 the estates' verdict for one tick (aic_estates.lua): the people's loyalty moves by d; the military grievance, the
+         revolt counter and the last loss count are kept in the registry so a reload never resets a realm's mood -->
+    <cue name="On_pol_hap" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'pol_hap'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'pol_hap'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$HP" exact="event.param3"/>
+        <do_if value="$HP? and $HP.$v? and Politics.$Vassals.{'$' + $HP.$v}?">
+          <set_value name="$E" exact="Politics.$Vassals.{'$' + $HP.$v}"/>
+          <do_if value="$HP.$d?">
+            <set_value name="$E.$hap" exact="[[$E.$hap + $HP.$d, 0].max, 100].min"/>
+          </do_if>
+          <do_if value="$HP.$mil?">
+            <set_value name="$E.$mil" exact="$HP.$mil"/>
+          </do_if>
+          <do_if value="$HP.$hot?">
+            <set_value name="$E.$hot" exact="$HP.$hot"/>
+          </do_if>
+          <do_if value="$HP.$lt?">
+            <set_value name="$E.$lt" exact="$HP.$lt"/>
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <cue name="Vassal_access" instantiate="true" namespace="this">
+      <conditions>
+        <event_cue_signalled/>
+      </conditions>
+      <actions>
+        <do_if value="event.param? and event.param.$v? and faction.{event.param.$v}? and Politics.$Vassals.{'$' + event.param.$v}?">
+          <set_value name="$v" exact="event.param.$v"/>
+          <set_value name="$E" exact="Politics.$Vassals.{'$' + $v}"/>
+          <do_if value="$E.$s == 'player'">
+            <do_if value="not $E.$lic?">
+              <set_value name="$E.$lic" exact="[]"/>
+            </do_if>
+            <set_value name="$vf" exact="faction.{$v}"/>
+            <set_value name="$got" exact="''"/>
+            <set_value name="$held" exact="''"/>
+            <do_all exact="$vf.licences.count" counter="$i">
+              <set_value name="$lc" exact="$vf.licences.{$i}"/>
+              <!-- #812b never silent: what is held back, and the rank it waits for -->
+              <do_if value="$lc.price gt 0 and not faction.player.haslicence.{$lc} and not faction.player.canholdlicence.{$lc}">
+                <set_value name="$held" exact="$held + (if $held == '' then '' else ', ') + $lc.type + (if $lc.precursor then ' (needs ' + $lc.precursor + ')' else '')"/>
+              </do_if>
+              <do_if value="$lc.price gt 0 and not faction.player.haslicence.{$lc} and faction.player.canholdlicence.{$lc}">
+                <add_licence licence="$lc"/>
+                <do_if value="faction.player.haslicence.{$lc}">
+                  <append_to_list name="$E.$lic" exact="$lc.type"/>
+                  <set_value name="$got" exact="$got + (if $got == '' then '' else ', ') + $lc.name"/>
+                </do_if>
+              </do_if>
+            </do_all>
+            <do_if value="$held != ''">
+              <debug_text text="'AIC POLITICS access: ' + $v + ' - held back until the commander may hold them: ' + $held + ' (granted so far: ' + $E.$lic.count + ')'" filter="general"/>
+            </do_if>
+            <do_if value="$got != ''">
+              <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                <param name="title" value="'Access Granted - ' + $vf.knownname"/>
+                <param name="body" value="'Under your protection, ' + $vf.knownname + ' opens its markets and yards to you: ' + $got + '.'"/>
+                <param name="cat" value="'general'"/><param name="tab" value="'gov'"/><param name="fac" value="$vf"/>
+              </run_actions>
+              <debug_text text="'AIC POLITICS access: ' + $v + ' grants the commander ' + $got + ' (held now: ' + $E.$lic.count + ')'" filter="general"/>
+            </do_if>
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <cue name="On_pol_garrison" instantiate="true" namespace="this">
+      <conditions>
+        <event_cue_signalled/>
+      </conditions>
+      <actions>
+        <do_if value="event.param? and event.param.$v? and event.param.$s?">
+          <set_value name="$v" exact="event.param.$v"/>
+          <set_value name="$s" exact="event.param.$s"/>
+          <do_if value="Politics.$Vassals.{'$' + $v}? and faction.{$v}?">
+            <set_value name="$E" exact="Politics.$Vassals.{'$' + $v}"/>
+            <set_value name="$sfac" exact="if $s == 'player' then faction.player else (if faction.{$s}? then faction.{$s} else null)"/>
+            <do_if value="$sfac != null">
+              <!-- the vassal's home sector: HQ first, else any station it owns -->
+              <set_value name="$gsec" exact="null"/>
+              <find_station name="$vhq" factionheadquarters="true" owner="faction.{$v}" space="player.galaxy"/>
+              <do_if value="$vhq? and $vhq != null and $vhq.sector?">
+                <set_value name="$gsec" exact="$vhq.sector"/>
+              </do_if>
+              <do_if value="$gsec == null">
+                <find_station name="$vany" owner="faction.{$v}" space="player.galaxy"/>
+                <do_if value="$vany? and $vany != null and $vany.sector?">
+                  <set_value name="$gsec" exact="$vany.sector"/>
+                </do_if>
+              </do_if>
+              <!-- #791 SPEC-4X-POWER-01 E: the vassal's home is recorded - the protection it was promised is measured THERE -->
+              <do_if value="$gsec != null">
+                <set_value name="$E.$home" exact="$gsec"/>
+              </do_if>
+              <!-- #791 THE PLAYER'S OWN WARSHIPS ARE NEVER TAKEN for a protectorate. Before #788 a vassalage under the player only
+                   formed by his own act; a council can now accept while he is elsewhere, and silently commandeering his fleet would
+                   be the engine deciding for him. He is told where his word is owed; whether he sends ships is his choice, and
+                   the vassal's council sees what he really keeps there (Pol_eval). AI suzerains still divert their own. -->
+              <do_if value="$gsec != null and $s == 'player'">
+                <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                  <param name="title" value="'Under Your Protection'"/>
+                  <param name="body" value="faction.{$v}.knownname + ' is now under your protection. Its home is ' + $gsec.knownname + '. Its leadership will judge your word by the warships you keep there.'"/>
+                  <param name="cat" value="'general'"/><param name="tab" value="'gov'"/><param name="fac" value="faction.{$v}"/>
+                </run_actions>
+                <debug_text text="'AIC POLITICS protection: ' + $v + ' under the player - home ' + $gsec.knownname + ' (no player ship taken)'" filter="general"/>
+              </do_if>
+              <do_elseif value="$gsec != null">
+                <create_position name="$gpos" space="$gsec"/>
+                <!-- REAL owned spareable military ships (commandeerable = engine says it can be spared) -->
+                <find_ship_by_true_owner name="$Fleet" faction="$sfac" commandeerable="true" primarypurpose="purpose.fight" multiple="true" space="player.galaxy"/>
+                <set_value name="$fc" exact="if $Fleet? then $Fleet.count else 0"/>
+                <set_value name="$cap" exact="[($fc / 4)i, 3].min"/>
+                <do_if value="$cap ge 1">
+                  <set_value name="$E.$garrison" exact="[]"/>
+                  <do_all exact="$cap" counter="$g">
+                    <set_value name="$gship" exact="$Fleet.{$g}"/>
+                    <do_if value="$gship? and $gship.isoperational">
+                      <commandeer_object object="$gship"/>
+                      <create_order id="'ProtectPosition'" object="$gship" default="true">
+                        <param name="destination" value="[$gsec, $gpos]"/>
+                      </create_order>
+                      <append_to_list name="$E.$garrison" exact="$gship"/>
+                    </do_if>
+                  </do_all>
+                  <do_if value="$s == 'player'">
+                    <!-- the player owns this fleet - a personal record they legitimately know -->
+                    <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                      <param name="title" value="'Garrison Dispatched'"/>
+                      <param name="body" value="'Your warships move to guard ' + faction.{$v}.knownname + ' in ' + $gsec.knownname + '.'"/>
+                      <param name="cat" value="'general'"/><param name="tab" value="'mil'"/><param name="fac" value="faction.{$v}"/>
+                    </run_actions>
+                  </do_if>
+                  <do_else>
+                    <!-- #290 fog-of-war: an AI faction's fleet DEPLOYMENT is secret-strategic. NO public line;
+                         the real intel lives as tt on the ledger, disclosed only to the suzerain, its vassal,
+                         its allies/informants, or a spy who ACQUIRES it. -->
+                    <raise_lua_event name="'AIChat.world_event'" param="'kind=pact|a=' + $s + '|b=' + $v + '|af=' + $s + '|bf=' + $v + '|org=' + $s + '|loc=' + $gsec.knownname + '|vis=secret-strategic|ap=military|to=|tt=' + faction.{$s}.knownname + ' warships are deployed to guard ' + faction.{$v}.knownname + ' in ' + $gsec.knownname"/>
+                  </do_else>
+                  <debug_text text="'AIC POLITICS garrison: ' + $s + ' committed ' + $E.$garrison.count + ' of ' + $fc + ' owned fight ships to guard ' + $v + ' HQ in ' + $gsec.knownname" filter="general"/>
+                </do_if>
+                <do_else>
+                  <debug_text text="'AIC POLITICS garrison: ' + $s + ' has too few spare warships (' + $fc + ') - ' + $v + ' goes ungarrisoned (faction decides to forgo)'" filter="general"/>
+                </do_else>
+              </do_elseif>
+              <do_if value="$gsec == null">
+                <debug_text text="'AIC POLITICS garrison: ' + $v + ' has no home sector - no garrison'" filter="general"/>
+              </do_if>
+            </do_if>
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- #785 TRIBUTE IS PAID BY THE VASSAL. Lua (aic_treasury.lua TributeDue) decided the amount the vassal can really pay;
+         the money moves FROM its account to the player's (transfer_money - nothing minted), read back on the player's balance,
+         written to the ledger (#784) and returned to Lua so the vassal's treasury reserve falls by what was really paid. -->
+    <cue name="Tribute_pay" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'tribute_pay'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'tribute_pay'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$tpV" exact="if event.param3.$vid? then event.param3.$vid else ''"/>
+        <set_value name="$tpA" exact="if event.param3.$amt? then event.param3.$amt else 0"/>
+        <set_value name="$tpDue" exact="if event.param3.$due? then event.param3.$due else $tpA"/>
+        <set_value name="$tpPaid" exact="0"/>
+        <do_if value="$tpV != '' and faction.{$tpV}? and Politics.$Vassals.{'$' + $tpV}? and Politics.$Vassals.{'$' + $tpV}.$s == 'player' and $tpA gt 0 and $tpA le 5000000">
+          <!-- CODEX SPEC4X H4: the current saved setting is authoritative, even for an older in-flight Lua request. -->
+          <do_if value="not faction.{$tpV}.hasownaccount and md.ai_influence_backend.Toggles.$treas? and md.ai_influence_backend.Toggles.$treas == 0">
+            <set_value name="$tpA" exact="0"/>
+            <debug_text text="'AIC POLITICS tribute withheld: ' + $tpV + ' has no real account and faction treasuries are OFF'" filter="general"/>
+          </do_if>
+          <do_elseif value="faction.{$tpV}.hasownaccount and faction.{$tpV}.money lt $tpA * 1Cr">
+            <set_value name="$tpA" exact="(faction.{$tpV}.money / 1Cr)i"/>
+          </do_elseif>
+          <do_if value="$tpA gt 0">
+            <set_value name="$mlB" exact="player.money"/>   <!-- #784 the ledger: the real delta, read back -->
+            <transfer_money from="faction.{$tpV}" to="faction.player" amount="$tpA * 1Cr"/>
+            <run_actions ref="md.ai_influence_chat.Money_log">
+              <param name="why" value="'tribute from a vassal'"/>
+              <param name="who" value="faction.{$tpV}.knownname"/>
+              <param name="before" value="$mlB"/>
+            </run_actions>
+            <set_value name="$tpPaid" exact="(player.money - $mlB) / 1Cr"/>
+          </do_if>
+        </do_if>
+        <do_if value="$tpV != '' and Politics.$Vassals? and Politics.$Vassals.{'$' + $tpV}? and Politics.$Vassals.{'$' + $tpV}.$s == 'player' and $tpDue gt 0">
+          <set_value name="Politics.$Vassals.{'$' + $tpV}.$polTrib" exact="if $tpPaid gt 0 then 'paid' else 'unpaid'"/>
+        </do_if>
+        <debug_text text="'AIC POLITICS tribute paid by ' + $tpV + ': ' + $tpPaid + ' Cr'" filter="general"/>
+        <raise_lua_event name="'AIChat.tribute_paid'" param="'vid=' + $tpV + '|paid=' + $tpPaid"/>
+      </actions>
+    </cue>
+    <!-- #786 THE POWER CENSUS (SPEC-4X-POWER-01 piece A, the read-only Power & Influence view). Four separate facts, read
+         from the engine and never derived from one another: the sectors and stations the player OWNS (the engine's owner
+         field - nothing else adds to it), every faction's standing with the player (relationto, vanilla's own bands in
+         Lua), and the voluntary associations (this file's vassal registry) - each vassal with the sectors and stations it
+         STILL owns, because swearing to the player transfers nothing. Asked by the POWER tab while it is open. -->
+    <cue name="Power_census" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'power_census'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'power_census'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <find_sector name="$pcSec" space="player.galaxy" owner="faction.player" multiple="true"/>
+        <find_station name="$pcStn" space="player.galaxy" owner="faction.player" multiple="true"/>
+        <set_value name="$pcNames" exact="''"/>
+        <do_all exact="[$pcSec.count, 12].min" counter="$pci">
+          <set_value name="$pcNames" exact="$pcNames + (if $pci gt 1 then '^' else '') + $pcSec.{$pci}.knownname"/>
+        </do_all>
+        <set_value name="$pcRel" exact="''"/>
+        <get_factions_by_tag tag="tag.claimspace" result="$pcPool"/>
+        <do_for_each name="$pcF" in="$pcPool">
+          <do_if value="$pcF != faction.player">
+            <set_value name="$pcRel" exact="$pcRel + (if $pcRel != '' then '^' else '') + $pcF.id + '~' + $pcF.knownname + '~' + $pcF.relationto.{faction.player}"/>
+          </do_if>
+        </do_for_each>
+        <set_value name="$pcVas" exact="''"/>
+        <do_if value="Politics.$Vassals?">
+          <do_all exact="Politics.$Vassals.keys.count" counter="$pci">
+            <set_value name="$pcE" exact="Politics.$Vassals.{Politics.$Vassals.keys.{$pci}}"/>
+            <do_if value="faction.{$pcE.$vid}? and ($pcE.$s == 'player' or $pcE.$vid == 'player')">
+              <find_sector name="$pcVS" space="player.galaxy" owner="faction.{$pcE.$vid}" multiple="true"/>
+              <find_station name="$pcVT" space="player.galaxy" owner="faction.{$pcE.$vid}" multiple="true"/>
+              <set_value name="$pcVas" exact="$pcVas + (if $pcVas != '' then '^' else '') + $pcE.$vid + '~' + $pcE.$s + '~' + faction.{$pcE.$vid}.knownname + '~' + (if $pcE.$s == 'player' then 'you' else faction.{$pcE.$s}.knownname) + '~' + $pcE.$hap + '~' + $pcE.$trib + '~' + (if $pcE.$d0? then ((player.age - $pcE.$d0) / 1h)i else -1) + '~' + $pcVS.count + '~' + $pcVT.count"/>
+            </do_if>
+          </do_all>
+        </do_if>
+        <raise_lua_event name="'AIChat.power'" param="'sec=' + $pcSec.count + '|stn=' + $pcStn.count + '|secs=' + $pcNames + '|rel=' + $pcRel + '|vas=' + $pcVas"/>
+        <debug_text text="'AIC POWER census: ' + $pcSec.count + ' sector(s), ' + $pcStn.count + ' station(s) owned; ' + $pcPool.count + ' factions; vassal links: ' + (if $pcVas != '' then $pcVas else 'none')" filter="general"/>
+      </actions>
+    </cue>
+    <!-- CODEX GB1: player territory only. No appointments, ownership changes or diplomacy writes. -->
+    <!-- GB2 uses the existing stored card frames, read-only and inside the branch-checked reply. -->
+    <library name="Government_card_snapshot" purpose="run_actions">
+      <params><param name="key"/><param name="kind"/><param name="prefix"/></params>
+      <actions>
+        <set_value name="$raw" exact="if md.ai_influence_chat.Cards.$store? and md.ai_influence_chat.Cards.$store.{$key}? then md.ai_influence_chat.Cards.$store.{$key} else ''"/>
+        <do_if value="$raw == ''"><return value="0"/></do_if>
+        <set_value name="$parts" exact="@md.ai_influence_chat.Cards.$cardChunks.{$key}"/>
+        <do_if value="$parts">
+          <do_all exact="$parts.count" counter="$i">
+            <set_value name="$part" exact="$parts.{$i}"/>
+            <raise_lua_event name="'AIChat.government_territory'" param="$prefix + $kind + 'part|' + $i + '|' + $part.$bytes + '|' + $part.$text"/>
+          </do_all>
+          <return value="$parts.count"/>
+        </do_if>
+        <raise_lua_event name="'AIChat.government_territory'" param="$prefix + $kind + '|' + $raw"/>
+        <return value="1"/>
+      </actions>
+    </library>
+    <cue name="Government_territory" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'government_territory'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'government_territory'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$gbReq" exact="event.param3"/>
+        <do_if value="$gbReq? and $gbReq.$request? and $gbReq.$play? and $gbReq.$branch? and md.ai_influence_chat.Cards.$playId? and md.ai_influence_chat.Cards.$branch? and $gbReq.$play == ('' + md.ai_influence_chat.Cards.$playId) and $gbReq.$branch == ('' + md.ai_influence_chat.Cards.$branch)">
+          <set_value name="$gbWire" exact="$gbReq.$request + '|' + $gbReq.$play + '|' + $gbReq.$branch + '|'"/>
+          <set_value name="$gbReady" exact="md.ai_influence_chat.Cards.$schema? and md.ai_influence_chat.Cards.$schema.$governors? and md.ai_influence_chat.Cards.$schema.$governors ge 2"/>
+          <raise_lua_event name="'AIChat.government_territory'" param="$gbWire + 'begin|' + (if $gbReady then 1 else 0) + '|' + faction.player.knownname"/>
+          <find_sector name="$gbSectors" space="player.galaxy" owner="faction.player" multiple="true"/>
+          <find_station name="$gbStations" space="player.galaxy" owner="faction.player" multiple="true"/>
+          <set_value name="$gbStationCount" exact="0"/>
+          <do_for_each name="$gbSt" in="$gbStations">
+            <do_if value="$gbSt.exists and $gbSt.sector? and $gbSt.idcode?">
+              <do_if value="$gbSectors.indexof.{$gbSt.sector} == 0">
+                <append_to_list name="$gbSectors" exact="$gbSt.sector"/>
+              </do_if>
+              <raise_lua_event name="'AIChat.government_territory'" param="$gbWire + 'station|' + $gbSt.idcode + '|' + $gbSt.sector.macro.id + '|' + $gbSt.knownname"/>
+              <set_value name="$gbStationCount" operation="add"/>
+            </do_if>
+          </do_for_each>
+          <do_for_each name="$gbS" in="$gbSectors">
+            <raise_lua_event name="'AIChat.government_territory'" param="$gbWire + 'system|' + $gbS.cluster.macro.id + '|' + $gbS.cluster.knownname"/>
+            <raise_lua_event name="'AIChat.government_territory'" param="$gbWire + 'unit|' + $gbS.macro.id + '|' + $gbS.cluster.macro.id + '|' + (if $gbS.owner then $gbS.owner.id else '') + '|' + $gbS.knownname"/>
+          </do_for_each>
+          <set_value name="$gbGovCount" exact="0"/>
+          <do_if value="$gbReady and md.ai_influence_chat.Cards.$governors?">
+            <do_for_each name="$gbK" in="md.ai_influence_chat.Cards.$governors.keys.list">
+              <set_value name="$gbG" exact="md.ai_influence_chat.Cards.$governors.{$gbK}"/>
+              <do_if value="$gbG.$state == 'active' and $gbG.$station and $gbG.$station.exists and (not $gbG.$station.isoperational? or $gbG.$station.isoperational) and (not $gbG.$station.iswreck? or not $gbG.$station.iswreck) and $gbG.$station.owner == faction.player and $gbG.$station.tradenpc and $gbG.$sectors?">
+                <set_value name="$gbLast" exact="if $gbG.$lastReview? and $gbG.$lastReviewSeed? and $gbG.$lastReviewSeed == $gbG.$station.tradenpc.seed then ($gbG.$lastReview / 1s)i else -1"/>
+                <do_for_each name="$gbS" in="$gbG.$sectors">
+                  <do_if value="$gbSectors.indexof.{$gbS} gt 0">
+                    <raise_lua_event name="'AIChat.government_territory'" param="$gbWire + 'governor|' + $gbS.macro.id + '|' + $gbG.$station.idcode + '|' + $gbG.$station.tradenpc.seed + '|' + $gbLast + '|' + $gbG.$station.tradenpc.knownname"/>
+                    <set_value name="$gbGovCount" operation="add"/>
+                  </do_if>
+                </do_for_each>
+              </do_if>
+            </do_for_each>
+          </do_if>
+          <!-- GB2 requests only player-known map sectors. Count separately from the GB1 territory. -->
+          <set_value name="$gbForeignEnd" exact="''"/>
+          <do_if value="$gbReq.$foreign? and $gbReq.$foreign == 1">
+            <find_sector name="$gbKnown" space="player.galaxy" known="true" multiple="true"/>
+            <set_value name="$gbForeignCount" exact="0"/>
+            <do_for_each name="$gbS" in="$gbKnown">
+              <do_if value="$gbS.owner and $gbS.owner != faction.player">
+                <raise_lua_event name="'AIChat.government_territory'" param="$gbWire + 'foreignsystem|' + $gbS.cluster.macro.id + '|' + $gbS.cluster.knownname"/>
+                <raise_lua_event name="'AIChat.government_territory'" param="$gbWire + 'foreignunit|' + $gbS.macro.id + '|' + $gbS.cluster.macro.id + '|' + $gbS.owner.id + '|' + $gbS.knownname"/>
+                <set_value name="$gbForeignCount" operation="add"/>
+              </do_if>
+            </do_for_each>
+            <run_actions ref="Government_card_snapshot" result="$gbWorldCount">
+              <param name="key" value="'$aic_world_events'"/><param name="kind" value="'world'"/><param name="prefix" value="$gbWire"/>
+            </run_actions>
+            <set_value name="$gbForeignEnd" exact="'|' + $gbForeignCount + '|' + $gbWorldCount"/>
+            <do_if value="$gbReq.$earned? and $gbReq.$earned == 1">
+              <run_actions ref="Government_card_snapshot" result="$gbPeopleCount">
+                <param name="key" value="'$aic_people'"/><param name="kind" value="'people'"/><param name="prefix" value="$gbWire"/>
+              </run_actions>
+              <run_actions ref="Government_card_snapshot" result="$gbIntelCount">
+                <param name="key" value="'$aic_player_intel'"/><param name="kind" value="'intel'"/><param name="prefix" value="$gbWire"/>
+              </run_actions>
+              <set_value name="$gbForeignEnd" exact="$gbForeignEnd + '|' + $gbPeopleCount + '|' + $gbIntelCount"/>
+            </do_if>
+          </do_if>
+          <raise_lua_event name="'AIChat.government_territory'" param="$gbWire + 'end|' + $gbSectors.count + '|' + $gbStationCount + '|' + $gbGovCount + $gbForeignEnd"/>
+          <debug_text text="'AIC GOVERNMENT territory: ' + $gbSectors.count + ' unit(s), ' + $gbStationCount + ' station(s), ' + $gbGovCount + ' warrant link(s); registry=' + $gbReady" filter="general"/>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- RELEASE: rebellion or administrative release. param table: $v, $mode ('rebellion'|'peaceful') -->
+    <cue name="On_pol_release" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'pol_release'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'pol_release'"/>
+          <event_cue_signalled/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$RP" exact="event.param3"/>
+        <do_if value="not $RP? or not $RP.$v?">
+          <set_value name="$RP" exact="event.param"/>
+        </do_if>
+        <do_if value="$RP? and $RP.$v?">
+          <set_value name="$v" exact="$RP.$v"/>
+          <set_value name="$mode" exact="if $RP.$mode? then $RP.$mode else 'peaceful'"/>
+          <do_if value="Politics.$Vassals.{'$' + $v}? and faction.{$v}?">
+            <set_value name="$s" exact="Politics.$Vassals.{'$' + $v}.$s"/>
+            <set_value name="$sfac" exact="if $s == 'player' then faction.player else faction.{$s}"/>
+            <do_if value="not faction.{$v}.isdiplomacyexcluded.{$sfac} and not $sfac.isdiplomacyexcluded.{faction.{$v}}">
+            <set_faction_relation_locked faction="faction.{$v}" locked="false"/>
+            <raise_lua_event name="'AIChat.vassal'" param="'v=' + $v + '|s=' + $s + '|on=0|mode=' + $mode"/>
+            <set_value name="$relk" exact="if Politics.$Vassals.{'$' + $v}.$wasLk? then Politics.$Vassals.{'$' + $v}.$wasLk else 0"/>
+            <do_if value="$mode == 'renounce'">
+              <!-- #788 SPEC-4X-POWER-01 C: the vassal's OWN council chose to leave (exit possible). Not a war: relations cool
+                   to friendly, the oath is gone, its property was always its own. -->
+              <do_if value="not faction.{$v}.isdiplomacyexcluded.{$sfac} and not $sfac.isdiplomacyexcluded.{faction.{$v}}">
+                <set_faction_relation faction="faction.{$v}" otherfaction="$sfac" value="0.05"/>
+              </do_if>
+              <do_else><debug_text text="'AIC STORY-PAIR relation change held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+              <do_if value="not $sfac.isdiplomacyexcluded.{faction.{$v}} and not faction.{$v}.isdiplomacyexcluded.{$sfac}">
+                <set_faction_relation faction="$sfac" otherfaction="faction.{$v}" value="0.05"/>
+              </do_if>
+              <do_else><debug_text text="'AIC STORY-PAIR relation change held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+              <do_if value="$s == 'player'">
+                <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                  <param name="title" value="'An Oath Renounced'"/>
+                  <param name="body" value="faction.{$v}.knownname + ' has renounced its oath of protection to you. Its leadership chose to stand alone.'"/>
+                  <param name="cat" value="'news'"/><param name="tab" value="'gov'"/><param name="fac" value="faction.{$v}"/>
+                </run_actions>
+              </do_if>
+            </do_if>
+            <do_elseif value="$mode == 'rebellion'">
+              <do_if value="not faction.{$v}.isdiplomacyexcluded.{$sfac} and not $sfac.isdiplomacyexcluded.{faction.{$v}}">
+                <set_faction_relation faction="faction.{$v}" otherfaction="$sfac" value="-0.5"/>
+              </do_if>
+              <do_else><debug_text text="'AIC STORY-PAIR relation change held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+              <do_if value="not $sfac.isdiplomacyexcluded.{faction.{$v}} and not faction.{$v}.isdiplomacyexcluded.{$sfac}">
+                <set_faction_relation faction="$sfac" otherfaction="faction.{$v}" value="-0.5"/>
+              </do_if>
+              <do_else><debug_text text="'AIC STORY-PAIR relation change held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+              <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                <param name="title" value="'Rebellion!'"/>
+                <param name="body" value="faction.{$v}.knownname + ' has risen against its suzerain and broken the vassalage by force.'"/>
+                <param name="cat" value="'news'"/><param name="tab" value="'gov'"/><param name="fac" value="faction.{$v}"/>
+              </run_actions>
+              <raise_lua_event name="'AIChat.world_event'" param="'kind=combat|u=rebellion|a=' + $v + '|b=' + $s + '|af=' + $v + '|bf=' + $s + '|org=' + $v + '|to=' + faction.{$v}.knownname + ' REBELS against its suzerain - the vassalage is broken by force'"/>
+            </do_elseif>
+            <do_else>
+              <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                <param name="title" value="'Vassalage Dissolved'"/>
+                <param name="body" value="faction.{$v}.knownname + ' and its suzerain have dissolved their arrangement peacefully.'"/>
+                <param name="cat" value="'news'"/><param name="tab" value="'gov'"/><param name="fac" value="faction.{$v}"/>
+              </run_actions>
+              <raise_lua_event name="'AIChat.world_event'" param="'kind=pact|u=vassal_released|a=' + $v + '|b=' + $s + '|af=' + $v + '|bf=' + $s + '|org=' + $s + '|to=' + faction.{$v}.knownname + ' is released from vassalage peacefully'"/>
+            </do_else>
+            <do_if value="Politics.$Vassals.{'$' + $v}.$garrison?">
+              <do_all exact="Politics.$Vassals.{'$' + $v}.$garrison.count" counter="$gr">
+                <set_value name="$grs" exact="Politics.$Vassals.{'$' + $v}.$garrison.{$gr}"/>
+                <!-- #765 HAND THE SHIP BACK. The garrison commandeered it and overwrote its default order; cancelling orders
+                     alone left it commandeered forever (vanilla RedeployJobShips and order.fight.patrol skip iscommandeered
+                     ships) and parked on ProtectPosition at the old vassal HQ. Vanilla returns a borrowed ship with
+                     release_commandeered_object (factiongoal_hold_space Cleanup, patrolcoordinationservice); a job ship
+                     whose default we replaced gets a job patrol of its home sector back. Only the suzerain's own ship. -->
+                <do_if value="$grs? and $grs.isoperational and $grs.trueowner == $sfac">
+                  <do_if value="not @$grs.zone.isclass.highway"><cancel_all_orders object="$grs"/></do_if>
+                  <do_else><run_actions ref="md.aic_order_priority.Orders_cancel_when_clear"><param name="object" value="$grs"/></run_actions></do_else>
+                  <do_if value="$grs.iscommandeered">
+                    <release_commandeered_object object="$grs"/>
+                  </do_if>
+                  <do_if value="$grs.isjobship and $grs.jobmainsector">
+                    <create_order object="$grs" id="'Patrol'" default="true">
+                      <param name="space" value="$grs.jobmainsector"/>
+                    </create_order>
+                  </do_if>
+                </do_if>
+              </do_all>
+              <debug_text text="'AIC POLITICS garrison released for ' + $v + ' - ships revert to suzerain'" filter="general"/>
+            </do_if>
+            <!-- #812 the access the oath granted is taken back with it (never a licence he earned or bought himself) -->
+            <do_if value="Politics.$Vassals.{'$' + $v}.$lic? and faction.{$v}?">
+              <set_value name="$rlf" exact="faction.{$v}"/>
+              <do_all exact="$rlf.licences.count" counter="$ri">
+                <set_value name="$rlc" exact="$rlf.licences.{$ri}"/>
+                <do_if value="Politics.$Vassals.{'$' + $v}.$lic.indexof.{$rlc.type} gt 0 and faction.player.haslicence.{$rlc}">
+                  <remove_licence licence="$rlc"/>
+                </do_if>
+              </do_all>
+              <debug_text text="'AIC POLITICS access withdrawn: ' + $v + ' (' + Politics.$Vassals.{'$' + $v}.$lic.count + ' licence(s) the oath had granted)'" filter="general"/>
+            </do_if>
+            <remove_value name="Politics.$Vassals.{'$' + $v}"/>
+            <do_if value="$relk == 1">   <!-- #799 the game had it locked before the oath -->
+              <set_faction_relation_locked faction="faction.{$v}" locked="true"/>
+            </do_if>
+            <debug_text text="'AIC POLITICS released ' + $v + ' (' + $mode + ')'" filter="general"/>
+            </do_if>
+            <do_else><debug_text text="'AIC STORY-PAIR political release held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- CONQUEST lane: signalled by galaxynews when a faction loses its last territory.
+         param = conqueror-id + '|' + loser-id. Elimination = worse than 1 sector, so the
+         fork's scaling lands at 70 (base 35 x2); HQ nuance arrives with #286. -->
+    <cue name="On_pol_conquest" instantiate="true" namespace="this">
+      <conditions>
+        <event_cue_signalled/>
+      </conditions>
+      <actions>
+        <do_if value="not Politics.$Vassals?">
+          <set_value name="Politics.$Vassals" exact="table[]"/>
+        </do_if>
+        <do_if value="not Politics.$Enabled?">
+          <set_value name="Politics.$Enabled" exact="1"/>
+        </do_if>
+        <do_if value="Politics.$Enabled? and Politics.$Enabled == 1 and event.param? and event.param.$cq? and event.param.$lo?">
+          <set_value name="$cq" exact="event.param.$cq"/>
+          <set_value name="$lo" exact="event.param.$lo"/>
+          <do_if value="$cq != '' and $lo != '' and faction.{$lo}? and faction.{$cq}?">
+            <!-- elimination = worse than a 1-sector defeat, so the fork's scaling gives 70% -->
+            <set_value name="$roll" min="1" max="100"/>
+            <do_if value="$roll le 70">
+              <signal_cue_instantly cue="On_pol_vassalize" param="table[$v = $lo, $s = $cq, $src = 'conquest']"/>
+              <debug_text text="'AIC POLITICS conquest capitulation: ' + $lo + ' submits to ' + $cq + ' (roll=' + $roll + '/70)'" filter="general"/>
+            </do_if>
+            <do_if value="$roll gt 70">
+              <debug_text text="'AIC POLITICS conquest roll failed: ' + $lo + ' fights on stateless (roll=' + $roll + '/70)'" filter="general"/>
+            </do_if>
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- HAPPINESS: a thin 5-min timer that signals Pol_eval; the evaluation itself lives in
+         Pol_eval so 'sim poltick' can force it instantly (same code path, no duplication). -->
+    <cue name="Pol_tick" namespace="this">
+      <delay exact="5min"/>
+      <actions>
+        <do_if value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$governors == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)">
+          <signal_cue_instantly cue="Pol_eval"/>
+        </do_if>
+        <reset_cue cue="Pol_tick"/>
+      </actions>
+    </cue>
+    <!-- Number the actual offer so retries, a new sitting, and a renewed oath cannot share a result.
+         Natural offers fire at most once per vassal pair per game day unless loyalty crosses a band or tribute paid/unpaid state changes. -->
+    <library name="Pol_offer_event" purpose="run_actions">
+      <params><param name="entry"/><param name="force" default="false"/></params>
+      <actions>
+        <do_if value="$entry and (not Politics.$Enabled? or Politics.$Enabled == 1) and faction.{$entry.$vid}?">
+          <set_value name="$curBand" exact="if $entry.$hap lt 30 then 0 else (if $entry.$hap lt 50 then 1 else (if $entry.$hap lt 70 then 2 else 3))"/>
+          <set_value name="$bandWord" exact="if $curBand == 0 then 'unrest' else (if $curBand == 1 then 'strained' else (if $curBand == 2 then 'steady' else 'loyal'))"/>
+          <set_value name="$curTrib" exact="if $entry.$polTrib? then $entry.$polTrib else ''"/>
+          <set_value name="$allow" exact="1"/>
+          <set_value name="$chg" exact="''"/>
+          <do_if value="not $force and $entry.$polLastAt? and (player.age - $entry.$polLastAt) lt 24h">
+            <set_value name="$allow" exact="0"/>
+            <do_if value="$entry.$polLastBand? and $curBand != $entry.$polLastBand and (not $entry.$polLastHap? or ($entry.$hap - $entry.$polLastHap) ge 10 or ($entry.$polLastHap - $entry.$hap) ge 10)">
+              <set_value name="$allow" exact="1"/>
+              <set_value name="$chg" exact="'loyalty ' + (if $curBand gt $entry.$polLastBand then 'rose' else 'fell') + ' to ' + $bandWord"/>
+            </do_if>
+            <do_if value="$curTrib != '' and (not $entry.$polLastTrib? or $curTrib != $entry.$polLastTrib)">
+              <set_value name="$allow" exact="1"/>
+              <set_value name="$tribWord" exact="if $curTrib == 'paid' then 'tribute paid' else 'tribute unpaid'"/>
+              <set_value name="$chg" exact="if $chg == '' then $tribWord else ($chg + '; ' + $tribWord)"/>
+            </do_if>
+          </do_if>
+          <do_elseif value="not $force and $entry.$polOffer? and $entry.$polOfferAt? and (player.age - $entry.$polOfferAt) lt 1h and not ($entry.$polApplied? and $entry.$polApplied == $entry.$polOffer)">
+            <set_value name="$allow" exact="0"/>
+          </do_elseif>
+          <do_if value="$allow == 1">
+            <set_value name="$vid" exact="$entry.$vid"/>
+            <set_value name="$suzerain" exact="$entry.$s"/>
+            <set_value name="$mismatch" exact="if $suzerain != 'player' and faction.{$vid}.primaryrace? and faction.{$suzerain}? and faction.{$suzerain}.primaryrace? and faction.{$vid}.primaryrace != faction.{$suzerain}.primaryrace then 1 else 0"/>
+            <set_value name="$name" exact="if $suzerain == 'player' then 'the player' else (if faction.{$suzerain}? then faction.{$suzerain}.knownname else $suzerain)"/>
+            <set_value name="Politics.$PolEventSeq" exact="1 + (if Politics.$PolEventSeq? then Politics.$PolEventSeq else 0)"/>
+            <set_value name="$entry.$polOffer" exact="Politics.$PolEventSeq"/>
+            <set_value name="$entry.$polOfferAt" exact="player.age"/>
+            <set_value name="$lastT" exact="if $entry.$polLastTitle? then $entry.$polLastTitle else ''"/>
+            <raise_lua_event name="'AIChat.pol_event'" param="'v=' + $vid + '|vn=' + faction.{$vid}.knownname + '|s=' + $suzerain + '|sn=' + $name + '|hap=' + ($entry.$hap)i + '|trib=' + $entry.$trib + '|mm=' + $mismatch + '|pseq=' + $entry.$polOffer + (if $chg != '' then '|chg=' + $chg else '') + (if $lastT != '' then '|last=' + $lastT else '')"/>
+            <debug_text text="'AIC POLITICS event-seek for ' + $vid + ' under ' + $suzerain + ' (hap=' + ($entry.$hap)i + (if $chg != '' then ' chg=' + $chg else '') + ')'" filter="general"/>
+          </do_if>
+          <do_else>
+            <debug_text text="'AIC POLITICS event-seek held for ' + $entry.$vid + ' under ' + $entry.$s + ' (same-day cooldown, no state change)'" filter="general"/>
+          </do_else>
+        </do_if>
+      </actions>
+    </library>
+    <cue name="Pol_eval" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_cue_signalled/>
+          <event_ui_triggered screen="'ai_influence'" control="'pol_tick'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'pol_tick'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <do_if value="not Politics.$Vassals?">
+          <set_value name="Politics.$Vassals" exact="table[]"/>
+        </do_if>
+        <do_if value="not Politics.$Enabled?">
+          <set_value name="Politics.$Enabled" exact="1"/>
+        </do_if>
+        <do_if value="Politics.$Enabled? and Politics.$Enabled == 1 and Politics.$Vassals? and Politics.$Vassals.keys.count gt 0">
+          <set_value name="$Rebels" exact="[]"/>
+          <do_all exact="Politics.$Vassals.keys.count" counter="$i">
+            <set_value name="$vk" exact="Politics.$Vassals.keys.{$i}"/>
+            <set_value name="$E" exact="Politics.$Vassals.{$vk}"/>
+            <set_value name="$vid" exact="$E.$vid"/>
+            <do_if value="faction.{$vid}?">
+              <!-- #799 migration: an oath sworn under the old lock is unlocked (never a realm the game itself had locked) -->
+              <do_if value="faction.{$vid}.isrelationlocked and not ($E.$wasLk? and $E.$wasLk == 1)">
+                <set_faction_relation_locked faction="faction.{$vid}" locked="false"/>
+                <debug_text text="'AIC POLITICS ' + $vid + ' keeps its own diplomacy again (relations unlocked)'" filter="general"/>
+              </do_if>
+              <!-- #799 a war between the vassal and its suzerain breaks the oath (by force - the existing rebellion release) -->
+              <set_value name="$ofac" exact="if $E.$s == 'player' then faction.player else (if faction.{$E.$s}? then faction.{$E.$s} else null)"/>
+              <do_if value="$ofac and faction.{$vid}.relationto.{$ofac} le -0.1">
+                <append_to_list name="$Rebels" exact="$vid"/>
+                <debug_text text="'AIC POLITICS ' + $vid + ' is at war with its suzerain ' + $E.$s + ' - the oath is broken'" filter="general"/>
+              </do_if>
+              <set_value name="$hap0" exact="$E.$hap"/>
+              <!-- (a) #813 (Ken 2026-10-25) the people's loyalty moves in aic_estates.lua from engine facts (tribute burden, wars,
+                   the protector's warships really there, peace) and returns as pol_hap (On_pol_hap). The fork's drain made it only
+                   ever FALL - at rate 5, to 0 within hours whatever happened. -->
+              <set_value name="$drain" exact="0"/>
+              <!-- (b) cultural mismatch: AI suzerains only; cross-race pairing drifts hostile -1/tick.
+                   Uses the GAME's own faction.primaryrace so splinter factions (same race) hold. -->
+              <set_value name="$mm" exact="0"/>
+              <do_if value="$E.$s != 'player' and faction.{$vid}.primaryrace? and faction.{$E.$s}.primaryrace?">
+                <do_if value="faction.{$vid}.primaryrace != faction.{$E.$s}.primaryrace">
+                  <set_value name="$mm" exact="1"/>
+                  <set_value name="$E.$hap" exact="$E.$hap - 1"/>
+                </do_if>
+              </do_if>
+              <!-- (c) AI auto-gift: an AI suzerain stabilises an unhappy vassal (+5), but ONLY if it
+                   still holds stations - a smashed suzerain can't keep buying off rebellion (Worth gate) -->
+              <set_value name="$gift" exact="0"/>
+              <do_if value="$E.$s != 'player' and $E.$hap lt 40">
+                <find_station name="$SuzSta" owner="faction.{$E.$s}" space="player.galaxy"/>
+                <do_if value="$SuzSta? and $SuzSta != null">
+                  <set_value name="$gift" exact="5"/>
+                  <set_value name="$E.$hap" exact="$E.$hap + 5"/>
+                </do_if>
+              </do_if>
+              <set_value name="$E.$hap" exact="[[$E.$hap, 0].max, 100].min"/>
+              <!-- (d) player-suzerain tribute. #785 (SPEC-4X-POWER-01, "tribute conservation: missing payer funds must block
+                   actual payment; reward_player credit grants do not pass"): this used to MINT the tribute with reward_player -
+                   no payer. Now MD only states what is DUE; Lua decides what the vassal can really pay (a real account: its
+                   money; a dummy account: its SPEC-618 treasury reserve) and Tribute_pay moves it FROM the vassal. -->
+              <do_if value="$E.$s == 'player'">
+                <set_value name="$tribCr" exact="[($E.$trib * 1000000), 5000000].min"/>
+                <raise_lua_event name="'AIChat.tribute_due'" param="'vid=' + $vid + '|due=' + $tribCr + '|acct=' + (if faction.{$vid}.hasownaccount then 1 else 0) + '|money=' + (if faction.{$vid}.hasownaccount then (faction.{$vid}.money / 1Cr)i else -1)"/>
+                <debug_text text="'AIC POLITICS tribute due ' + $tribCr + ' Cr from ' + $vid + ' (paid only from its real funds)'" filter="general"/>
+              </do_if>
+              <debug_text text="'AIC POLITICS eval ' + $vid + ' under ' + $E.$s + ': hap ' + $hap0 + ' -> ' + $E.$hap + ' (drain=' + $drain + ' mismatch=' + $mm + ' gift=' + $gift + ')'" filter="general"/>
+              <!-- #791 E + SPEC-ALLY-DEFENCE-1: the protection really given - the suzerain's warships in the vassal's home sector now (engine count) -->
+              <set_value name="$pgN" exact="-1"/>
+              <set_value name="$pgH" exact="''"/>
+              <do_if value="$E.$s == 'player' and $E.$home? and $E.$home and $E.$home.exists">
+                <find_ship name="$PgShips" space="$E.$home" owner="faction.player" primarypurpose="purpose.fight" checkoperational="true" multiple="true"/>
+                <set_value name="$pgN" exact="$PgShips.count"/>
+                <set_value name="$pgH" exact="$E.$home.knownname"/>
+              </do_if>
+              <do_elseif value="$ofac and $E.$home? and $E.$home and $E.$home.exists">
+                <find_ship name="$PgShips" space="$E.$home" owner="$ofac" primarypurpose="purpose.fight" checkoperational="true" multiple="true"/>
+                <set_value name="$pgN" exact="$PgShips.count"/>
+                <set_value name="$pgH" exact="$E.$home.knownname"/>
+              </do_elseif>
+              <do_if value="$E.$s == 'player'">
+                <signal_cue_instantly cue="Vassal_access" param="table[$v = $vid]"/>   <!-- #812 -->
+              </do_if>
+              <!-- #788 the registry's state reaches Lua (the councils weigh it) -->
+              <raise_lua_event name="'AIChat.vassal'" param="'v=' + $vid + '|s=' + $E.$s + '|hap=' + ($E.$hap)i + '|trib=' + $E.$trib + '|ageH=' + ((player.age - $E.$d0) / 1h)i + '|lic=' + (if $E.$lic? then $E.$lic.count else 0) + '|mil=' + (if $E.$mil? then $E.$mil else 0) + '|hot=' + (if $E.$hot? then $E.$hot else 0) + (if $E.$lt? then '|lt=' + $E.$lt else '') + '|on=1|unrest=' + (if $E.$hap lt 30 and player.age gt $E.$grace then 1 else 0) + '|guard=' + $pgN + '|home=' + $pgH + (if $pgN ge 0 then '|guardKnown=1' else '')"/>
+              <!-- (e) rebellion roll below 30, outside the grace window. #788/#800: with the faction councils ON, unrest is a FACT
+                   pressed on the vassal's own council for EVERY vassal (the player's and AI realms' alike - symmetry), and that
+                   council decides whether to renounce. Only with the councils OFF does the fork's dice rebellion remain, for all. -->
+              <do_if value="not (md.ai_influence_galaxynews.Galaxy_pulse.$LeadersOn? and md.ai_influence_galaxynews.Galaxy_pulse.$LeadersOn == 1) and $E.$hap lt 30 and player.age gt $E.$grace">
+                <set_value name="$rroll" min="1" max="100"/>
+                <set_value name="$rchance" exact="(30 - $E.$hap)i * 3"/>
+                <do_if value="$rroll le $rchance">
+                  <append_to_list name="$Rebels" exact="$vid"/>
+                </do_if>
+                <do_if value="$rroll gt $rchance">
+                  <debug_text text="'AIC POLITICS unrest in ' + $vid + ' (hap=' + $E.$hap + ' roll=' + $rroll + '/' + $rchance + ')'" filter="general"/>
+                </do_if>
+              </do_if>
+            </do_if>
+          </do_all>
+          <do_all exact="$Rebels.count" counter="$r">
+            <signal_cue_instantly cue="On_pol_release" param="table[$v = $Rebels.{$r}, $mode = 'rebellion']"/>
+          </do_all>
+          <!-- #287a: ~20% per tick, one random vassalage gets an LLM-authored political event -->
+          <set_value name="$peRoll" min="1" max="100"/>
+          <set_value name="$peKeys" exact="Politics.$Vassals.keys.list"/>
+          <do_if value="$peRoll le 20 and $peKeys.count gt 0">
+            <set_value name="$pei" min="1" max="$peKeys.count"/>
+            <set_value name="$peE" exact="Politics.$Vassals.{$peKeys.{$pei}}"/>
+            <run_actions ref="Pol_offer_event"><param name="entry" value="$peE"/></run_actions>
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- Apply one prepared result for the current offer. Replayed acknowledgments never write twice. -->
+    <cue name="On_pol_happy_delta" instantiate="true" namespace="this">
+      <conditions>
+        <event_object_signalled object="player.entity" param="'aic_rt'" param2="'pol_happy_delta'"/>
+      </conditions>
+      <actions>
+        <set_value name="$report" exact="if event.param3? then event.param3 else null"/>
+        <do_if value="$report and $report.$v? and (typeof $report.$v).isstring and $report.$s? and (typeof $report.$s).isstring
+                      and $report.$pseq? and (typeof $report.$pseq).isnumeric and $report.$pseq ge 0 and $report.$pseq == ($report.$pseq)i">
+          <set_value name="$state" exact="'stale'"/>
+          <set_value name="$entry" exact="@Politics.$Vassals.{'$' + $report.$v}"/>
+          <do_if value="(not Politics.$Enabled? or Politics.$Enabled == 1) and $entry and $entry.$s == $report.$s
+                        and (if $entry.$polOffer? then $entry.$polOffer == $report.$pseq else $report.$pseq == 0 and not $entry.$polFresh?)">
+            <do_if value="$entry.$polApplied? and $entry.$polApplied == $report.$pseq">
+              <set_value name="$state" exact="'applied'"/>
+            </do_if>
+            <do_elseif value="$report.$poltitle? and (typeof $report.$poltitle).isstring and $report.$poltitle != ''
+                              and $report.$polbody? and (typeof $report.$polbody).isstring and $report.$polbody != ''
+                              and $report.$delta? and (typeof $report.$delta).isnumeric">
+              <set_value name="$dd" exact="[[($report.$delta)i, -8].max, 8].min"/>
+              <run_actions ref="md.ai_influence_galaxynews.News_logbook_write">
+                <param name="title" value="$report.$poltitle"/><param name="body" value="$report.$polbody"/>
+              </run_actions>
+              <set_value name="$entry.$hap" exact="[[$entry.$hap + $dd, 0].max, 100].min"/>
+              <set_value name="$entry.$polApplied" exact="$report.$pseq"/>
+              <set_value name="$entry.$polLastAt" exact="player.age"/>
+              <set_value name="$entry.$polLastHap" exact="$entry.$hap"/>
+              <set_value name="$entry.$polLastBand" exact="if $entry.$hap lt 30 then 0 else (if $entry.$hap lt 50 then 1 else (if $entry.$hap lt 70 then 2 else 3))"/>
+              <set_value name="$entry.$polLastTrib" exact="if $entry.$polTrib? then $entry.$polTrib else ''"/>
+              <set_value name="$entry.$polLastTitle" exact="$report.$poltitle"/>
+              <debug_text text="'AIC POLITICS event delta ' + $dd + ' -> ' + $report.$v + ' hap=' + $entry.$hap" filter="general"/>
+              <set_value name="$state" exact="'applied'"/>
+            </do_elseif>
+          </do_if>
+          <raise_lua_event name="'AIChat.pol_event_status'" param="'state=' + $state + '|v=' + $report.$v + '|s=' + $report.$s + '|pseq=' + $report.$pseq"/>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- #287a: 'sim polevent' uses the same offer identity as a natural event (forced past daily cooldown). -->
+    <cue name="On_pol_event_force" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'pol_event_force'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'pol_event_force'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <do_if value="Politics.$Vassals? and Politics.$Vassals.keys.count gt 0">
+          <set_value name="$peKeys" exact="Politics.$Vassals.keys.list"/>
+          <run_actions ref="Pol_offer_event">
+            <param name="entry" value="Politics.$Vassals.{$peKeys.{1}}"/>
+            <param name="force" value="true"/>
+          </run_actions>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- sim/adjust lane: pol_happy {v, n} sets happiness directly (testing + slice-2 events) -->
+    <cue name="On_pol_happy" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'pol_happy'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'pol_happy'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <do_if value="event.param3? and event.param3.$v? and Politics.$Vassals.{'$' + event.param3.$v}?">
+          <set_value name="Politics.$Vassals.{'$' + event.param3.$v}.$hap" exact="[[event.param3.$n, 0].max, 100].min"/>
+          <debug_text text="'AIC POLITICS happiness ' + event.param3.$v + ' set to ' + Politics.$Vassals.{'$' + event.param3.$v}.$hap" filter="general"/>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- politics off: unlock and purge every vassal (the fork's Safe Uninstall lesson) -->
+    <cue name="On_pol_off" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'pol_off'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'pol_off'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <do_if value="Politics.$Vassals?">
+          <do_all exact="Politics.$Vassals.keys.count" counter="$i">
+            <set_value name="$vk2" exact="Politics.$Vassals.keys.{$i}"/>
+            <set_value name="$vid2" exact="Politics.$Vassals.{$vk2}.$vid"/>
+            <do_if value="faction.{$vid2}?">
+              <set_faction_relation_locked faction="faction.{$vid2}" locked="false"/>
+            </do_if>
+          </do_all>
+          <set_value name="Politics.$Vassals" exact="table[]"/>
+        </do_if>
+        <set_value name="Politics.$Enabled" exact="0"/>
+        <debug_text text="'AIC POLITICS disabled - all vassals unlocked and purged'" filter="general"/>
+      </actions>
+    </cue>
+    <cue name="On_pol_on" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'pol_on'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'pol_on'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="Politics.$Enabled" exact="1"/>
+        <debug_text text="'AIC POLITICS enabled'" filter="general"/>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

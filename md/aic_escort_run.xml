@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_escort_run" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- CLAUDE build 1208, SPEC-EMERGENCE-1 (#175). Own_attacked: a trader, miner or other working ship of the player's is hit by someone
+       else; Lua hears of it once per ship in ten minutes (only losses were ever reported: too late to do anything). Escort_run: the captain of a
+       warship at rest nearby goes to guard that ship for half an hour (vanilla ProtectShip with its own time limit), then returns to
+       where they stood. A ship with any order, or one from the player in the last half hour, is left alone. -->
+  <cues>
+    <cue name="State" namespace="this">
+      <actions>
+        <set_value name="$Next" exact="table[]"/>
+      </actions>
+    </cue>
+    <cue name="Own_attacked" instantiate="true" namespace="this">
+      <conditions>
+        <event_player_owned_attacked/>
+        <check_value value="event.object.isclass.ship and not event.object.isunit and not event.object.isdeployable and event.object != player.occupiedship"/>
+        <check_value value="State.$Next? and (not State.$Next.{event.object}? or player.age ge State.$Next.{event.object})"/>
+        <check_value value="event.object.primarypurpose != purpose.fight and event.object.pilot and event.object.sector"/>
+        <check_value value="@event.param.owner and not event.param.isplayerowned"/>
+      </conditions>
+      <actions>
+        <set_value name="$oaS" exact="event.object"/>
+        <set_value name="$oaBy" exact="event.param.owner"/>
+        <do_if value="State.$Next.keys.count gt 80">
+          <set_value name="State.$Next" exact="table[]"/>
+        </do_if>
+        <set_value name="State.$Next.{$oaS}" exact="player.age + 10min"/>
+        <set_value name="$oaRole" exact="if $oaS.primarypurpose == purpose.mine then 'miner' else if $oaS.primarypurpose == purpose.trade then 'freighter' else if $oaS.primarypurpose == purpose.build then 'builder' else 'ship'"/>
+        <debug_text text="'AIC OWN ATTACKED ' + $oaS.idcode + ' (' + $oaRole + ') in ' + $oaS.sector.knownname + ' by ' + $oaBy.id" filter="general"/>
+        <raise_lua_event name="'AIChat.own_attacked'" param="'ship=' + $oaS.idcode + '|role=' + $oaRole + '|by=' + $oaBy.id + '|byn=' + $oaBy.knownname + '|sec=' + $oaS.sector.knownname + '|name=' + $oaS.knownname"/>
+      </actions>
+    </cue>
+    <cue name="Escort_run" instantiate="true" namespace="this">
+      <conditions>
+        <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_escort_run'"/>
+      </conditions>
+      <actions>
+        <set_value name="$key" exact="event.param3.$key"/>
+        <set_value name="$shipId" exact="event.param3.$ship"/>
+        <set_value name="$wardId" exact="event.param3.$ward"/>
+        <set_value name="$why" exact="''"/>
+        <set_value name="$erShip" exact="null"/>
+        <set_value name="$erWard" exact="null"/>
+        <find_ship_by_true_owner name="$erAll" faction="faction.player" space="player.galaxy" checkoperational="true" multiple="true"/>
+        <do_for_each name="$erS" in="$erAll">
+          <do_if value="$erS.idcode? and $erS.idcode == $shipId">
+            <set_value name="$erShip" exact="$erS"/>
+          </do_if>
+          <do_elseif value="$erS.idcode? and $erS.idcode == $wardId">
+            <set_value name="$erWard" exact="$erS"/>
+          </do_elseif>
+        </do_for_each>
+        <do_if value="not $erShip">
+          <set_value name="$why" exact="'the ship was not found'"/>
+        </do_if>
+        <do_elseif value="not $erWard or not $erWard.sector">
+          <set_value name="$why" exact="'the ship that called was not found'"/>
+        </do_elseif>
+        <do_elseif value="$erShip.primarypurpose != purpose.fight">
+          <set_value name="$why" exact="'the ship is no warship'"/>
+        </do_elseif>
+        <do_elseif value="not $erShip.sector">
+          <set_value name="$why" exact="'the ship is between sectors'"/>
+        </do_elseif>
+        <do_elseif value="$erShip.order and not ($erShip.order.id == 'Wait' and $erShip.order == $erShip.defaultorder)">
+          <set_value name="$why" exact="'the ship is under orders'"/>
+        </do_elseif>
+        <do_elseif value="md.ai_influence_combat.State.$PlayerTasked? and md.ai_influence_combat.State.$PlayerTasked.{$erShip}? and player.age lt md.ai_influence_combat.State.$PlayerTasked.{$erShip} + 30min">
+          <set_value name="$why" exact="'the Commander gave the ship an order a short while ago'"/>
+        </do_elseif>
+        <do_elseif value="$erShip.hullpercentage lt 50">
+          <set_value name="$why" exact="'the ship is too damaged to escort anyone'"/>
+        </do_elseif>
+        <do_else>
+          <set_value name="$erHome" exact="$erShip.sector"/>
+          <create_position name="$erPos" space="$erHome" object="$erShip"/>
+          <create_order name="$erOrd" object="$erShip" id="'ProtectShip'">
+            <param name="target" value="$erWard"/>
+            <param name="timeout" value="30min"/>
+          </create_order>
+          <do_if value="not $erOrd or not $erOrd.exists or $erShip.orders.indexof.{$erOrd} == 0">
+            <set_value name="$why" exact="'the ship did not take the order'"/>
+          </do_if>
+          <do_else>
+            <create_order object="$erShip" id="'MoveWait'">
+              <param name="destination" value="[$erHome, $erPos]"/>
+              <param name="timeout" value="10s"/>
+            </create_order>
+            <show_notification text="$erShip.knownname + ' (' + $erShip.idcode + ') goes to escort ' + $erWard.knownname + ' (' + $erWard.idcode + ') in ' + $erWard.sector.knownname"/>
+          </do_else>
+        </do_else>
+        <debug_text text="'AIC ESCORT RUN ' + $shipId + ' ward=' + $wardId + ' -> ' + (if $why == '' then 'order given for 30 min, then back to ' + $erHome.knownname else 'REFUSED - ' + $why)" filter="general"/>
+        <raise_lua_event name="'AIChat.escort_run_done'" param="'key=' + $key + '|ok=' + (if $why == '' then 1 else 0) + '|ship=' + $shipId + '|ward=' + $wardId + '|wname=' + (if $erWard then $erWard.knownname else $wardId) + '|to=' + (if $erWard and $erWard.sector then $erWard.sector.knownname else '') + '|why=' + $why"/>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

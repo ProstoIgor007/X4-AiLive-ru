@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<aiscript name="order.aic.carrier.wingrtb" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="aiscripts.xsd" priority="4">
+  <!-- SPEC-CARRIER-STANDOFF-1 (GEMINI): crippled carrier wing break-off, tiered evasion, and carrier repair RTB.
+       Skill tier combines the returning fighter pilot's own skill (primary) and the carrier captain command bonus.
+       Queues Repair only when $carrier.shiptrader.exists; otherwise DockAndWait + honest signal for warning. -->
+  <order id="AICWingWithdraw" name="{1041, 211}" description="{1041, 212}" category="internal" allowinloop="false">
+    <params>
+      <param name="carrier" type="object" default="this.ship.commander" text="{1041, 10027}" comment="Home carrier to repair or dock at">
+        <input_param name="class" value="[class.ship_l, class.ship_xl]"/>
+      </param>
+      <param name="attacker" type="object" default="null" text="{1041, 10113}" comment="Last known hostile attacker"/>
+      <param name="repairto" type="number" default="100" text="{1041, 10046}" comment="Target hull percentage for carrier repair">
+        <input_param name="min" value="50"/>
+        <input_param name="max" value="100"/>
+        <input_param name="step" value="5"/>
+      </param>
+      <param name="allowdeploy" type="bool" default="true" text="{1041, 10086}" comment="Allow friend/foe deployables from own ammostorage"/>
+    </params>
+    <requires>
+      <match shiptype="shiptype.lasertower" negate="true"/>
+      <match class="class.spacesuit" negate="true"/>
+    </requires>
+    <location object="$carrier" condition="@$carrier.exists"/>
+  </order>
+  <interrupts>
+    <handler ref="SectorChangeHandler"/>
+    <handler ref="TargetInvalidHandler"/>
+    <handler ref="TideHandler"/>
+  </interrupts>
+  <init>
+    <set_command command="command.withdrawbattle" param="$carrier"/>
+    <set_command_action commandaction="commandaction.flying"/>
+  </init>
+  <attention min="unknown">
+    <actions>
+      <do_if value="not this.ship.exists or not this.ship.isoperational">
+        <resume label="finish"/>
+      </do_if>
+
+      <set_value name="$pilotSkill" exact="if this.ship.pilot then this.ship.pilot.combinedskill else (this.skill.piloting * 20.0 / 3.0)"/>
+      <set_value name="$cmdBonus" exact="if @$carrier.pilot then (([@$carrier.pilot.skill.management, 0].max * 100.0 / 15.0) * 0.25) else 0"/>
+      <set_value name="$skillScore" exact="[$pilotSkill + $cmdBonus, 100].min"/>
+      <set_value name="$tier" exact="if $skillScore ge 80 then 3 else if $skillScore ge 60 then 2 else if $skillScore ge 35 then 1 else 0"/>
+
+      <run_script name="'aic.withdraw.evade'">
+        <param name="attacker" value="$attacker"/>
+        <param name="destination" value="$carrier"/>
+        <param name="tier" value="$tier"/>
+        <param name="allowboost" value="$tier ge 1"/>
+        <param name="allowdeploy" value="$allowdeploy"/>
+      </run_script>
+
+      <do_if value="@$carrier.exists and $carrier.isoperational and $carrier.dockingallowed.{this.ship}">
+        <set_value name="$hasTrader" exact="if @$carrier.shiptrader.exists then 1 else 0"/>
+        <do_if value="$hasTrader == 1">
+          <create_order object="this.ship" id="'Repair'" immediate="true">
+            <param name="destination" value="$carrier"/>
+            <param name="hullpercent" value="[[$repairto, this.ship.hullpercentage].max, 100].min"/>
+          </create_order>
+        </do_if>
+        <do_else>
+          <create_order object="this.ship" id="'DockAndWait'" immediate="true">
+            <param name="destination" value="$carrier"/>
+            <param name="timeout" value="3min"/>
+          </create_order>
+        </do_else>
+        <signal_objects object="player.entity" param="'aic_carrier_wing_rtb'" param2="[$carrier, this.ship, $tier, this.ship.hullpercentage, $pilotSkill, $cmdBonus, $hasTrader]"/>
+      </do_if>
+
+      <label name="finish"/>
+    </actions>
+  </attention>
+</aiscript>

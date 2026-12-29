@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdscript name="aic_undertakings" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- CODEX SPEC754: identify a REAL representative only. No conversation, asset, order or clearance grant. -->
+  <cues>
+    <cue name="Undertaking_knower" instantiate="true">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'undertaking_knower'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'undertaking_knower'"/></check_any></conditions>
+      <actions>
+        <set_value name="$uP" exact="event.param3"/>
+        <set_value name="$uF" exact="if $uP.$fac? then $uP.$fac else ''"/>
+        <set_value name="$uKey" exact="if $uP.$key? then $uP.$key else ''"/>
+        <set_value name="$uSeed" exact="''"/>
+        <do_if value="$uF != '' and $uF != 'player' and faction.{$uF}?">
+          <set_value name="$uRep" exact="faction.{$uF}.representative"/>
+          <do_if value="$uRep and $uRep.exists"><set_value name="$uSeed" exact="'' + $uRep.seed"/></do_if>
+        </do_if>
+        <raise_lua_event name="'AIChat.undertaking_knower'" param="'key=' + $uKey + '|fac=' + $uF + '|seed=' + $uSeed"/>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

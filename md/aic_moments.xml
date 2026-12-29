@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_moments" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- AiLive #695 MOMENTS: vanilla raises the player's interactive ship moments through aiscript player.interaction (patched
+       additively in aiscripts/player.interaction.xml); the patch signals player.galaxy 'aic_moment'. This hands the
+       engine facts - who, which ship, where, what, and for an inspection who stopped them - to Lua, which lets the
+       captain speak up in character and remember it. Nothing here decides anything. -->
+  <cues>
+    <cue name="Moments" instantiate="false" namespace="this">
+      <actions>
+        <set_value name="$Insp" exact="table[]"/>
+      </actions>
+      <cues>
+        <!-- lib.respond.inspected runs first: keep the inspector for the moment that follows -->
+        <cue name="Inspected" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.galaxy" param="'aic_inspected'"/>
+          </conditions>
+          <actions>
+            <do_if value="not $Insp?">
+              <set_value name="$Insp" exact="table[]"/>
+            </do_if>
+            <set_value name="$iN" exact="event.param2.$npc"/>
+            <set_value name="$iI" exact="event.param2.$inspector"/>
+            <do_if value="$iN.exists and $iI.exists">
+              <set_value name="$Insp.{$iN}" exact="table[$who = (if $iI.owner then $iI.owner.knownname else '?') + ' ' + $iI.knownname, $mode = event.param2.$mode, $t = player.age]"/>
+              <debug_text text="'AIC MOMENT inspector held for ' + $iN.knownname + ': ' + $Insp.{$iN}.$who + ' (' + $Insp.{$iN}.$mode + ')'" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- #695b the faction behind a foreign actor remembers the encounter with the player -->
+        <cue name="Encounter" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.galaxy" param="'aic_encounter'"/>
+          </conditions>
+          <actions>
+            <set_value name="$eN" exact="event.param2.$npc"/>
+            <do_if value="$eN.exists and $eN.owner">
+              <set_value name="$eS" exact="if $eN.ship and $eN.ship.exists then $eN.ship else null"/>
+              <debug_text text="'AIC ENCOUNTER ' + event.param2.$event + ' by ' + $eN.owner.id + ' ' + $eN.knownname + (if $eS then ' (' + $eS.knownname + ')' else '')" filter="general"/>
+              <raise_lua_event name="'AIChat.encounter'" param="'fac=' + $eN.owner.id + '|ev=' + event.param2.$event + '|who=' + $eN.knownname + '|ship=' + (if $eS then $eS.knownname else '') + '|sector=' + (if player.sector then player.sector.knownname else '?')"/>
+            </do_if>
+          </actions>
+        </cue>
+        <cue name="Moment" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.galaxy" param="'aic_moment'"/>
+          </conditions>
+          <actions>
+            <set_value name="$mN" exact="event.param2.$npc"/>
+            <set_value name="$mE" exact="event.param2.$event"/>
+            <do_if value="$mN.exists and $mN.seed? and $mN.ship and $mN.ship.exists">
+              <set_value name="$mS" exact="$mN.ship"/>
+              <set_value name="$mParty" exact="''"/>
+              <do_if value="$Insp? and $Insp.{$mN}? and (player.age - $Insp.{$mN}.$t) lt 60s">
+                <set_value name="$mParty" exact="$Insp.{$mN}.$who + ' (' + (if $Insp.{$mN}.$mode == 'piratehalt' then 'pirates' else 'police') + ')'"/>
+                <remove_value name="$Insp.{$mN}"/>
+              </do_if>
+              <debug_text text="'AIC MOMENT ' + $mE + ' ' + $mN.knownname + ' on ' + $mS.knownname + ' ' + $mS.idcode + (if $mParty != '' then ' by ' + $mParty else '')" filter="general"/>
+              <raise_lua_event name="'AIChat.moment'" param="'seed=' + $mN.seed + '|who=' + $mN.knownname + '|ship=' + $mS.knownname + '|sid=' + $mS.idcode + '|sec=' + (if $mS.sector then $mS.sector.knownname else '?') + '|ev=' + $mE + '|party=' + $mParty"/>
+            </do_if>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

@@ -1,0 +1,514 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_fronts" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- AiLive #766e FRONTS FROM DISTRESS CALLS. A council is offered "reinforce_front" only where the two sides have a FRONT.
+       Named battles (galaxynews Battles) watch only capitals and the player's ships and need 2+ capitals or 6+ watched ships lost;
+       live 2026-10-27 that never happened in two game hours while the wars cost each side 17-25 fight ships - the move could
+       not fire. Vanilla already says where the fighting is: interrupt.attacked signals player.galaxy 'ship_in_distress'
+       (param2 = the defender, param3 = the attacker) when an attacked ship flees or calls for help, and
+       fight.attack.object.station signals 'station_under_attack' (param2 = the station, param3 = the attacker);
+       factiongoal_patrolcoordinationservice.xml Listen_DistressCalls listens to the same two. Here each call is only COUNTED
+       (a few table sets per event - nothing scans space): per sector and pair of TRUE owners, the calls, the station calls, the
+       first and last time. Counted only between two sides that each sit at a council (Strat_census's exclusions: never the
+       player, the Xenon, the Kha'ak, civilians, criminals, smugglers, visitors) and that are AT WAR when the call is made
+       (relation <= -0.1, killmilitary - the census's own war line): nothing else is ever offered to a council, and noise
+       would crowd the real fronts out of the record (fix review #1). TRUE owner: a ship under cover is its real owner's (#5).
+       A station call counts only when the station itself was hit in the last 30 s: the same signal fires when an enemy merely
+       comes into range (event_object_relation_range_changed - every station near an enemy ship at a war declaration);
+       those are counted apart and said at the flush (#2).
+       Every 5 min the counts that reach 3 (a station call counts 3) go to Lua (aic_fronts.lua) as engine facts, in ONE event
+       (records joined by '^', which the sector names never carry: one save per flush, #6), and a summary line says what was
+       counted, sent, below the threshold, over the cap and ignored - every flush, even a quiet one (#7). The leader decides;
+       code only says where the fighting is.
+       SETTINGS "War fronts" (was "Fronts from distress calls"; Toggles.$fronts, 1 ON by default). NEW FILE: the first deploy
+       needs a save-reload.
+       #84 (GH KennyG1990/x4_AiLive#84): live 2026-10-27 vanilla raised 0 distress calls in 8 windows of 5 min while 9+ council
+       realms were at war, so no front formed and reinforce_front could never be offered. A FRONT now rests on LOSSES (the root
+       cue Front_losses below); a distress record alone is never a front - aic_fronts.lua keeps it beside the losses of the same
+       sector and pair (a bonus source: the council reads the calls too). The wire carries the sector's macro (lm=) so the
+       losses and the calls of one sector meet, and Strat_reinforce finds the sector by it. -->
+
+  <cues>
+    <!-- Top-level cue before Fronts/Front_losses so Front_losses/cues keeps its exact 5 child cues and tail anchors (frontgate_test). -->
+    <cue name="Front_listeners_bisect" instantiate="true" namespace="this">
+      <conditions>
+        <event_object_signalled object="player.entity" param="'aic_perf_listeners'"/>
+      </conditions>
+      <actions>
+        <do_if value="event.param2 == 'detach'">
+          <do_if value="not md.aic_fronts.Front_losses.$FWStash?">
+            <create_group groupname="md.aic_fronts.Front_losses.$FWStash"/>
+          </do_if>
+          <do_if value="md.aic_fronts.Front_losses.$FW? and md.aic_fronts.Front_losses.$FW.count gt 0">
+            <add_to_group groupname="md.aic_fronts.Front_losses.$FWStash" group="md.aic_fronts.Front_losses.$FW"/>
+            <clear_group group="md.aic_fronts.Front_losses.$FW"/>
+          </do_if>
+          <do_if value="md.aic_fronts.Front_loss.state != cuestate.cancelled and md.aic_fronts.Front_loss.state != cuestate.disabled">
+            <cancel_cue cue="md.aic_fronts.Front_loss"/>
+          </do_if>
+          <do_if value="md.aic_fronts.Front_heard.state != cuestate.cancelled and md.aic_fronts.Front_heard.state != cuestate.disabled">
+            <cancel_cue cue="md.aic_fronts.Front_heard"/>
+          </do_if>
+          <do_if value="md.aic_fronts.Front_call.state != cuestate.cancelled and md.aic_fronts.Front_call.state != cuestate.disabled">
+            <cancel_cue cue="md.aic_fronts.Front_call"/>
+          </do_if>
+        </do_if>
+        <do_elseif value="event.param2 == 'restore'">
+          <do_if value="md.aic_fronts.Front_losses.$FWStash? and md.aic_fronts.Front_losses.$FWStash.count gt 0">
+            <do_if value="not md.aic_fronts.Front_losses.$FW?">
+              <create_group groupname="md.aic_fronts.Front_losses.$FW"/>
+            </do_if>
+            <add_to_group groupname="md.aic_fronts.Front_losses.$FW" group="md.aic_fronts.Front_losses.$FWStash"/>
+            <clear_group group="md.aic_fronts.Front_losses.$FWStash"/>
+          </do_if>
+          <do_if value="md.aic_fronts.Front_loss.state == cuestate.cancelled">
+            <reset_cue cue="md.aic_fronts.Front_loss"/>
+          </do_if>
+          <do_if value="md.aic_fronts.Front_heard.state == cuestate.cancelled">
+            <reset_cue cue="md.aic_fronts.Front_heard"/>
+          </do_if>
+          <do_if value="md.aic_fronts.Front_call.state == cuestate.cancelled">
+            <reset_cue cue="md.aic_fronts.Front_call"/>
+          </do_if>
+        </do_elseif>
+      </actions>
+    </cue>
+    <cue name="Fronts" namespace="this">
+      <actions>
+        <set_value name="$Fr" exact="table[]"/>
+        <set_value name="$FrN" exact="0"/>
+        <set_value name="$FrQ" exact="0"/>
+        <set_value name="$FrX" exact="0"/>
+        <debug_text text="'AIC FRONTS listening for distress calls and station attacks'" filter="general"/>
+      </actions>
+      <cues>
+        <!-- live 2026-10-27: the first flush counted 0 pairs, and a zero could not say whether no ship called for help or every
+             call was filtered. Every call HEARD is counted here, before any filter (its own cue, so Front_call stays as gated), with
+             how many named an excluded side (the player, the Xenon, the Kha'ak, civilians, criminals, smugglers, visitors) and how
+             many came between two sides not at war - one summary line every 5 min. Diagnostics only: nothing is sent to Lua. -->
+        <cue name="Front_heard" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_object_signalled param="'ship_in_distress'" object="player.galaxy"/>
+              <event_object_signalled param="'station_under_attack'" object="player.galaxy"/>
+            </check_any>
+            <check_value value="not md.ai_influence_backend.Toggles.$fronts? or md.ai_influence_backend.Toggles.$fronts != 0"/>
+          </conditions>
+          <actions>
+            <do_if value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)">
+              <set_value name="$FrH" exact="(if $FrH? then $FrH else 0) + 1"/>
+              <do_if value="event.param2 and event.param3 and event.param2.exists and event.param3.exists and event.param2.trueowner and event.param3.trueowner">
+                <do_if value="[faction.xenon, faction.khaak, faction.player, faction.civilian, faction.criminal, faction.smuggler, faction.visitor].indexof.{event.param2.trueowner} gt 0 or [faction.xenon, faction.khaak, faction.player, faction.civilian, faction.criminal, faction.smuggler, faction.visitor].indexof.{event.param3.trueowner} gt 0">
+                  <set_value name="$FrHx" exact="(if $FrHx? then $FrHx else 0) + 1"/>
+                </do_if>
+                <do_elseif value="event.param2.trueowner.relationto.{event.param3.trueowner} gt -0.1">
+                  <set_value name="$FrHp" exact="(if $FrHp? then $FrHp else 0) + 1"/>
+                </do_elseif>
+              </do_if>
+            </do_if>
+          </actions>
+        </cue>
+        <cue name="Front_heard_log" instantiate="true" checkinterval="5min" checktime="player.age + 5min">
+          <conditions>
+            <check_value value="not md.ai_influence_backend.Toggles.$fronts? or md.ai_influence_backend.Toggles.$fronts != 0"/>
+          </conditions>
+          <actions>
+            <do_if value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)">
+              <debug_text text="'AIC FRONTS heard 5 min: ' + (if $FrH? then $FrH else 0) + ' call(s), ' + (if $FrHx? then $FrHx else 0) + ' naming an excluded side, ' + (if $FrHp? then $FrHp else 0) + ' between sides not at war'" filter="general"/>
+            </do_if>
+            <set_value name="$FrH" exact="0"/>
+            <set_value name="$FrHx" exact="0"/>
+            <set_value name="$FrHp" exact="0"/>
+          </actions>
+        </cue>
+        <!-- one distress call: counted, nothing else (event volume can be high) -->
+        <cue name="Front_call" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_object_signalled object="player.galaxy" param="'ship_in_distress'"/>
+              <event_object_signalled object="player.galaxy" param="'station_under_attack'"/>
+            </check_any>
+            <check_value value="not md.ai_influence_backend.Toggles.$fronts? or md.ai_influence_backend.Toggles.$fronts != 0"/>
+            <check_value value="event.param2 and event.param3 and event.param2.exists and event.param3.exists and event.param2.trueowner and event.param3.trueowner and event.param2.trueowner.id? and event.param3.trueowner.id? and event.param2.trueowner != event.param3.trueowner and event.param2.sector"/>
+            <!-- only sides that sit at a council (Strat_census $scExcl): the rest are never offered and would crowd the fronts out -->
+            <check_value value="[faction.player, faction.xenon, faction.khaak, faction.civilian, faction.criminal, faction.smuggler, faction.visitor].indexof.{event.param2.trueowner} == 0 and [faction.player, faction.xenon, faction.khaak, faction.civilian, faction.criminal, faction.smuggler, faction.visitor].indexof.{event.param3.trueowner} == 0"/>
+            <!-- only sides at war when the call is made (killmilitary, the census's war line): a council is offered a front only in a war -->
+            <check_value value="event.param2.trueowner.relationto.{event.param3.trueowner} le -0.1"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <do_if value="not $Fr?">
+              <set_value name="$Fr" exact="table[]"/>
+              <set_value name="$FrN" exact="0"/>
+            </do_if>
+            <do_if value="not $FrQ?">
+              <set_value name="$FrQ" exact="0"/>
+              <set_value name="$FrX" exact="0"/>
+            </do_if>
+            <set_value name="$fd" exact="event.param2"/>
+            <set_value name="$fa" exact="event.param3"/>
+            <set_value name="$fst" exact="if $fd.isclass.station then 1 else 0"/>
+            <!-- a station call with no hit on the station in the last 30 s (an enemy came into range): counted apart, not a front -->
+            <do_if value="$fst == 1 and ($fd.lastattacktime lt 0s or player.age - $fd.lastattacktime ge 30s)">
+              <set_value name="$FrQ" exact="$FrQ + 1"/>
+            </do_if>
+            <do_else>
+              <!-- one entry per sector and pair, whichever side called first: the reverse key is looked up before a new one is made -->
+              <set_value name="$fk" exact="'$' + $fd.sector.macro.id + '_' + $fa.trueowner.id + '_' + $fd.trueowner.id"/>
+              <do_if value="not $Fr.{$fk}?">
+                <set_value name="$fk" exact="'$' + $fd.sector.macro.id + '_' + $fd.trueowner.id + '_' + $fa.trueowner.id"/>
+              </do_if>
+              <do_if value="$Fr.{$fk}?">
+                <set_value name="$Fr.{$fk}.$n" exact="$Fr.{$fk}.$n + 1 - $fst"/>
+                <set_value name="$Fr.{$fk}.$st" exact="$Fr.{$fk}.$st + $fst"/>
+                <set_value name="$Fr.{$fk}.$t1" exact="player.age"/>
+              </do_if>
+              <do_elseif value="$FrN lt 200">
+                <set_value name="$Fr.{$fk}" exact="table[$sec = $fd.sector, $a = $fd.trueowner.id, $b = $fa.trueowner.id, $n = 1 - $fst, $st = $fst, $t0 = player.age, $t1 = player.age]"/>
+                <set_value name="$FrN" exact="$FrN + 1"/>
+              </do_elseif>
+              <do_else>
+                <set_value name="$FrX" exact="$FrX + 1"/>
+              </do_else>
+            </do_else>
+          </actions>
+        </cue>
+        <!-- every 5 min: the counts that reach the threshold go to Lua in one event (at most 40), a summary line, then the table
+             starts again -->
+        <cue name="Front_flush" instantiate="true" checkinterval="5min" checktime="player.age + 5min">
+          <conditions>
+            <check_value value="$Fr? and $FrN?"/>
+            <check_value value="not md.ai_influence_backend.Toggles.$fronts? or md.ai_influence_backend.Toggles.$fronts != 0"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <set_value name="$ffSent" exact="0"/>
+            <set_value name="$ffLow" exact="0"/>
+            <set_value name="$ffOver" exact="0"/>
+            <set_value name="$ffW" exact="''"/>
+            <set_value name="$ffAt" exact="(player.age / 1s)i"/>
+            <do_for_each name="$ffK" in="$Fr.keys.list">
+              <set_value name="$ffE" exact="$Fr.{$ffK}"/>
+              <do_if value="($ffE.$n + 3 * $ffE.$st) lt 3">
+                <set_value name="$ffLow" exact="$ffLow + 1"/>
+              </do_if>
+              <do_elseif value="$ffSent ge 40">
+                <set_value name="$ffOver" exact="$ffOver + 1"/>
+              </do_elseif>
+              <do_else>
+                <set_value name="$ffS" exact="if $ffE.$sec and $ffE.$sec.exists and $ffE.$sec.knownname? then $ffE.$sec.knownname else 'unknown space'"/>
+                <substitute_text text="$ffS">
+                  <replace string="'|'" with="' '"/>
+                  <replace string="'='" with="' '"/>
+                  <replace string="'~'" with="' '"/>
+                  <replace string="'^'" with="' '"/>
+                </substitute_text>
+                <set_value name="$ffM" exact="if $ffE.$sec and $ffE.$sec.exists then $ffE.$sec.macro.id else ''"/>
+                <set_value name="$ffW" exact="$ffW + '^sec=' + $ffS + '|lm=' + $ffM + '|a=' + $ffE.$a + '|b=' + $ffE.$b + '|n=' + $ffE.$n + '|st=' + $ffE.$st + '|t0=' + ($ffE.$t0 / 1s)i + '|t1=' + ($ffE.$t1 / 1s)i + '|at=' + $ffAt"/>
+                <debug_text text="'AIC FRONT ' + $ffS + ': ' + $ffE.$a + ' vs ' + $ffE.$b + ' - ' + $ffE.$n + ' distress call(s), ' + $ffE.$st + ' call(s) from stations under attack'" filter="general"/>
+                <set_value name="$ffSent" exact="$ffSent + 1"/>
+              </do_else>
+            </do_for_each>
+            <do_if value="$ffSent gt 0">
+              <raise_lua_event name="'AIChat.front'" param="$ffW"/>
+            </do_if>
+            <debug_text text="'AIC FRONTS 5 min: ' + $FrN + ' sector pair(s) counted, ' + $ffSent + ' sent, ' + $ffLow + ' below 3, ' + $ffOver + ' over 40, ' + (if $FrX? then $FrX else 0) + ' over 200, ' + (if $FrQ? then $FrQ else 0) + ' station call(s) with no hit in 30 s'" filter="general"/>
+            <set_value name="$Fr" exact="table[]"/>
+            <set_value name="$FrN" exact="0"/>
+            <set_value name="$FrQ" exact="0"/>
+            <set_value name="$FrX" exact="0"/>
+          </actions>
+        </cue>
+        <!-- #83 / SPEC-905 F5: clear pending distress counters immediately when War fronts turns OFF -->
+        <cue name="Front_distress_mode" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'toggles_persist'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'toggles_persist'"/>
+            </check_any>
+            <check_value value="event.param3? and event.param3.$fronts? and event.param3.$fronts == 0"/>
+          </conditions>
+          <actions>
+            <set_value name="md.ai_influence_backend.Toggles.$fronts" exact="0"/>
+            <set_value name="$Fr" exact="table[]"/>
+            <set_value name="$FrN" exact="0"/>
+            <set_value name="$FrQ" exact="0"/>
+            <set_value name="$FrX" exact="0"/>
+            <set_value name="$FrH" exact="0"/>
+            <set_value name="$FrHx" exact="0"/>
+            <do_if value="true"><set_value name="$FrHp" exact="0"/></do_if>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+    <!-- #84 FRONTS FROM LOSSES. A front rests on what a war COST: a council realm's ship (S/M/L/XL, of any duty - a freighter shot
+         down by its enemy is a loss of that war; S fighters only with SETTINGS "Fronts count fighter losses", ON by default) or
+         station, destroyed by a WEAPON (rule 4.8, galaxynews Harm_km: bullet, missile, bomb, mine, area, out of sight) or RAMMED
+         (#898 C6's one rule: a ramming counts only between realms at war, which every counted loss here is) by ANOTHER council
+         realm it is AT WAR with (relation <= -0.1, killmilitary, the census's war line) - TRUE owners on both sides (cover is not
+         identity). A deployable (a laser tower) is no ship: said in the PROBE line, never counted. Counted per sector and pair:
+         each side's ships lost, of them warships (primary purpose fight - so a leader can tell a battle from a raid on its
+         traders) and capitals (L/XL), its stations lost, the first and last loss. Every 5 min every pair with a loss goes to Lua
+         in ONE AIChat.front event (aic_fronts.lua adds them up across the open window: a pair becomes a FRONT at 1 capital, 1
+         station or 2 ships lost - either side; below that it is a skirmish, kept, never offered). Nothing is invented: every front
+         names the losses that made it, and the leader decides.
+         Watched by group events (the Battles/Harms pattern). #84 review: the watch is refilled every 10 min by NATIVE finds that
+         add straight into a scratch group (groupname= ADDS across the realms - the #620 trap bites only a count, and none is
+         taken from a find here), which then REPLACES the watched group in one step (add_to_group replace="true": common.xsd's own
+         advice - no member removed and re-added, no MD loop over thousands of ships); a ship launched since joins within 10 min.
+         A destroyed ship leaves every group by itself (common.xsd add_to_group). A ROOT cue of its own (T1): Fronts' actions ran
+         long ago in a running save, so a group made there would never exist; this cue's actions make it before its listeners
+         start. Every 30 min one PROBE line says what died in the watch and why each was or was not counted - even when nothing
+         did. Not tied to Veterancy (Toggles.$vet). War fronts OFF: nothing watched or counted, and the 5-min line says so. -->
+    <cue name="Front_losses" namespace="this">
+      <actions>
+        <create_group groupname="$FW"/>
+        <set_value name="$Fl" exact="table[]"/>
+        <set_value name="$FlN" exact="0"/>
+        <set_value name="$FlX" exact="0"/>
+        <set_value name="$FP" exact="table[$s = 0, $m = 0, $l = 0, $xl = 0, $station = 0, $other = 0, $ok = 0, $war = 0, $ram = 0, $unread = 0, $dep = 0, $nokill = 0, $km = 0, $same = 0, $excl = 0, $peace = 0]"/>
+        <!-- the council realms (Strat_census's own list; aic_harms.xml $Cids) -->
+        <set_value name="$Cids" exact="['argon', 'antigone', 'alliance', 'hatikvah', 'teladi', 'ministry', 'paranid', 'holyorder', 'split', 'freesplit', 'fallensplit', 'boron', 'terran', 'pioneers', 'scaleplate', 'buccaneers', 'court', 'yaki', 'kaori', 'loanshark', 'trinity', 'scavenger']"/>
+        <set_value name="$FWs" exact="0"/>
+        <set_value name="$FWt" exact="0"/>
+        <debug_text text="'AIC FRONTS listening for ships and stations lost between council realms at war'" filter="general"/>
+      </actions>
+      <cues>
+        <!-- every 10 min: the watch refilled (native finds into a scratch group, then ONE replace of the watched group) -->
+        <cue name="Front_watch" instantiate="true" checkinterval="10min" checktime="player.age + 167s">
+          <conditions>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$listeners == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfCounts.$Front_watch" exact="(if md.ai_influence_chat.Chat_boot.$perfCounts.$Front_watch? then md.ai_influence_chat.Chat_boot.$perfCounts.$Front_watch else 0) + 1"/>
+            </do_if>
+            <do_if value="not $FW?">
+              <create_group groupname="$FW"/>
+            </do_if>
+            <set_value name="$fwOn" exact="not md.ai_influence_backend.Toggles.$fronts? or md.ai_influence_backend.Toggles.$fronts != 0"/>
+            <set_value name="$fwS" exact="not md.ai_influence_backend.Toggles.$frontS? or md.ai_influence_backend.Toggles.$frontS != 0"/>
+            <do_if value="$fwOn">
+              <create_group groupname="$FWn"/>
+              <do_for_each name="$fwF" in="$Cids">
+                <do_if value="faction.{$fwF}? and faction.{$fwF}.isactive">
+                  <do_if value="$fwS">
+                    <find_ship_by_true_owner groupname="$FWn" faction="faction.{$fwF}" space="player.galaxy" class="[class.ship_s, class.ship_m, class.ship_l, class.ship_xl]" checkoperational="true" masstraffic="false" multiple="true"/>
+                  </do_if>
+                  <do_else>
+                    <find_ship_by_true_owner groupname="$FWn" faction="faction.{$fwF}" space="player.galaxy" class="[class.ship_m, class.ship_l, class.ship_xl]" checkoperational="true" masstraffic="false" multiple="true"/>
+                  </do_else>
+                </do_if>
+              </do_for_each>
+              <set_value name="$FWs" exact="$FWn.count"/>
+              <do_for_each name="$fwF" in="$Cids">
+                <do_if value="faction.{$fwF}? and faction.{$fwF}.isactive">
+                  <find_station groupname="$FWn" space="player.galaxy" owner="faction.{$fwF}" checkoperational="true" multiple="true"/>
+                </do_if>
+              </do_for_each>
+              <set_value name="$FWt" exact="$FWn.count - $FWs"/>
+              <add_to_group groupname="$FW" group="$FWn" replace="true"/>
+              <clear_group group="$FWn"/>
+            </do_if>
+            <do_else>
+              <clear_group group="$FW"/>
+              <set_value name="$FWs" exact="0"/>
+              <set_value name="$FWt" exact="0"/>
+            </do_else>
+            <debug_text text="'AIC FRONTS watching ' + $FWs + ' ship(s) and ' + $FWt + ' station(s) of the council realms' + (if not $fwOn then ' - War fronts OFF' else (if $fwS then ' (fighters included)' else ' (no fighters)'))" filter="general"/>
+          </actions>
+        </cue>
+        <!-- every 30 min: the PROBE (what died in the watch since the last one, and why each was or was not counted), then reset -->
+        <cue name="Front_probe" instantiate="true" checkinterval="30min" checktime="player.age + 173s">
+          <conditions>
+            <check_value value="not md.ai_influence_backend.Toggles.$fronts? or md.ai_influence_backend.Toggles.$fronts != 0"/>
+          </conditions>
+          <actions>
+            <do_if value="not $FP?">
+              <set_value name="$FP" exact="table[$s = 0, $m = 0, $l = 0, $xl = 0, $station = 0, $other = 0, $ok = 0, $war = 0, $ram = 0, $unread = 0, $dep = 0, $nokill = 0, $km = 0, $same = 0, $excl = 0, $peace = 0]"/>
+            </do_if>
+            <debug_text text="'AIC FRONTS PROBE 30 min: ' + ($FP.$s + $FP.$m + $FP.$l + $FP.$xl + $FP.$station + $FP.$other) + ' destroyed in the watch (S ' + $FP.$s + ', M ' + $FP.$m + ', L ' + $FP.$l + ', XL ' + $FP.$xl + ', stations ' + $FP.$station + '); ' + $FP.$ok + ' counted between council realms at war (' + $FP.$war + ' warship(s), ' + $FP.$ram + ' rammed); not counted: ' + $FP.$nokill + ' no killer, ' + $FP.$km + ' not a weapon kill, ' + $FP.$same + ' same side, ' + $FP.$excl + ' a side at no council, ' + $FP.$peace + ' not at war, ' + $FP.$dep + ' deployable, ' + $FP.$unread + ' unreadable; watching ' + $FWs + ' ship(s), ' + $FWt + ' station(s)'" filter="general"/>
+            <set_value name="$FP" exact="table[$s = 0, $m = 0, $l = 0, $xl = 0, $station = 0, $other = 0, $ok = 0, $war = 0, $ram = 0, $unread = 0, $dep = 0, $nokill = 0, $km = 0, $same = 0, $excl = 0, $peace = 0]"/>
+          </actions>
+        </cue>
+        <!-- one loss in the watch: classified and counted, nothing else (no scan, no loop, no event) -->
+        <cue name="Front_loss" instantiate="true">
+          <conditions>
+            <event_object_destroyed group="$FW"/>
+            <check_value value="not md.ai_influence_backend.Toggles.$fronts? or md.ai_influence_backend.Toggles.$fronts != 0"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfCounts.$Front_loss" exact="(if md.ai_influence_chat.Chat_boot.$perfCounts.$Front_loss? then md.ai_influence_chat.Chat_boot.$perfCounts.$Front_loss else 0) + 1"/>
+            </do_if>
+            <do_if value="not $Fl?">
+              <set_value name="$Fl" exact="table[]"/>
+              <set_value name="$FlN" exact="0"/>
+              <set_value name="$FlX" exact="0"/>
+            </do_if>
+            <do_if value="not $FP?">
+              <set_value name="$FP" exact="table[$s = 0, $m = 0, $l = 0, $xl = 0, $station = 0, $other = 0, $ok = 0, $war = 0, $ram = 0, $unread = 0, $dep = 0, $nokill = 0, $km = 0, $same = 0, $excl = 0, $peace = 0]"/>
+            </do_if>
+            <set_value name="$lv" exact="event.object"/>
+            <set_value name="$lc" exact="if @$lv.isclass.station then 'station' else if @$lv.isclass.ship_xl then 'xl' else if @$lv.isclass.ship_l then 'l' else if @$lv.isclass.ship_m then 'm' else if @$lv.isclass.ship_s then 's' else 'other'"/>
+            <set_value name="$FP.{'$' + $lc}" exact="$FP.{'$' + $lc} + 1"/>
+            <!-- a warship: its primary purpose at death (a freighter, miner or builder is a loss of the war too, said apart) -->
+            <set_value name="$lwar" exact="if $lc != 'station' and @$lv.primarypurpose == purpose.fight then 1 else 0"/>
+            <set_value name="$lvo" exact="if @$lv.trueowner.id then $lv.trueowner else null"/>
+            <set_value name="$lko" exact="if @event.param.trueowner.id then event.param.trueowner else null"/>
+            <run_actions ref="md.ai_influence_galaxynews.Harm_km" result="$lkm">
+              <param name="m" value="event.param2"/>
+            </run_actions>
+            <do_if value="@$lv.isdeployable">
+              <set_value name="$FP.$dep" exact="$FP.$dep + 1"/>
+            </do_if>
+            <do_elseif value="not $lvo or not @$lv.sector.macro.id">
+              <set_value name="$FP.$unread" exact="$FP.$unread + 1"/>
+            </do_elseif>
+            <do_elseif value="not $lko">
+              <set_value name="$FP.$nokill" exact="$FP.$nokill + 1"/>
+            </do_elseif>
+            <!-- a weapon, or a ramming (#898 C6: between realms at war only - the war line below holds every counted loss to it) -->
+            <do_elseif value="not ($lkm == 'bullet' or $lkm == 'missile' or $lkm == 'bomb' or $lkm == 'mine' or $lkm == 'area' or $lkm == 'oos' or $lkm == 'collided')">
+              <set_value name="$FP.$km" exact="$FP.$km + 1"/>
+            </do_elseif>
+            <do_elseif value="$lvo == $lko">
+              <set_value name="$FP.$same" exact="$FP.$same + 1"/>
+            </do_elseif>
+            <!-- only two realms that sit at a council: the rest are never offered and would crowd the fronts out -->
+            <do_elseif value="$Cids.indexof.{$lvo.id} == 0 or $Cids.indexof.{$lko.id} == 0">
+              <set_value name="$FP.$excl" exact="$FP.$excl + 1"/>
+            </do_elseif>
+            <!-- only two realms at war when it died (killmilitary, the census's war line): a council is offered a front only in a war -->
+            <do_elseif value="$lvo.relationto.{$lko} gt -0.1">
+              <set_value name="$FP.$peace" exact="$FP.$peace + 1"/>
+            </do_elseif>
+            <do_else>
+              <set_value name="$FP.$ok" exact="$FP.$ok + 1"/>
+              <set_value name="$FP.$war" exact="$FP.$war + $lwar"/>
+              <do_if value="$lkm == 'collided'">
+                <set_value name="$FP.$ram" exact="$FP.$ram + 1"/>
+              </do_if>
+              <set_value name="$lsec" exact="$lv.sector"/>
+              <!-- one entry per sector and pair, whichever side lost first: the reverse key is looked up before a new one is made -->
+              <set_value name="$lk" exact="'$' + $lsec.macro.id + '_' + $lko.id + '_' + $lvo.id"/>
+              <do_if value="not $Fl.{$lk}?">
+                <set_value name="$lk" exact="'$' + $lsec.macro.id + '_' + $lvo.id + '_' + $lko.id"/>
+                <do_if value="not $Fl.{$lk}?">
+                  <do_if value="$FlN lt 200">
+                    <set_value name="$Fl.{$lk}" exact="table[$sec = $lsec, $a = $lvo.id, $b = $lko.id, $la = 0, $lb = 0, $wa = 0, $wb = 0, $ca = 0, $cb = 0, $xa = 0, $xb = 0, $t0 = player.age, $t1 = player.age]"/>
+                    <set_value name="$FlN" exact="$FlN + 1"/>
+                  </do_if>
+                  <do_else>
+                    <set_value name="$FlX" exact="$FlX + 1"/>
+                  </do_else>
+                </do_if>
+              </do_if>
+              <do_if value="$Fl.{$lk}?">
+                <set_value name="$le" exact="$Fl.{$lk}"/>
+                <do_if value="$lc == 'station'">
+                  <do_if value="$le.$a == $lvo.id">
+                    <set_value name="$le.$xa" exact="$le.$xa + 1"/>
+                  </do_if>
+                  <do_else>
+                    <set_value name="$le.$xb" exact="$le.$xb + 1"/>
+                  </do_else>
+                </do_if>
+                <do_elseif value="$le.$a == $lvo.id">
+                  <set_value name="$le.$la" exact="$le.$la + 1"/>
+                  <set_value name="$le.$wa" exact="$le.$wa + $lwar"/>
+                  <do_if value="$lc == 'l' or $lc == 'xl'">
+                    <set_value name="$le.$ca" exact="$le.$ca + 1"/>
+                  </do_if>
+                </do_elseif>
+                <do_else>
+                  <set_value name="$le.$lb" exact="$le.$lb + 1"/>
+                  <set_value name="$le.$wb" exact="$le.$wb + $lwar"/>
+                  <do_if value="$lc == 'l' or $lc == 'xl'">
+                    <set_value name="$le.$cb" exact="$le.$cb + 1"/>
+                  </do_if>
+                </do_else>
+                <set_value name="$le.$t1" exact="player.age"/>
+              </do_if>
+              <debug_text text="'AIC FRONT LOSS ' + $lsec.knownname + ': ' + $lvo.id + ' lost a ' + $lc + (if $lwar == 1 then ' warship' else (if $lc == 'station' then '' else ' non-combat ship')) + ' (' + (if @$lv.knownname then $lv.knownname else '?') + ') to ' + $lko.id + ' by ' + $lkm" filter="general"/>
+            </do_else>
+          </actions>
+        </cue>
+        <!-- #83 / SPEC-905 F5: clear $FW immediately when War fronts turns OFF so event_object_destroyed stops firing at once
+             instead of up to 10 min later; reset Front_watch (checktime 35 s) when turned ON or frontS changes while ON -->
+        <cue name="Front_mode" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'toggles_persist'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'toggles_persist'"/>
+            </check_any>
+            <check_value value="event.param3? and (event.param3.$fronts? or event.param3.$frontS?)"/>
+          </conditions>
+          <actions>
+            <do_if value="event.param3? and event.param3.$fronts?">
+              <set_value name="md.ai_influence_backend.Toggles.$fronts" exact="event.param3.$fronts"/>
+            </do_if>
+            <do_if value="event.param3? and event.param3.$frontS?">
+              <set_value name="md.ai_influence_backend.Toggles.$frontS" exact="event.param3.$frontS"/>
+            </do_if>
+            <do_if value="md.ai_influence_backend.Toggles.$fronts? and md.ai_influence_backend.Toggles.$fronts == 0">
+              <do_if value="$FW?"><clear_group group="$FW"/></do_if>
+              <set_value name="$FWs" exact="0"/>
+              <set_value name="$FWt" exact="0"/>
+              <set_value name="$Fl" exact="table[]"/>
+              <set_value name="$FlN" exact="0"/>
+              <set_value name="$FlX" exact="0"/>
+              <set_value name="$FP" exact="table[$s = 0, $m = 0, $l = 0, $xl = 0, $station = 0, $other = 0, $ok = 0, $war = 0, $ram = 0, $unread = 0, $dep = 0, $nokill = 0, $km = 0, $same = 0, $excl = 0, $peace = 0]"/>
+              <debug_text text="'AIC FRONTS War fronts OFF: watch cleared'" filter="general"/>
+            </do_if>
+            <do_else>
+              <reset_cue cue="Front_watch"/>
+            </do_else>
+          </actions>
+        </cue>
+        <!-- every 5 min: every pair with a loss goes to Lua in ONE event, a summary line (even a quiet one), then it starts again.
+             War fronts OFF: nothing is watched or counted, and the line says so (liveness A6 reads it as switched off, not broken) -->
+        <cue name="Front_lflush" instantiate="true" checkinterval="5min" checktime="player.age + 5min">
+          <conditions>
+            <check_value value="$Fl? and $FlN?"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <set_value name="$lfW" exact="''"/>
+            <set_value name="$lfN" exact="0"/>
+            <set_value name="$lfL" exact="0"/>
+            <set_value name="$lfAt" exact="(player.age / 1s)i"/>
+            <do_if value="md.ai_influence_backend.Toggles.$fronts? and md.ai_influence_backend.Toggles.$fronts == 0">
+              <debug_text text="'AIC FRONTS losses 5 min: War fronts OFF - nothing watched or counted'" filter="general"/>
+            </do_if>
+            <do_else>
+              <do_for_each name="$lfK" in="$Fl.keys.list">
+                <set_value name="$lfE" exact="$Fl.{$lfK}"/>
+                <set_value name="$lfS" exact="if $lfE.$sec and $lfE.$sec.exists and $lfE.$sec.knownname? then $lfE.$sec.knownname else 'unknown space'"/>
+                <substitute_text text="$lfS">
+                  <replace string="'|'" with="' '"/>
+                  <replace string="'='" with="' '"/>
+                  <replace string="'~'" with="' '"/>
+                  <replace string="'^'" with="' '"/>
+                </substitute_text>
+                <set_value name="$lfM" exact="if $lfE.$sec and $lfE.$sec.exists then $lfE.$sec.macro.id else ''"/>
+                <set_value name="$lfW" exact="$lfW + '^sec=' + $lfS + '|lm=' + $lfM + '|a=' + $lfE.$a + '|b=' + $lfE.$b + '|la=' + $lfE.$la + '|lb=' + $lfE.$lb + '|wa=' + $lfE.$wa + '|wb=' + $lfE.$wb + '|ca=' + $lfE.$ca + '|cb=' + $lfE.$cb + '|xa=' + $lfE.$xa + '|xb=' + $lfE.$xb + '|t0=' + ($lfE.$t0 / 1s)i + '|t1=' + ($lfE.$t1 / 1s)i + '|at=' + $lfAt"/>
+                <debug_text text="'AIC FRONT ' + $lfS + ': ' + $lfE.$a + ' lost ' + $lfE.$la + ' ship(s) (' + $lfE.$wa + ' warship(s), ' + $lfE.$ca + ' capital) and ' + $lfE.$xa + ' station(s) to ' + $lfE.$b + ', which lost ' + $lfE.$lb + ' ship(s) (' + $lfE.$wb + ' warship(s), ' + $lfE.$cb + ' capital) and ' + $lfE.$xb + ' station(s)'" filter="general"/>
+                <set_value name="$lfN" exact="$lfN + 1"/>
+                <set_value name="$lfL" exact="$lfL + $lfE.$la + $lfE.$lb + $lfE.$xa + $lfE.$xb"/>
+              </do_for_each>
+              <do_if value="$lfN gt 0">
+                <raise_lua_event name="'AIChat.front'" param="$lfW"/>
+              </do_if>
+              <debug_text text="'AIC FRONTS losses 5 min: ' + $lfL + ' loss(es) in ' + $lfN + ' sector pair(s) sent, ' + $FlX + ' over 200'" filter="general"/>
+            </do_else>
+            <set_value name="$Fl" exact="table[]"/>
+            <set_value name="$FlN" exact="0"/>
+            <set_value name="$FlX" exact="0"/>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

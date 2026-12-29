@@ -1,0 +1,289 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_trade_profit" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- SPEC-TRADE-PROFIT-1 S1 (GEMINI): rolling per-ship and per-station trade income/spend/profit,
+       player station production completions/cancellations/starvation telemetry, separate buildstorage
+       construction deliveries, 30-min lost-object cleanup + Pattern-1 1s spread scan. Zero vanilla diffs. -->
+  <cues>
+    <cue name="State" namespace="this">
+      <actions>
+        <set_value name="$On" exact="1"/>
+        <set_value name="$Tracked" exact="table[]"/>
+        <set_value name="$StarveQueue" exact="[]"/>
+        <set_value name="$StarveBusy" exact="0"/>
+        <set_value name="$StarveSince" exact="0s"/>
+        <debug_text text="'AIC PROFIT ready (on=1)'" filter="general"/>
+      </actions>
+      <cues>
+        <cue name="Profit_on_load" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_game_started/>
+              <event_game_loaded/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not State.$On?"><set_value name="State.$On" exact="1"/></do_if>
+            <do_if value="not State.$Tracked?"><set_value name="State.$Tracked" exact="table[]"/></do_if>
+            <set_value name="State.$StarveQueue" exact="[]"/>
+            <set_value name="State.$StarveBusy" exact="0"/>
+            <set_value name="State.$StarveSince" exact="0s"/>
+            <debug_text text="'AIC PROFIT ready on=' + State.$On" filter="general"/>
+          </actions>
+        </cue>
+
+        <cue name="Profit_cfg" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'profit_cfg_1'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'profit_cfg_1'"/>
+              <event_ui_triggered screen="'ai_influence'" control="'profit_cfg_0'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'profit_cfg_0'"/>
+              <event_ui_triggered screen="'ai_influence'" control="'profit_cfg'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'profit_cfg'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$cfgNext" exact="if event.param2 == 'profit_cfg_1' then 1 else if event.param2 == 'profit_cfg_0' then 0 else if event.param3? and event.param3.$on? then (if event.param3.$on == 1 then 1 else 0) else -1"/>
+            <do_if value="$cfgNext ge 0">
+              <set_value name="State.$On" exact="$cfgNext"/>
+              <do_if value="State.$On == 0">
+                <set_value name="State.$StarveQueue" exact="[]"/>
+                <set_value name="State.$StarveBusy" exact="0"/>
+              </do_if>
+              <debug_text text="'AIC PROFIT cfg on=' + State.$On" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Profit_trade" instantiate="true" namespace="this">
+          <conditions>
+            <event_player_trade_completed/>
+            <check_value value="not State.$On? or State.$On == 1"/>
+          </conditions>
+          <actions>
+            <set_value name="$tr" exact="event.param"/>
+            <do_if value="$tr and $tr.exists and not $tr.iswareexchange and not $tr.iscrewexchange and $tr.transferredamount gt 0 and $tr.unitprice ge 1ct">
+              <set_value name="$totalMoney" exact="$tr.unitprice * $tr.transferredamount"/>
+              <do_if value="$totalMoney ge 1ct">
+                <set_value name="$totalCr" exact="($totalMoney) / 1Cr"/>
+                <set_value name="$sObj" exact="if $tr.seller? then $tr.seller else null"/>
+                <set_value name="$bObj" exact="if $tr.buyer? then $tr.buyer else null"/>
+                <set_value name="$wareId" exact="if $tr.ware? and $tr.ware.id? then '' + $tr.ware.id else ''"/>
+                <set_value name="$amt" exact="$tr.transferredamount"/>
+                <set_value name="$nowSec" exact="(player.age / 1s)i"/>
+                <set_value name="$sIsBs" exact="if $sObj and $sObj.exists and $sObj.isclass.buildstorage then 1 else 0"/>
+                <set_value name="$bIsBs" exact="if $bObj and $bObj.exists and $bObj.isclass.buildstorage then 1 else 0"/>
+
+                <!-- Seller side (player ship, player station, or player buildstorage base station) -->
+                <do_if value="$sObj and $sObj.exists and $sObj.isplayerowned and not $tr.sellfree">
+                  <do_if value="$sIsBs == 1">
+                    <set_value name="$sBase" exact="if $sObj.base? then $sObj.base else null"/>
+                    <do_if value="$sBase and $sBase.exists and $sBase.isclass.station and $sBase.isplayerowned and $sBase.idcode? and $sBase.idcode != ''">
+                      <set_value name="$sSec" exact="if $sBase.sector? and $sBase.sector.knownname? then '' + $sBase.sector.knownname else ''"/>
+                      <set_value name="$sName" exact="if $sBase.knownname? and $sBase.knownname != '' then '' + $sBase.knownname else $sBase.idcode"/>
+                      <do_if value="not State.$Tracked?"><set_value name="State.$Tracked" exact="table[]"/></do_if>
+                      <set_value name="State.$Tracked.{$sBase}" exact="table[$id = $sBase.idcode, $kind = 'station', $last = player.age]"/>
+                      <raise_lua_event name="'AIChat.trade_profit'" param="'op=build_delivery|obj=' + $sBase.idcode + '|kind=station|dir=income|cr=' + $totalCr + '|ware=' + $wareId + '|amt=' + $amt + '|sec=' + $sSec + '|t=' + $nowSec + '|name=' + $sName"/>
+                    </do_if>
+                  </do_if>
+                  <do_elseif value="($sObj.isclass.ship or $sObj.isclass.station) and $sObj.idcode? and $sObj.idcode != ''">
+                    <set_value name="$sKind" exact="if $sObj.isclass.station then 'station' else 'ship'"/>
+                    <set_value name="$sSec" exact="if $sObj.sector? and $sObj.sector.knownname? then '' + $sObj.sector.knownname else ''"/>
+                    <set_value name="$sName" exact="if $sObj.knownname? and $sObj.knownname != '' then '' + $sObj.knownname else $sObj.idcode"/>
+                    <do_if value="not State.$Tracked?"><set_value name="State.$Tracked" exact="table[]"/></do_if>
+                    <set_value name="State.$Tracked.{$sObj}" exact="table[$id = $sObj.idcode, $kind = $sKind, $last = player.age]"/>
+                    <do_if value="$bIsBs == 1 and $bObj.isplayerowned">
+                      <raise_lua_event name="'AIChat.trade_profit'" param="'op=build_delivery|obj=' + $sObj.idcode + '|kind=' + $sKind + '|dir=income|cr=' + $totalCr + '|ware=' + $wareId + '|amt=' + $amt + '|sec=' + $sSec + '|t=' + $nowSec + '|name=' + $sName"/>
+                    </do_if>
+                    <do_else>
+                      <raise_lua_event name="'AIChat.trade_profit'" param="'op=trade|obj=' + $sObj.idcode + '|kind=' + $sKind + '|dir=income|cr=' + $totalCr + '|ware=' + $wareId + '|amt=' + $amt + '|sec=' + $sSec + '|bs=' + $bIsBs + '|t=' + $nowSec + '|name=' + $sName"/>
+                    </do_else>
+                  </do_elseif>
+                </do_if>
+
+                <!-- Buyer side (player ship, player station, or player buildstorage base station) -->
+                <do_if value="$bObj and $bObj.exists and $bObj.isplayerowned and not $tr.buyfree">
+                  <do_if value="$bIsBs == 1">
+                    <set_value name="$bBase" exact="if $bObj.base? then $bObj.base else null"/>
+                    <do_if value="$bBase and $bBase.exists and $bBase.isclass.station and $bBase.isplayerowned and $bBase.idcode? and $bBase.idcode != ''">
+                      <set_value name="$bSec" exact="if $bBase.sector? and $bBase.sector.knownname? then '' + $bBase.sector.knownname else ''"/>
+                      <set_value name="$bName" exact="if $bBase.knownname? and $bBase.knownname != '' then '' + $bBase.knownname else $bBase.idcode"/>
+                      <do_if value="not State.$Tracked?"><set_value name="State.$Tracked" exact="table[]"/></do_if>
+                      <set_value name="State.$Tracked.{$bBase}" exact="table[$id = $bBase.idcode, $kind = 'station', $last = player.age]"/>
+                      <raise_lua_event name="'AIChat.trade_profit'" param="'op=build_delivery|obj=' + $bBase.idcode + '|kind=station|dir=spend|cr=' + $totalCr + '|ware=' + $wareId + '|amt=' + $amt + '|sec=' + $bSec + '|t=' + $nowSec + '|name=' + $bName"/>
+                    </do_if>
+                  </do_if>
+                  <do_elseif value="($bObj.isclass.ship or $bObj.isclass.station) and $bObj.idcode? and $bObj.idcode != ''">
+                    <set_value name="$bKind" exact="if $bObj.isclass.station then 'station' else 'ship'"/>
+                    <set_value name="$bSec" exact="if $bObj.sector? and $bObj.sector.knownname? then '' + $bObj.sector.knownname else ''"/>
+                    <set_value name="$bName" exact="if $bObj.knownname? and $bObj.knownname != '' then '' + $bObj.knownname else $bObj.idcode"/>
+                    <do_if value="not State.$Tracked?"><set_value name="State.$Tracked" exact="table[]"/></do_if>
+                    <set_value name="State.$Tracked.{$bObj}" exact="table[$id = $bObj.idcode, $kind = $bKind, $last = player.age]"/>
+                    <do_if value="$sIsBs == 1 and $sObj.isplayerowned">
+                      <raise_lua_event name="'AIChat.trade_profit'" param="'op=build_delivery|obj=' + $bObj.idcode + '|kind=' + $bKind + '|dir=spend|cr=' + $totalCr + '|ware=' + $wareId + '|amt=' + $amt + '|sec=' + $bSec + '|t=' + $nowSec + '|name=' + $bName"/>
+                    </do_if>
+                    <do_else>
+                      <raise_lua_event name="'AIChat.trade_profit'" param="'op=trade|obj=' + $bObj.idcode + '|kind=' + $bKind + '|dir=spend|cr=' + $totalCr + '|ware=' + $wareId + '|amt=' + $amt + '|sec=' + $bSec + '|bs=' + $sIsBs + '|t=' + $nowSec + '|name=' + $bName"/>
+                    </do_else>
+                  </do_elseif>
+                </do_if>
+              </do_if>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Profit_prod_finished" instantiate="true" namespace="this">
+          <conditions>
+            <event_player_production_finished research="false"/>
+            <check_value value="not State.$On? or State.$On == 1"/>
+          </conditions>
+          <actions>
+            <set_value name="$pm" exact="event.param"/>
+            <set_value name="$st" exact="if $pm and $pm.exists and $pm.station? then $pm.station else null"/>
+            <do_if value="$st and $st.exists and $st.isclass.station and $st.isplayerowned and $st.idcode? and $st.idcode != ''">
+              <do_if value="not State.$Tracked?"><set_value name="State.$Tracked" exact="table[]"/></do_if>
+              <set_value name="State.$Tracked.{$st}" exact="table[$id = $st.idcode, $kind = 'station', $last = player.age]"/>
+              <run_actions ref="Profit_station_starved" result="$starvedCsv">
+                <param name="station" value="$st"/>
+              </run_actions>
+              <set_value name="$pwId" exact="if event.param2? and event.param2.id? then '' + event.param2.id else ''"/>
+              <set_value name="$secName" exact="if $st.sector? and $st.sector.knownname? then '' + $st.sector.knownname else ''"/>
+              <set_value name="$stName" exact="if $st.knownname? and $st.knownname != '' then '' + $st.knownname else $st.idcode"/>
+              <set_value name="$nowSec" exact="(player.age / 1s)i"/>
+              <raise_lua_event name="'AIChat.trade_profit'" param="'op=prod_fin|obj=' + $st.idcode + '|kind=station|ware=' + $pwId + '|starved=' + $starvedCsv + '|sec=' + $secName + '|t=' + $nowSec + '|name=' + $stName"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Profit_prod_cancelled" instantiate="true" namespace="this">
+          <conditions>
+            <event_player_production_cancelled research="false"/>
+            <check_value value="not State.$On? or State.$On == 1"/>
+          </conditions>
+          <actions>
+            <set_value name="$pm" exact="event.param"/>
+            <set_value name="$st" exact="if $pm and $pm.exists and $pm.station? then $pm.station else null"/>
+            <do_if value="$st and $st.exists and $st.isclass.station and $st.isplayerowned and $st.idcode? and $st.idcode != ''">
+              <do_if value="not State.$Tracked?"><set_value name="State.$Tracked" exact="table[]"/></do_if>
+              <set_value name="State.$Tracked.{$st}" exact="table[$id = $st.idcode, $kind = 'station', $last = player.age]"/>
+              <set_value name="$cnt" exact="if event.param3? and event.param3.count gt 0 then event.param3.count else 1"/>
+              <run_actions ref="Profit_station_starved" result="$starvedCsv">
+                <param name="station" value="$st"/>
+              </run_actions>
+              <set_value name="$secName" exact="if $st.sector? and $st.sector.knownname? then '' + $st.sector.knownname else ''"/>
+              <set_value name="$stName" exact="if $st.knownname? and $st.knownname != '' then '' + $st.knownname else $st.idcode"/>
+              <set_value name="$nowSec" exact="(player.age / 1s)i"/>
+              <raise_lua_event name="'AIChat.trade_profit'" param="'op=prod_can|obj=' + $st.idcode + '|kind=station|cnt=' + $cnt + '|starved=' + $starvedCsv + '|sec=' + $secName + '|t=' + $nowSec + '|name=' + $stName"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Profit_cleanup" instantiate="true" namespace="this" checkinterval="30min" checktime="player.age + 30min + 23s">
+          <conditions>
+            <check_value value="(not State.$On? or State.$On == 1) and State.$Tracked? and State.$Tracked.keys.count gt 0 and (not State.$StarveBusy? or State.$StarveBusy == 0 or not State.$StarveSince? or player.age gt State.$StarveSince + 300s)"/>
+          </conditions>
+          <actions>
+            <set_value name="$nowSec" exact="(player.age / 1s)i"/>
+            <set_value name="$q" exact="[]"/>
+            <set_value name="$pruned" exact="0"/>
+            <do_for_each name="$obj" in="State.$Tracked.keys.list">
+              <set_value name="$info" exact="State.$Tracked.{$obj}"/>
+              <do_if value="not $obj or not $obj.exists or not $obj.isplayerowned">
+                <do_if value="$info? and $info.$id? and $info.$id != ''">
+                  <raise_lua_event name="'AIChat.trade_profit'" param="'op=prune|obj=' + $info.$id + '|t=' + $nowSec"/>
+                  <set_value name="$pruned" exact="$pruned + 1"/>
+                </do_if>
+                <remove_value name="State.$Tracked.{$obj}"/>
+              </do_if>
+              <do_elseif value="$obj.isclass.station">
+                <append_to_list name="$q" exact="$obj"/>
+              </do_elseif>
+            </do_for_each>
+            <set_value name="State.$StarveQueue" exact="$q"/>
+            <do_if value="$pruned gt 0">
+              <debug_text text="'AIC PROFIT pruned ' + $pruned + ' lost/transferred object(s)'" filter="general"/>
+            </do_if>
+            <do_if value="$q.count gt 0">
+              <set_value name="State.$StarveBusy" exact="1"/>
+              <set_value name="State.$StarveSince" exact="player.age"/>
+              <signal_cue cue="Profit_starved_step"/>
+            </do_if>
+            <do_else>
+              <set_value name="State.$StarveBusy" exact="0"/>
+            </do_else>
+          </actions>
+        </cue>
+
+        <!-- Pattern-1 spread: inspect one tracked station per second -->
+        <cue name="Profit_starved_step" instantiate="true" namespace="this">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <delay exact="1s"/>
+          <actions>
+            <do_if value="State.$On? and State.$On == 0">
+              <set_value name="State.$StarveQueue" exact="[]"/>
+              <set_value name="State.$StarveBusy" exact="0"/>
+            </do_if>
+            <do_elseif value="State.$StarveQueue? and State.$StarveQueue.count gt 0">
+              <set_value name="$st" exact="State.$StarveQueue.{1}"/>
+              <remove_from_list name="State.$StarveQueue" exact="$st"/>
+              <do_if value="$st and $st.exists and $st.isclass.station and $st.isplayerowned and $st.idcode? and $st.idcode != ''">
+                <run_actions ref="Profit_station_starved" result="$starvedCsv">
+                  <param name="station" value="$st"/>
+                </run_actions>
+                <set_value name="$secName" exact="if $st.sector? and $st.sector.knownname? then '' + $st.sector.knownname else ''"/>
+                <set_value name="$stName" exact="if $st.knownname? and $st.knownname != '' then '' + $st.knownname else $st.idcode"/>
+                <set_value name="$nowSec" exact="(player.age / 1s)i"/>
+                <raise_lua_event name="'AIChat.trade_profit'" param="'op=prod_starved|obj=' + $st.idcode + '|kind=station|starved=' + $starvedCsv + '|sec=' + $secName + '|t=' + $nowSec + '|name=' + $stName"/>
+              </do_if>
+              <do_if value="State.$StarveQueue.count gt 0">
+                <signal_cue cue="static"/>
+              </do_if>
+              <do_else>
+                <set_value name="State.$StarveBusy" exact="0"/>
+              </do_else>
+            </do_elseif>
+            <do_else>
+              <set_value name="State.$StarveBusy" exact="0"/>
+            </do_else>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+
+    <library name="Profit_station_starved" purpose="run_actions">
+      <params>
+        <param name="station"/>
+      </params>
+      <actions>
+        <set_value name="$starvedIds" exact="[]"/>
+        <do_if value="$station and $station.exists and $station.isclass.station and $station.productions?">
+          <do_for_each name="$mod" in="$station.productions">
+            <do_if value="$mod and $mod.exists and $mod.iswaitingforresources and not $mod.ispaused and $mod.resources.count gt 0">
+              <set_value name="$resList" exact="$mod.resources.list"/>
+              <do_for_each name="$rw" in="$resList">
+                <do_if value="$rw and $rw.id? and $rw.id != '' and $starvedIds.count lt 8 and $starvedIds.indexof.{$rw.id} == 0">
+                  <set_value name="$have" exact="if @$station.cargo.{$rw}.count then $station.cargo.{$rw}.count else 0"/>
+                  <set_value name="$tgt" exact="if @$station.cargo.{$rw}.target then $station.cargo.{$rw}.target else 0"/>
+                  <do_if value="$have == 0 or $resList.count == 1 or ($tgt gt 0 and ($have * 100) lt ($tgt * 10))">
+                    <append_to_list name="$starvedIds" exact="$rw.id"/>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+            </do_if>
+          </do_for_each>
+        </do_if>
+        <set_value name="$out" exact="''"/>
+        <do_all exact="$starvedIds.count" counter="$si">
+          <set_value name="$out" exact="if $out == '' then $starvedIds.{$si} else ($out + ',' + $starvedIds.{$si})"/>
+        </do_all>
+        <remove_value name="$starvedIds"/>
+        <do_if value="$resList?"><remove_value name="$resList"/></do_if>
+        <do_if value="$have?"><remove_value name="$have"/></do_if>
+        <do_if value="$tgt?"><remove_value name="$tgt"/></do_if>
+        <return value="$out"/>
+      </actions>
+    </library>
+  </cues>
+</mdscript>

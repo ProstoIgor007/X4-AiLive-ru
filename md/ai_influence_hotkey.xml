@@ -1,0 +1,253 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="ai_influence_hotkey" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- SPEC-854 Part B: the hotkeys are our own now (aic_keys.lua over aickeys.dll). The former third-party hotkey API registrations
+       (shift c / v / b / t) are gone with the cues only that API could signal: they needed another mod and an external
+       key-capture program, and on Ken's PC they never fired. The hub and the battle tracker are Lua menus the keys open
+       directly; the one action that needs the game, hailing your target, is below. -->
+  <cues>
+    <!-- the load probe stays (it runs the flag-gated self-tests in aic_uix DirectProbe, all off by default), but silently:
+         "[AI P1] Direct Player2 probe fired on load - see logbook" was shown to the player on every load -->
+    <cue name="On_LoadProbe" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_game_started/>
+          <event_game_loaded/>
+        </check_any>
+      </conditions>
+      <actions>
+        <raise_lua_event name="'AIChat.direct_probe'" param="''"/>
+      </actions>
+    </cue>
+    <!-- SPEC-854 Ctrl+Shift+B (aic_keys.lua): hail your target's captain - a ship's pilot, a station's manager (vanilla's own
+         pick, crisis_xenon_khaak_combo.xml) - through the same Hail channel as the interact menu: conversation aic_speak opens
+         the chat, and out of comms range it is greyed the same way. No target, or nobody to answer, is said in the console. -->
+    <cue name="Hail_target" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'hail_target'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'hail_target'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$htT" exact="player.target"/>
+        <set_value name="$htActor" exact="null"/>
+        <do_if value="$htT and $htT.exists">
+          <do_if value="$htT.isclass.ship">
+            <set_value name="$htActor" exact="if @$htT.pilot then $htT.pilot else @$htT.aipilot"/>
+          </do_if>
+          <do_elseif value="$htT.isclass.station">
+            <set_value name="$htActor" exact="@$htT.tradenpc"/>
+          </do_elseif>
+          <do_elseif value="$htT.isclass.npc">
+            <set_value name="$htActor" exact="$htT"/>
+          </do_elseif>
+        </do_if>
+        <do_if value="$htActor and $htActor != player.entity">
+          <set_value name="md.ai_influence_conversation.State.$hailActor" exact="$htActor"/>
+          <set_value name="md.ai_influence_conversation.State.$hailAt" exact="player.age"/>
+          <start_conversation actor="$htActor" conversation="aic_speak" type="unqueued"/>
+          <debug_text text="'AIC HAIL key - ' + $htActor.knownname + ' (' + $htT.knownname + ')'" filter="general"/>
+        </do_if>
+        <do_elseif value="$htT and $htT.exists">
+          <raise_lua_event name="'AIChat.hail_none'" param="'Nobody aboard ' + $htT.knownname + ' answers a hail.'"/>
+        </do_elseif>
+        <do_else>
+          <raise_lua_event name="'AIChat.hail_none'" param="'No target. Select a ship or a station first.'"/>
+        </do_else>
+      </actions>
+    </cue>
+    <!-- #877 THE CORPS BOARD'S HAIL: the officer file's HAIL button (or a PROMOTION order) calls one named officer - found by his
+         seed among the player's ships - through the same channel as the hotkey. Comms are a resource: out of range he does not
+         answer, and the player is told where he is. -->
+    <cue name="Corps_hail" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'corps_hail'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'corps_hail'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$chSeed" exact="if event.param3? and event.param3.$seed? then '' + event.param3.$seed else ''"/>
+        <set_value name="$chShip" exact="null"/>
+        <do_if value="$chSeed != ''">
+          <find_ship name="$chAll" space="player.galaxy" owner="faction.player" checkoperational="true" multiple="true" recursive="true"/>
+          <do_for_each name="$chS" in="$chAll">
+            <do_if value="@$chS.pilot and ('' + $chS.pilot.seed) == $chSeed">
+              <set_value name="$chShip" exact="$chS"/>
+              <break/>
+            </do_if>
+          </do_for_each>
+        </do_if>
+        <set_value name="$chIn" exact="true"/>
+        <do_if value="$chShip">
+          <run_actions ref="md.ai_influence_galaxynews.In_comms_range" result="$chIn">
+            <param name="obj" value="$chShip"/>
+          </run_actions>
+        </do_if>
+        <do_if value="not $chShip">
+          <raise_lua_event name="'AIChat.hail_none'" param="'That officer is not aboard any of your ships.'"/>
+        </do_if>
+        <do_elseif value="not $chIn">
+          <raise_lua_event name="'AIChat.hail_none'" param="$chShip.pilot.knownname + ' is out of comms range in ' + $chShip.sector.knownname + '.'"/>
+          <debug_text text="'AIC CORPS HAIL out of range - ' + $chShip.pilot.knownname + ' (' + $chShip.knownname + ')'" filter="general"/>
+        </do_elseif>
+        <do_else>
+          <set_value name="md.ai_influence_conversation.State.$hailActor" exact="$chShip.pilot"/>
+          <set_value name="md.ai_influence_conversation.State.$hailAt" exact="player.age"/>
+          <start_conversation actor="$chShip.pilot" conversation="aic_speak" type="unqueued"/>
+          <debug_text text="'AIC CORPS HAIL - ' + $chShip.pilot.knownname + ' (' + $chShip.knownname + ')'" filter="general"/>
+        </do_else>
+      </actions>
+    </cue>
+    <!-- CLAUDE (Codex paused) 613 REACH-2 part 2 (Ken 2026-11-12): POWER > TRADE "REQUESTS TO YOU" - HAIL the manager who asked.
+         The station is the one the reach scan kept under its code (ai_influence_chat Cards.$reachStn, 607); the same channel
+         and the same comms-range rule as the CORPS hail. Nothing is ordered and nothing is changed. -->
+    <cue name="Station_hail" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'station_hail'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'station_hail'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$shCode" exact="if event.param3? and event.param3.$stn? then '' + event.param3.$stn else ''"/>
+        <set_value name="$shSt" exact="null"/>
+        <do_if value="$shCode != '' and md.ai_influence_chat.Cards.$reachStn? and md.ai_influence_chat.Cards.$reachStn.{'$s' + $shCode}?">
+          <set_value name="$shSt" exact="md.ai_influence_chat.Cards.$reachStn.{'$s' + $shCode}"/>
+        </do_if>
+        <!-- CODEX GOV-STEWARD S2: the government board names an owned station absent from the reach-out list. -->
+        <do_if value="$shCode != '' and (not $shSt or not $shSt.exists)">
+          <find_station name="$shOwned" space="player.galaxy" owner="faction.player" multiple="true"/>
+          <do_for_each name="$shCandidate" in="if $shOwned? then $shOwned else []">
+            <do_if value="not $shSt or not $shSt.exists">
+              <do_if value="$shCandidate.exists and $shCandidate.idcode? and $shCandidate.idcode == $shCode">
+                <set_value name="$shSt" exact="$shCandidate"/>
+              </do_if>
+            </do_if>
+          </do_for_each>
+        </do_if>
+        <set_value name="$shIn" exact="true"/>
+        <do_if value="$shSt and $shSt.exists">
+          <run_actions ref="md.ai_influence_galaxynews.In_comms_range" result="$shIn">
+            <param name="obj" value="$shSt"/>
+          </run_actions>
+        </do_if>
+        <do_if value="not $shSt or not $shSt.exists or not @$shSt.tradenpc">
+          <raise_lua_event name="'AIChat.hail_none'" param="'Nobody at that station answers a hail.'"/>
+        </do_if>
+        <do_elseif value="not $shIn">
+          <raise_lua_event name="'AIChat.hail_none'" param="$shSt.tradenpc.knownname + ' is out of comms range in ' + $shSt.sector.knownname + '.'"/>
+          <debug_text text="'AIC STATION HAIL out of range - ' + $shSt.tradenpc.knownname + ' (' + $shSt.knownname + ')'" filter="general"/>
+        </do_elseif>
+        <do_else>
+          <set_value name="md.ai_influence_conversation.State.$hailActor" exact="$shSt.tradenpc"/>
+          <set_value name="md.ai_influence_conversation.State.$hailAt" exact="player.age"/>
+          <start_conversation actor="$shSt.tradenpc" conversation="aic_speak" type="unqueued"/>
+          <debug_text text="'AIC STATION HAIL - ' + $shSt.tradenpc.knownname + ' (' + $shSt.knownname + ')'" filter="general"/>
+        </do_else>
+      </actions>
+    </cue>
+    <!-- CLAUDE (Codex paused) 614 MARKET-READ-1 (Ken 2026-11-12): what your own captain's trade computer shows - the engine's live
+         offers at stations you KNOW in the sector her ship is in: the cheapest seller of each ware, and the best buyer for each
+         ware she carries. Read when aic_market.lua asks, while her channel is open. Nothing beyond her sector, nothing at a
+         station you have not discovered, never your own stations. Read only: no order, no trade, no price is touched. -->
+    <cue name="Market_read" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'market_read'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'market_read'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$mrShip" exact="null"/>
+        <do_if value="md.ai_influence_conversation.State.$current_npc? and md.ai_influence_conversation.State.$current_npc.ship?">
+          <set_value name="$mrShip" exact="md.ai_influence_conversation.State.$current_npc.ship"/>
+        </do_if>
+        <do_if value="$mrShip and $mrShip.exists and $mrShip.isclass.ship and $mrShip.isplayerowned and $mrShip.sector">
+          <set_value name="$mrBest" exact="table[]"/>
+          <find_sell_offer result="$mrS" tradepartner="$mrShip" space="$mrShip.sector" multiple="true" excludeempty="true"/>
+          <do_if value="$mrS? and $mrS.count gt 0">
+            <do_for_each name="$mo" in="$mrS">
+              <do_if value="$mo.ware? and $mo.seller? and $mo.seller.isclass.station and $mo.seller.isknown and $mo.seller.owner != faction.player and $mo.amount gt 0">
+                <set_value name="$mrK" exact="'$' + $mo.ware.id"/>
+                <do_if value="(not $mrBest.{$mrK}?) or ($mo.unitprice lt $mrBest.{$mrK}.unitprice)">
+                  <set_value name="$mrBest.{$mrK}" exact="$mo"/>
+                </do_if>
+              </do_if>
+            </do_for_each>
+          </do_if>
+          <set_value name="$mrSell" exact="''"/>
+          <set_value name="$mrN" exact="0"/>
+          <do_for_each name="$mrK2" valuename="$mrV" in="$mrBest">
+            <do_if value="$mrN lt 40">
+              <set_value name="$mrN" operation="add"/>
+              <set_value name="$mrSell" exact="$mrSell + (if $mrSell != '' then '^' else '') + $mrV.ware.name + '~' + $mrV.seller.knownname + '~' + $mrV.seller.idcode + '~' + ($mrV.unitprice / 1Cr)i + '~' + $mrV.amount"/>
+            </do_if>
+          </do_for_each>
+          <set_value name="$mrBuy" exact="''"/>
+          <set_value name="$mrM" exact="0"/>
+          <do_if value="$mrShip.cargo.list? and $mrShip.cargo.list.count gt 0">
+            <set_value name="$mrBestB" exact="table[]"/>
+            <find_buy_offer result="$mrB" tradepartner="$mrShip" space="$mrShip.sector" multiple="true"/>
+            <do_if value="$mrB? and $mrB.count gt 0">
+              <do_for_each name="$mb" in="$mrB">
+                <do_if value="$mb.ware? and $mb.buyer? and $mb.buyer.isclass.station and $mb.buyer.isknown and $mb.buyer.owner != faction.player and $mb.amount gt 0 and $mrShip.cargo.{$mb.ware}.count gt 0">
+                  <set_value name="$mrK" exact="'$' + $mb.ware.id"/>
+                  <do_if value="(not $mrBestB.{$mrK}?) or ($mb.unitprice gt $mrBestB.{$mrK}.unitprice)">
+                    <set_value name="$mrBestB.{$mrK}" exact="$mb"/>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+            </do_if>
+            <do_for_each name="$mrK3" valuename="$mrW" in="$mrBestB">
+              <do_if value="$mrM lt 40">
+                <set_value name="$mrM" operation="add"/>
+                <set_value name="$mrBuy" exact="$mrBuy + (if $mrBuy != '' then '^' else '') + $mrW.ware.name + '~' + $mrW.buyer.knownname + '~' + $mrW.buyer.idcode + '~' + ($mrW.unitprice / 1Cr)i + '~' + $mrW.amount + '~' + $mrShip.cargo.{$mrW.ware}.count"/>
+              </do_if>
+            </do_for_each>
+          </do_if>
+          <raise_lua_event name="'AIChat.market'" param="'ship=' + $mrShip.idcode + '|sector=' + $mrShip.sector.knownname + '|sells=' + $mrSell + '|buys=' + $mrBuy"/>
+          <debug_text text="'AIC MARKET READ for ' + $mrShip.knownname + ' (' + $mrShip.idcode + ') in ' + $mrShip.sector.knownname + ': ' + $mrN + ' ware(s) on sale at known stations, ' + $mrM + ' buyer(s) for her cargo'" filter="general"/>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- UI-20 slice 2: HAIL a realm's own Faction Representative from the DOSSIER board (aic_dossier_boardui.lua DossierHail).
+         faction.representative is the engine's (vanilla's diplomacy screen names the same person). Comms are a resource: the
+         same range rule as the CORPS hail - out of range they do not answer, and the player is told where they are. -->
+    <cue name="Rep_hail" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'rep_hail'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'rep_hail'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$rhFac" exact="if event.param3? and event.param3.$fac? then '' + event.param3.$fac else ''"/>
+        <set_value name="$rhRep" exact="null"/>
+        <do_if value="$rhFac != '' and faction.{$rhFac}?">
+          <set_value name="$rhRep" exact="faction.{$rhFac}.representative"/>
+        </do_if>
+        <set_value name="$rhIn" exact="true"/>
+        <do_if value="$rhRep and $rhRep.exists">
+          <run_actions ref="md.ai_influence_galaxynews.In_comms_range" result="$rhIn">
+            <param name="obj" value="$rhRep"/>
+          </run_actions>
+        </do_if>
+        <do_if value="not ($rhRep and $rhRep.exists)">
+          <raise_lua_event name="'AIChat.hail_none'" param="'Nobody answers for them.'"/>
+          <debug_text text="'AIC REP HAIL - no representative for ' + $rhFac" filter="general"/>
+        </do_if>
+        <do_elseif value="not $rhIn">
+          <raise_lua_event name="'AIChat.hail_none'" param="$rhRep.knownname + ' is out of comms range in ' + $rhRep.sector.knownname + '.'"/>
+          <debug_text text="'AIC REP HAIL out of range - ' + $rhRep.knownname + ' (' + $rhFac + ')'" filter="general"/>
+        </do_elseif>
+        <do_else>
+          <set_value name="md.ai_influence_conversation.State.$hailActor" exact="$rhRep"/>
+          <set_value name="md.ai_influence_conversation.State.$hailAt" exact="player.age"/>
+          <start_conversation actor="$rhRep" conversation="aic_speak" type="unqueued"/>
+          <debug_text text="'AIC REP HAIL - ' + $rhRep.knownname + ' (' + $rhFac + ')'" filter="general"/>
+        </do_else>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

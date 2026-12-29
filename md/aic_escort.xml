@@ -1,0 +1,1481 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_escort" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- SPEC-ESCORT-CHARTER-1 Slice S1 (#191): conversation/council escort charter execution,
+       Neg_escort same-owner vs cross-owner dispatch, #185 full ship.orders queue filter,
+       proportional rear-garrison + contested-sector protection, #188 override-safe cancellation watch,
+       highway-safe release via Order_cancel_when_clear + Patrol restoration, and
+       SEC. 6 escrow-on-dispatch transfer_money / Pay_credit / Pay_reverse settlement. Pure ASCII. -->
+  <cues>
+    <library name="Escort_notify" purpose="run_actions">
+      <params>
+        <param name="text"/>
+        <param name="title" default="'Escort Charter'"/>
+      </params>
+      <actions>
+        <do_if value="$text? and $text != ''">
+          <show_notification text="$text"/>
+          <run_actions ref="md.ai_influence_galaxynews.Log_write">
+            <param name="title" value="$title"/><param name="body" value="$text"/>
+            <param name="cat" value="'general'"/><param name="tab" value="'mil'"/>
+          </run_actions>
+        </do_if>
+      </actions>
+    </library>
+
+    <library name="Escort_mark_autonomy_break" purpose="run_actions">
+      <params>
+        <param name="ship"/>
+        <param name="verb" default="''"/>
+        <param name="where" default="''"/>
+      </params>
+      <actions>
+        <do_if value="not md.aic_escort.Escort.$AutoBreak?">
+          <set_value name="md.aic_escort.Escort.$AutoBreak" exact="table[]"/>
+        </do_if>
+        <do_if value="$ship? and $ship and $ship.exists and md.aic_escort.Escort.$EscortShips? and md.aic_escort.Escort.$EscortShips.indexof.{$ship} gt 0">
+          <set_value name="md.aic_escort.Escort.$AutoBreak.{$ship}" exact="table[$verb=$verb, $where=$where, $t=player.age]"/>
+        </do_if>
+        <do_if value="$verb == 'recall' and $ship? and $ship and $ship.exists and $ship.allsubordinates? and md.aic_escort.Escort.$EscortShips?">
+          <do_for_each name="$abSub" in="$ship.allsubordinates">
+            <do_if value="$abSub and $abSub.exists and md.aic_escort.Escort.$EscortShips.indexof.{$abSub} gt 0">
+              <set_value name="md.aic_escort.Escort.$AutoBreak.{$abSub}" exact="table[$verb='recall', $where=$where, $t=player.age]"/>
+            </do_if>
+          </do_for_each>
+        </do_if>
+      </actions>
+    </library>
+
+    <library name="Escort_release_ship" purpose="run_actions">
+      <params>
+        <param name="ship"/>
+        <param name="order" default="null"/>
+      </params>
+      <actions>
+        <do_if value="$order? and $order and $order.exists">
+          <run_actions ref="md.aic_order_priority.Order_cancel_when_clear">
+            <param name="order" value="$order"/>
+          </run_actions>
+        </do_if>
+        <do_if value="$ship? and $ship and $ship.exists">
+          <do_if value="md.aic_escort.Escort.$EscortShips? and md.aic_escort.Escort.$EscortShips.indexof.{$ship} gt 0">
+            <remove_from_group group="md.aic_escort.Escort.$EscortShips" object="$ship"/>
+          </do_if>
+          <do_if value="md.aic_escort.Escort.$AutoBreak? and md.aic_escort.Escort.$AutoBreak.{$ship}?">
+            <remove_value name="md.aic_escort.Escort.$AutoBreak.{$ship}"/>
+          </do_if>
+          <do_if value="$ship.isoperational and not $ship.isplayerowned">
+            <do_if value="$ship.iscommandeered">
+              <release_commandeered_object object="$ship"/>
+            </do_if>
+            <do_if value="not $ship.defaultorder and $ship.isjobship and $ship.jobmainsector">
+              <create_order object="$ship" id="'Patrol'" default="true">
+                <param name="space" value="$ship.jobmainsector"/>
+              </create_order>
+            </do_if>
+          </do_if>
+        </do_if>
+      </actions>
+    </library>
+
+    <library name="Escort_calc_prorata" purpose="run_actions">
+      <params>
+        <param name="rec"/>
+      </params>
+      <actions>
+        <set_value name="$cpPaid" exact="if $rec and $rec.$paid? and $rec.$paid == 1 and $rec.$paidAmt? then ($rec.$paidAmt)i else 0"/>
+        <do_if value="$cpPaid le 0">
+          <return value="0"/>
+        </do_if>
+        <set_value name="$cpStart" exact="if $rec.$startedAt? then $rec.$startedAt else player.age"/>
+        <set_value name="$cpExp" exact="if $rec.$expiresAt? then $rec.$expiresAt else ($cpStart + 1800s)"/>
+        <set_value name="$cpTot" exact="[(($cpExp - $cpStart) / 1s)i, 1].max"/>
+        <set_value name="$cpSrv" exact="[[((player.age - $cpStart) / 1s)i, 0].max, $cpTot].min"/>
+        <set_value name="$cpRef" exact="(($cpPaid * ($cpTot - $cpSrv)) / $cpTot)i"/>
+        <return value="[[$cpRef, 0].max, $cpPaid].min"/>
+      </actions>
+    </library>
+
+    <library name="Escort_release_charter" purpose="run_actions">
+      <params>
+        <param name="cid"/>
+        <param name="why" default="'released'"/>
+        <param name="refund" default="0"/>
+        <param name="prov" default="''"/>
+        <param name="origpid" default="''"/>
+        <param name="closepay" default="1"/>
+      </params>
+      <actions>
+        <set_value name="$rcKey" exact="'$' + $cid"/>
+        <set_value name="$rcHadActive" exact="false"/>
+        <set_value name="$rcKind" exact="''"/>
+        <set_value name="$rcProvFac" exact="''"/>
+        <set_value name="$rcCliFac" exact="''"/>
+        <set_value name="$rcShips" exact="''"/>
+        <set_value name="$rcShipCnt" exact="0"/>
+        <set_value name="$rcTgtTxt" exact="''"/>
+        <set_value name="$rcAbVerb" exact="''"/>
+        <set_value name="$rcAbWhere" exact="''"/>
+        <do_if value="not md.aic_escort.Escort.$Escrow?">
+          <set_value name="md.aic_escort.Escort.$Escrow" exact="table[]"/>
+        </do_if>
+        <do_if value="md.aic_escort.Escort.$Active? and md.aic_escort.Escort.$Active.{$rcKey}?">
+          <set_value name="$rcRec" exact="md.aic_escort.Escort.$Active.{$rcKey}"/>
+          <set_value name="$rcHadActive" exact="true"/>
+          <set_value name="$rcKind" exact="if $rcRec.$kind? then '' + $rcRec.$kind else ''"/>
+          <set_value name="$rcProvFac" exact="if $prov != '' then $prov else (if $rcRec.$provider? then '' + $rcRec.$provider else '')"/>
+          <set_value name="$rcCliFac" exact="if $rcRec.$client? then '' + $rcRec.$client else ''"/>
+          <do_if value="$rcRec.$shipNames? and $rcRec.$shipNames != ''">
+            <set_value name="$rcShips" exact="'' + $rcRec.$shipNames"/>
+            <set_value name="$rcShipCnt" exact="if $rcRec.$shipCount? then ($rcRec.$shipCount)i else 1"/>
+          </do_if>
+          <do_elseif value="$rcRec.$ships?">
+            <do_for_each name="$nsh" in="$rcRec.$ships">
+              <do_if value="$nsh and $nsh.exists and $nsh.idcode? and $nsh.idcode != ''">
+                <set_value name="$rcShips" exact="(if $rcShips == '' then '' else $rcShips + ', ') + $nsh.idcode"/>
+                <set_value name="$rcShipCnt" operation="add"/>
+              </do_if>
+            </do_for_each>
+          </do_elseif>
+          <do_if value="$rcShips == ''">
+            <set_value name="$rcShips" exact="'the assigned escort'"/>
+            <set_value name="$rcShipCnt" exact="1"/>
+          </do_if>
+          <set_value name="$rcTgtTxt" exact="if $rcRec.$targetId? and $rcRec.$targetId != '' then '' + $rcRec.$targetId else (if $rcRec.$target? and $rcRec.$target and $rcRec.$target.exists and $rcRec.$target.idcode? and $rcRec.$target.idcode != '' then '' + $rcRec.$target.idcode else 'your vessel')"/>
+          <do_if value="$rcRec.$autoBreak?">
+            <set_value name="$rcAbVerb" exact="if $rcRec.$autoBreak.$verb? then '' + $rcRec.$autoBreak.$verb else ''"/>
+            <set_value name="$rcAbWhere" exact="if $rcRec.$autoBreak.$where? then '' + $rcRec.$autoBreak.$where else ''"/>
+          </do_if>
+          <do_if value="$rcRec.$paid? and $rcRec.$paid == 1 and $rcRec.$paidAmt? and $rcRec.$paidAmt gt 0 and not @$rcRec.$refunded and not md.aic_escort.Escort.$Escrow.{$rcKey}?">
+            <set_value name="$fbProv" exact="if $prov != '' then $prov else (if $rcRec.$provider? then $rcRec.$provider else '')"/>
+            <set_value name="$fbPid" exact="if $origpid != '' then $origpid else (if $rcRec.$pid? then $rcRec.$pid else '')"/>
+            <do_if value="$fbPid != ''">
+              <set_value name="md.aic_escort.Escort.$Escrow.{$rcKey}" exact="table[$cid=$cid, $provider=$fbProv, $pid=$fbPid, $paidAmt=($rcRec.$paidAmt)i, $settled=false]"/>
+            </do_if>
+          </do_if>
+          <set_value name="$rcOrders" exact="if $rcRec.$orders? then $rcRec.$orders else table[]"/>
+          <do_if value="$rcRec.$ships?">
+            <do_for_each name="$rsh" in="$rcRec.$ships">
+              <set_value name="$rOrd" exact="if $rcOrders.{$rsh}? then $rcOrders.{$rsh} else null"/>
+              <run_actions ref="Escort_release_ship">
+                <param name="ship" value="$rsh"/>
+                <param name="order" value="$rOrd"/>
+              </run_actions>
+            </do_for_each>
+          </do_if>
+          <set_value name="$rcTgt" exact="if $rcRec.$target? then $rcRec.$target else null"/>
+          <remove_value name="md.aic_escort.Escort.$Active.{$rcKey}"/>
+          <do_if value="$rcTgt and $rcTgt.exists and md.aic_escort.Escort.$TargetShips? and md.aic_escort.Escort.$TargetShips.indexof.{$rcTgt} gt 0">
+            <set_value name="$tgtBusy" exact="false"/>
+            <do_for_each name="$ak" in="md.aic_escort.Escort.$Active.keys.list">
+              <set_value name="$ar" exact="md.aic_escort.Escort.$Active.{$ak}"/>
+              <do_if value="$ar.$target? and $ar.$target == $rcTgt">
+                <set_value name="$tgtBusy" exact="true"/>
+              </do_if>
+            </do_for_each>
+            <do_if value="not $tgtBusy">
+              <remove_from_group group="md.aic_escort.Escort.$TargetShips" object="$rcTgt"/>
+            </do_if>
+          </do_if>
+          <debug_text text="'AIC ESCORT RELEASED ' + $cid + ' why=' + $why" filter="general"/>
+        </do_if>
+
+        <set_value name="$gotRef" exact="0"/>
+        <set_value name="$rcAcct" exact="0"/>
+        <do_if value="md.aic_escort.Escort.$Escrow? and md.aic_escort.Escort.$Escrow.{$rcKey}?">
+          <set_value name="$esc" exact="md.aic_escort.Escort.$Escrow.{$rcKey}"/>
+          <set_value name="$rcProv" exact="if $prov != '' then $prov else (if $esc.$provider? then $esc.$provider else '')"/>
+          <set_value name="$rcOrig" exact="if $origpid != '' then $origpid else (if $esc.$pid? then $esc.$pid else '')"/>
+          <set_value name="$rcPaidAmt" exact="if $esc.$paidAmt? then ($esc.$paidAmt)i else 0"/>
+          <do_if value="not @$esc.$settled and $rcOrig != ''">
+            <do_if value="$refund gt 0 and $rcPaidAmt gt 0 and $rcProv != '' and $rcProv != 'player' and faction.{$rcProv}?">
+              <set_value name="$esc.$settled" exact="true"/>
+              <remove_value name="md.aic_escort.Escort.$Escrow.{$rcKey}"/>
+              <set_value name="$rcDue" exact="[[$refund, 0].max, $rcPaidAmt].min"/>
+              <do_if value="faction.{$rcProv}.hasownaccount">
+                <set_value name="$rcAcct" exact="1"/>
+                <do_if value="faction.{$rcProv}.money lt $rcDue * 1Cr">
+                  <set_value name="$rcDue" exact="(faction.{$rcProv}.money / 1Cr)i"/>
+                </do_if>
+              </do_if>
+              <do_if value="$rcDue gt 0">
+                <set_value name="$mlB" exact="player.money"/>
+                <transfer_money from="faction.{$rcProv}" to="faction.player" amount="$rcDue * 1Cr"/>
+                <run_actions ref="md.ai_influence_chat.Money_log">
+                  <param name="why" value="'escort charter refund ' + $cid"/>
+                  <param name="who" value="faction.{$rcProv}.knownname"/>
+                  <param name="before" value="$mlB"/>
+                </run_actions>
+                <set_value name="$gotRef" exact="((player.money - $mlB) / 1Cr)i"/>
+                <do_if value="$gotRef gt 0">
+                  <run_actions ref="md.ai_influence_chat.Pay_reverse">
+                    <param name="pid" value="'ecref_' + $cid"/>
+                    <param name="original" value="$rcOrig"/>
+                    <param name="fac" value="$rcProv"/>
+                    <param name="before" value="$mlB"/>
+                    <param name="why" value="'escort charter refund ' + $cid"/>
+                    <param name="final" value="1"/>
+                  </run_actions>
+                  <debug_text text="'AIC ESCORT REFUND ' + $cid + ' cr=' + ($gotRef)i + ' due=' + $refund + ' from=' + $rcProv + ' acct=' + $rcAcct" filter="general"/>
+                </do_if>
+                <do_else>
+                  <raise_lua_event name="'AIChat.pay_close'" param="'pid=' + $rcOrig"/>
+                </do_else>
+              </do_if>
+              <do_else>
+                <raise_lua_event name="'AIChat.pay_close'" param="'pid=' + $rcOrig"/>
+                <debug_text text="'AIC ESCORT REFUND ' + $cid + ' cr=0 due=' + $refund + ' from=' + $rcProv + ' acct=' + $rcAcct + ' (capped)'" filter="general"/>
+              </do_else>
+              <raise_lua_event name="'AIChat.escort_refund_done'" param="'id=' + $cid + '|fac=' + $rcProv + '|refund=' + ($gotRef)i + '|due=' + $refund + '|acct=' + $rcAcct"/>
+            </do_if>
+            <do_elseif value="$closepay == 1">
+              <set_value name="$esc.$settled" exact="true"/>
+              <remove_value name="md.aic_escort.Escort.$Escrow.{$rcKey}"/>
+              <raise_lua_event name="'AIChat.pay_close'" param="'pid=' + $rcOrig"/>
+            </do_elseif>
+          </do_if>
+        </do_if>
+        <do_if value="$rcHadActive and ($rcKind == 'player_hires' or $rcKind == 'player_escorts') and ((md.aic_escort.Escort.$Mode? and md.aic_escort.Escort.$Mode gt 0) or $why == 'mode_off')">
+          <set_value name="$ntFac" exact="if $rcKind == 'player_escorts' then $rcCliFac else $rcProvFac"/>
+          <set_value name="$ntProvName" exact="if $ntFac != '' and faction.{$ntFac}? then faction.{$ntFac}.knownname else 'Escort command'"/>
+          <set_value name="$ntRetVerb" exact="if $rcShipCnt gt 1 then ' return to patrol' else ' returns to patrol'"/>
+          <set_value name="$ntLostVerb" exact="if $rcShipCnt gt 1 then ' were destroyed defending ' else ' was destroyed defending '"/>
+          <set_value name="$ntMsg" exact="''"/>
+          <do_if value="$why == 'term_expired' or $why == 'sector_arrived'">
+            <do_if value="$rcKind == 'player_escorts'">
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' complete - ' + $rcTgtTxt + ' is clear'"/>
+            </do_if>
+            <do_else>
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' complete - ' + $rcShips + $ntRetVerb"/>
+            </do_else>
+          </do_if>
+          <do_elseif value="$why == 'escorts_destroyed'">
+            <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' failed - ' + $rcShips + $ntLostVerb + $rcTgtTxt + '; the fee is not refunded'"/>
+          </do_elseif>
+          <do_elseif value="$why == 'target_destroyed'">
+            <do_if value="$rcKind == 'player_escorts'">
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' failed - ' + $rcTgtTxt + ' was lost'"/>
+            </do_if>
+            <do_else>
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' failed - ' + $rcTgtTxt + ' was lost; ' + $rcShips + $ntRetVerb + '; the fee is not refunded'"/>
+            </do_else>
+          </do_elseif>
+          <do_elseif value="$why == 'provider_breach_autonomy'">
+            <do_if value="$rcAbVerb == 'attack' or $rcAbVerb == 'engage'">
+              <set_value name="$ntAbAct" exact="'broke off to engage hostiles' + (if $rcAbWhere != '' then ' at ' + $rcAbWhere else '')"/>
+            </do_if>
+            <do_elseif value="$rcAbVerb == 'patrol'">
+              <set_value name="$ntAbAct" exact="'broke off to patrol' + (if $rcAbWhere != '' then ' ' + $rcAbWhere else '')"/>
+            </do_elseif>
+            <do_elseif value="$rcAbVerb == 'goto_sector' or $rcAbVerb == 'move_to'">
+              <set_value name="$ntAbAct" exact="'broke off to redeploy' + (if $rcAbWhere != '' then ' to ' + $rcAbWhere else '')"/>
+            </do_elseif>
+            <do_elseif value="$rcAbVerb == 'withdraw'">
+              <set_value name="$ntAbAct" exact="'broke off to withdraw' + (if $rcAbWhere != '' then ' to ' + $rcAbWhere else '')"/>
+            </do_elseif>
+            <do_elseif value="$rcAbVerb == 'recall'">
+              <set_value name="$ntAbAct" exact="'broke off on fleet recall' + (if $rcAbWhere != '' then ' at ' + $rcAbWhere else '')"/>
+            </do_elseif>
+            <do_else>
+              <set_value name="$ntAbAct" exact="'broke off on faction orders' + (if $rcAbWhere != '' then ' at ' + $rcAbWhere else '')"/>
+            </do_else>
+            <do_if value="$gotRef gt 0">
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' recalled - ' + $rcShips + ' ' + $ntAbAct + '; ' + ($gotRef)i + ' Cr refunded'"/>
+            </do_if>
+            <do_else>
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' recalled - ' + $rcShips + ' ' + $ntAbAct + '; no credits refunded'"/>
+            </do_else>
+          </do_elseif>
+          <do_elseif value="$why == 'provider_order_cancelled' or $why == 'provider_recall'">
+            <do_if value="$gotRef gt 0">
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' recalled - ' + $rcShips + ' recalled to duty; ' + ($gotRef)i + ' Cr refunded'"/>
+            </do_if>
+            <do_else>
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' recalled - ' + $rcShips + ' recalled to duty; no credits refunded'"/>
+            </do_else>
+          </do_elseif>
+          <do_elseif value="$gotRef gt 0">
+            <do_if value="$why == 'hostile_fire'">
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' broken - ' + $rcShips + ' broke off after hostile fire; ' + ($gotRef)i + ' Cr refunded'"/>
+            </do_if>
+            <do_elseif value="$why == 'hostile_relation_drop'">
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' recalled - relations turned hostile; ' + ($gotRef)i + ' Cr refunded'"/>
+            </do_elseif>
+            <do_elseif value="$why == 'cancelled_in_conversation' or $why == 'client_cancel'">
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' cancelled - ' + $rcShips + $ntRetVerb + '; ' + ($gotRef)i + ' Cr refunded'"/>
+            </do_elseif>
+            <do_else>
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' released - ' + $rcShips + $ntRetVerb + '; ' + ($gotRef)i + ' Cr refunded'"/>
+            </do_else>
+          </do_elseif>
+          <do_else>
+            <do_if value="$rcKind == 'player_escorts'">
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' released - ' + $rcTgtTxt + ' escort ended'"/>
+            </do_if>
+            <do_elseif value="$why == 'hostile_fire'">
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' broken - ' + $rcShips + ' broke off after hostile fire; ' + (if $refund gt 0 then 'no credits refunded' else 'the fee is not refunded')"/>
+            </do_elseif>
+            <do_elseif value="$why == 'hostile_relation_drop'">
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' released - ' + $rcShips + ' broke off as relations turned hostile'"/>
+            </do_elseif>
+            <do_elseif value="$why == 'term_expired_short'">
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' expired - ' + $rcShips + $ntRetVerb + ' before reaching destination'"/>
+            </do_elseif>
+            <do_elseif value="$why == 'cancelled_in_conversation' or $why == 'client_cancel'">
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' cancelled - ' + $rcShips + $ntRetVerb"/>
+            </do_elseif>
+            <do_else>
+              <set_value name="$ntMsg" exact="$ntProvName + ': escort charter ' + $cid + ' released - ' + $rcShips + $ntRetVerb"/>
+            </do_else>
+          </do_else>
+          <run_actions ref="md.aic_escort.Escort_notify">
+            <param name="text" value="$ntMsg"/>
+          </run_actions>
+        </do_if>
+        <return value="table[$refund=$gotRef, $acct=$rcAcct]"/>
+      </actions>
+    </library>
+
+    <library name="Escort_try_resume_ship" purpose="run_actions">
+      <params>
+        <param name="rec"/>
+        <param name="ship"/>
+        <param name="after"/>
+        <param name="cur" default="'none'"/>
+      </params>
+      <actions>
+        <set_value name="$rsOk" exact="false"/>
+        <set_value name="$rsHasAutoBreak" exact="md.aic_escort.Escort.$AutoBreak? and md.aic_escort.Escort.$AutoBreak.{$ship}? and md.aic_escort.Escort.$AutoBreak.{$ship}.$t? and (player.age - md.aic_escort.Escort.$AutoBreak.{$ship}.$t) le 300s"/>
+        <set_value name="$rsCnt" exact="if $rec.$resumes? and $rec.$resumes.{$ship}? then $rec.$resumes.{$ship} else 0"/>
+        <set_value name="$rsIsIdle" exact="($cur == 'none') or (@$ship.order.exists and @$ship.defaultorder.exists and $ship.order == $ship.defaultorder)"/>
+        <do_if value="$rsIsIdle and (not $rsHasAutoBreak) and @$ship.isoperational and not $ship.isplayerowned and not @$ship.jobexpired and $rec.$target? and $rec.$target and $rec.$target.exists and $rec.$target.isoperational and player.age lt $rec.$expiresAt and $rsCnt lt 3">
+          <set_value name="$rsOid" exact="if $ship.trueowner == $rec.$target.trueowner then 'Escort' else 'ProtectShip'"/>
+          <create_order name="$rsOrd" object="$ship" id="$rsOid" immediate="true">
+            <param name="target" value="$rec.$target"/>
+            <param name="timeout" value="[$rec.$expiresAt - player.age, 60s].max + 120s"/>
+          </create_order>
+          <do_if value="$rsOrd? and $rsOrd and $rsOrd.exists">
+            <do_if value="not $rec.$orders?">
+              <set_value name="$rec.$orders" exact="table[]"/>
+            </do_if>
+            <set_value name="$rec.$orders.{$ship}" exact="$rsOrd"/>
+            <do_if value="not $rec.$resumes?">
+              <set_value name="$rec.$resumes" exact="table[]"/>
+            </do_if>
+            <set_value name="$rec.$resumes.{$ship}" exact="$rsCnt + 1"/>
+            <do_if value="$rec.$pendingResume? and $rec.$pendingResume.{$ship}?">
+              <remove_value name="$rec.$pendingResume.{$ship}"/>
+            </do_if>
+            <set_value name="$rsOk" exact="true"/>
+            <debug_text text="'AIC ESCORT RESUMED ' + $rec.$cid + ' ship=' + @$ship.idcode + ' order=' + $rsOid + ' attempt=' + ($rsCnt + 1)i + ' after=' + $after + ' cur=' + $cur" filter="general"/>
+          </do_if>
+        </do_if>
+        <return value="$rsOk"/>
+      </actions>
+    </library>
+
+    <library name="Escort_cancel_ship_release" purpose="run_actions">
+      <params>
+        <param name="rec"/>
+        <param name="ship"/>
+        <param name="ev" default="'gone'"/>
+        <param name="cur" default="'none'"/>
+      </params>
+      <actions>
+        <do_if value="$rec.$orders? and $rec.$orders.{$ship}?">
+          <remove_value name="$rec.$orders.{$ship}"/>
+        </do_if>
+        <do_if value="$rec.$pendingResume? and $rec.$pendingResume.{$ship}?">
+          <remove_value name="$rec.$pendingResume.{$ship}"/>
+        </do_if>
+        <do_if value="not $rec.$shipNames? and $ship and $ship.exists and $ship.idcode? and $ship.idcode != ''">
+          <set_value name="$rec.$shipNames" exact="'' + $ship.idcode"/>
+          <set_value name="$rec.$shipCount" exact="1"/>
+        </do_if>
+        <do_if value="$rec.$ships.indexof.{$ship} gt 0">
+          <remove_from_list name="$rec.$ships" exact="$ship"/>
+        </do_if>
+        <do_if value="md.aic_escort.Escort.$AutoBreak? and md.aic_escort.Escort.$AutoBreak.{$ship}?">
+          <set_value name="$crAb" exact="md.aic_escort.Escort.$AutoBreak.{$ship}"/>
+          <remove_value name="md.aic_escort.Escort.$AutoBreak.{$ship}"/>
+          <do_if value="$crAb.$t? and (player.age - $crAb.$t) le 300s">
+            <set_value name="$rec.$autoBreak" exact="$crAb"/>
+          </do_if>
+        </do_if>
+        <set_value name="$crWhy" exact="if $rec.$autoBreak? then 'provider_breach_autonomy' else 'provider_order_cancelled'"/>
+        <set_value name="$crSubsCnt" exact="if $ship.subordinates? then $ship.subordinates.count else (if $ship.allsubordinates? then $ship.allsubordinates.count else 0)"/>
+        <set_value name="$crResCnt" exact="if $rec.$resumes? and $rec.$resumes.{$ship}? then $rec.$resumes.{$ship} else 0"/>
+        <debug_text text="'AIC ESCORT CANCEL RELEASE ' + $rec.$cid + ' ship=' + @$ship.idcode + ' ev=' + $ev + ' cur=' + $cur + ' ovr=' + (if @$ship.order.isoverride then 1 else 0) + ' subs=' + ($crSubsCnt)i + ' resumes=' + ($crResCnt)i + ' why=' + $crWhy" filter="general"/>
+        <run_actions ref="md.aic_escort.Escort_release_ship">
+          <param name="ship" value="$ship"/>
+          <param name="order" value="null"/>
+        </run_actions>
+        <do_if value="$rec.$ships.count le 0">
+          <set_value name="$crCid" exact="$rec.$cid"/>
+          <run_actions ref="md.aic_escort.Escort_calc_prorata" result="$crRef">
+            <param name="rec" value="$rec"/>
+          </run_actions>
+          <run_actions ref="md.aic_escort.Escort_release_charter" result="$crRes">
+            <param name="cid" value="$crCid"/>
+            <param name="why" value="$crWhy"/>
+            <param name="refund" value="$crRef"/>
+          </run_actions>
+          <set_value name="$crPaidBack" exact="if $crRes? and $crRes.$refund? then $crRes.$refund else 0"/>
+          <set_value name="$crAcct" exact="if $crRes? and $crRes.$acct? then $crRes.$acct else 0"/>
+          <raise_lua_event name="'AIChat.escort_cancelled'" param="'id=' + $crCid + '|reason=' + $crWhy + '|now=' + (player.age)i + '|refund=' + $crPaidBack + '|due=' + $crRef + '|acct=' + $crAcct + '|mdsettled=1'"/>
+        </do_if>
+      </actions>
+    </library>
+
+    <library name="Escort_on_order_cancelled" purpose="run_actions">
+      <params>
+        <param name="ship"/>
+        <param name="order"/>
+      </params>
+      <actions>
+        <do_if value="md.aic_escort.Escort.$Active? and md.aic_escort.Escort.$Active.keys.count gt 0">
+          <do_for_each name="$ok" in="md.aic_escort.Escort.$Active.keys.list">
+            <set_value name="$ocRec" exact="md.aic_escort.Escort.$Active.{$ok}"/>
+            <set_value name="$ocHasOrder" exact="$ocRec.$orders? and $ocRec.$orders.{$ship}?"/>
+            <set_value name="$ocHasPending" exact="$ocRec.$pendingResume? and $ocRec.$pendingResume.{$ship}?"/>
+            <do_if value="$ocHasOrder or $ocHasPending">
+              <set_value name="$ocEvId" exact="if @$order.exists then '' + $order.id else 'gone'"/>
+              <set_value name="$ocCurId" exact="if @$ship.order.exists then '' + $ship.order.id else 'none'"/>
+              <set_value name="$ocSubsCnt" exact="if $ship.subordinates? then $ship.subordinates.count else (if $ship.allsubordinates? then $ship.allsubordinates.count else 0)"/>
+              <set_value name="$ocEvSubLog" exact="$ocEvId == 'RecallSubordinates' or $ocEvId == 'RestockSubordinates'"/>
+              <set_value name="$ocCurSubLog" exact="$ocCurId == 'RecallSubordinates' or $ocCurId == 'RestockSubordinates'"/>
+              <do_if value="$ocEvSubLog or $ocCurSubLog">
+                <do_if value="not $ocRec.$subLog?">
+                  <set_value name="$ocRec.$subLog" exact="table[]"/>
+                </do_if>
+                <set_value name="$ocRec.$subLog.{$ship}" exact="table[$id=(if $ocCurSubLog then $ocCurId else $ocEvId), $t=player.age]"/>
+              </do_if>
+              <set_value name="$ocResCnt" exact="if $ocRec.$resumes? and $ocRec.$resumes.{$ship}? then $ocRec.$resumes.{$ship} else 0"/>
+              <do_if value="$ocHasPending">
+                <do_if value="$ocCurSubLog">
+                  <debug_text text="'AIC ESCORT RESUME WAITING ' + $ocRec.$cid + ' ship=' + @$ship.idcode + ' ev=' + $ocEvId + ' cur=' + $ocCurId" filter="general"/>
+                </do_if>
+                <do_else>
+                  <run_actions ref="md.aic_escort.Escort_try_resume_ship" result="$ocResumed">
+                    <param name="rec" value="$ocRec"/>
+                    <param name="ship" value="$ship"/>
+                    <param name="after" value="'pending_sublog'"/>
+                    <param name="cur" value="$ocCurId"/>
+                  </run_actions>
+                  <do_if value="not $ocResumed">
+                    <run_actions ref="md.aic_escort.Escort_cancel_ship_release">
+                      <param name="rec" value="$ocRec"/>
+                      <param name="ship" value="$ship"/>
+                      <param name="ev" value="$ocEvId"/>
+                      <param name="cur" value="$ocCurId"/>
+                    </run_actions>
+                  </do_if>
+                </do_else>
+              </do_if>
+              <do_else>
+                <set_value name="$ocOrd" exact="$ocRec.$orders.{$ship}"/>
+                <set_value name="$ordAlive" exact="(@$ocOrd.exists) and (@$ship.order == $ocOrd or ($ship.orders? and $ship.orders.indexof.{$ocOrd} gt 0) or @$ship.order.isoverride)"/>
+                <set_value name="$isMine" exact="($order != null and $order == $ocOrd) or (not @$order.exists and not @$ocOrd.exists)"/>
+                <do_if value="$isMine and not $ordAlive">
+                  <set_value name="$ocHadSubLog" exact="$ocRec.$subLog? and $ocRec.$subLog.{$ship}? and $ocRec.$subLog.{$ship}.$t? and (player.age - $ocRec.$subLog.{$ship}.$t) le 1200s"/>
+                  <set_value name="$ocHasAutoBreak" exact="md.aic_escort.Escort.$AutoBreak? and md.aic_escort.Escort.$AutoBreak.{$ship}? and md.aic_escort.Escort.$AutoBreak.{$ship}.$t? and (player.age - md.aic_escort.Escort.$AutoBreak.{$ship}.$t) le 300s"/>
+                  <set_value name="$ocCanKeep" exact="(not $ocHasAutoBreak) and @$ship.isoperational and not $ship.isplayerowned and not @$ship.jobexpired and $ocRec.$target? and $ocRec.$target and $ocRec.$target.exists and $ocRec.$target.isoperational and player.age lt $ocRec.$expiresAt and $ocResCnt lt 3"/>
+                  <do_if value="$ocCanKeep and $ocCurSubLog">
+                    <remove_value name="$ocRec.$orders.{$ship}"/>
+                    <do_if value="not $ocRec.$pendingResume?">
+                      <set_value name="$ocRec.$pendingResume" exact="table[]"/>
+                    </do_if>
+                    <set_value name="$ocRec.$pendingResume.{$ship}" exact="table[$since=player.age, $why=$ocCurId]"/>
+                    <debug_text text="'AIC ESCORT RESUME DEFERRED ' + $ocRec.$cid + ' ship=' + @$ship.idcode + ' ev=' + $ocEvId + ' cur=' + $ocCurId + ' subs=' + ($ocSubsCnt)i + ' resumes=' + ($ocResCnt)i" filter="general"/>
+                  </do_if>
+                  <do_else>
+                    <set_value name="$ocResOk" exact="false"/>
+                    <do_if value="$ocHadSubLog">
+                      <run_actions ref="md.aic_escort.Escort_try_resume_ship" result="$ocResOk">
+                        <param name="rec" value="$ocRec"/>
+                        <param name="ship" value="$ship"/>
+                        <param name="after" value="'subordinate_logistics'"/>
+                        <param name="cur" value="$ocCurId"/>
+                      </run_actions>
+                    </do_if>
+                    <do_if value="not $ocResOk">
+                      <run_actions ref="md.aic_escort.Escort_cancel_ship_release">
+                        <param name="rec" value="$ocRec"/>
+                        <param name="ship" value="$ship"/>
+                        <param name="ev" value="$ocEvId"/>
+                        <param name="cur" value="$ocCurId"/>
+                      </run_actions>
+                    </do_if>
+                  </do_else>
+                </do_if>
+                <do_else>
+                  <debug_text text="'AIC ESCORT CANCEL IGNORED ' + $ocRec.$cid + ' ship=' + @$ship.idcode + ' isMine=' + (if $isMine then 1 else 0) + ' alive=' + (if $ordAlive then 1 else 0) + ' ev=' + $ocEvId + ' cur=' + $ocCurId + ' ovr=' + (if @$ship.order.isoverride then 1 else 0)" filter="general"/>
+                </do_else>
+              </do_else>
+            </do_if>
+          </do_for_each>
+        </do_if>
+      </actions>
+    </library>
+
+    <library name="Escort_find_candidates" purpose="run_actions">
+      <params>
+        <param name="prov"/>
+        <param name="tgt"/>
+        <param name="maxe" default="3"/>
+        <param name="wantIds" default="[]"/>
+        <param name="wantClass" default="''"/>
+        <param name="speakerId" default="''"/>
+      </params>
+      <actions>
+        <find_ship_by_true_owner name="$cands" faction="faction.{$prov}" space="player.galaxy" primarypurpose="purpose.fight" multiple="true"/>
+        <set_value name="$secSm" exact="table[]"/>
+        <set_value name="$secCap" exact="table[]"/>
+        <set_value name="$secSmRel" exact="table[]"/>
+        <set_value name="$secCapRel" exact="table[]"/>
+        <do_for_each name="$cs" in="$cands">
+          <do_if value="@$cs.isoperational and not $cs.isplayerowned and not @$cs.dock and not @$cs.isunit and not @$cs.isclass.ship_xs and ($cs.isclass.ship_s or $cs.isclass.ship_m or $cs.isclass.ship_l or $cs.isclass.ship_xl) and $cs.sector and $cs.sector.macro and $cs.sector.owner and $cs.sector.owner == faction.{$prov} and not @$cs.sector.iscontested">
+            <set_value name="$csm" exact="'$' + $cs.sector.macro.id"/>
+            <do_if value="$cs.isclass.ship_l or $cs.isclass.ship_xl">
+              <set_value name="$secCap.{$csm}" exact="(if $secCap.{$csm}? then $secCap.{$csm} else 0) + 1"/>
+            </do_if>
+            <do_else>
+              <set_value name="$secSm.{$csm}" exact="(if $secSm.{$csm}? then $secSm.{$csm} else 0) + 1"/>
+            </do_else>
+          </do_if>
+        </do_for_each>
+
+        <set_value name="$fcSpk" exact="if $speakerId? then '' + $speakerId else ''"/>
+        <set_value name="$fcSpkShip" exact="null"/>
+        <set_value name="$candsSolo" exact="[]"/>
+        <set_value name="$candsCmdr" exact="[]"/>
+        <set_value name="$candsCmdrBusy" exact="[]"/>
+        <do_for_each name="$cs" in="$cands">
+          <do_if value="$fcSpk != '' and $fcSpkShip == null and $cs.idcode? and $cs.idcode == $fcSpk">
+            <set_value name="$fcSpkShip" exact="$cs"/>
+          </do_if>
+          <set_value name="$csSubLog" exact="false"/>
+          <do_if value="$cs.orders?">
+            <do_for_each name="$co" in="$cs.orders">
+              <do_if value="$co and $co.exists and ($co.id == 'RecallSubordinates' or $co.id == 'RestockSubordinates')">
+                <set_value name="$csSubLog" exact="true"/>
+              </do_if>
+            </do_for_each>
+          </do_if>
+          <set_value name="$csHasSubs" exact="($cs.subordinates? and $cs.subordinates.count gt 0) or ($cs.allsubordinates? and $cs.allsubordinates.count gt 0)"/>
+          <do_if value="not $csHasSubs">
+            <append_to_list name="$candsSolo" exact="$cs"/>
+          </do_if>
+          <do_elseif value="not $csSubLog">
+            <append_to_list name="$candsCmdr" exact="$cs"/>
+          </do_elseif>
+          <do_else>
+            <append_to_list name="$candsCmdrBusy" exact="$cs"/>
+          </do_else>
+        </do_for_each>
+        <remove_value name="$cands"/>
+
+        <set_value name="$fcWant" exact="if $wantClass? then '' + $wantClass else ''"/>
+        <set_value name="$fcSpkFirst" exact="false"/>
+        <do_if value="$fcSpkShip != null">
+          <set_value name="$fcSpkFirst" exact="($fcWant == '') or ($fcWant == 's' and $fcSpkShip.isclass.ship_s) or ($fcWant == 'm' and $fcSpkShip.isclass.ship_m) or ($fcWant == 'l' and $fcSpkShip.isclass.ship_l) or ($fcWant == 'xl' and $fcSpkShip.isclass.ship_xl)"/>
+        </do_if>
+        <set_value name="$fcBuckets" exact="[$candsSolo, $candsCmdr, $candsCmdrBusy]"/>
+        <set_value name="$orderedCands" exact="[]"/>
+        <do_if value="$fcSpkFirst">
+          <append_to_list name="$orderedCands" exact="$fcSpkShip"/>
+        </do_if>
+        <do_for_each name="$fcBucket" in="$fcBuckets">
+          <do_for_each name="$cs" in="$fcBucket">
+            <do_if value="not $fcSpkFirst or $cs != $fcSpkShip">
+              <set_value name="$fcMatch" exact="($fcWant == '') or ($fcWant == 's' and $cs.isclass.ship_s) or ($fcWant == 'm' and $cs.isclass.ship_m) or ($fcWant == 'l' and $cs.isclass.ship_l) or ($fcWant == 'xl' and $cs.isclass.ship_xl)"/>
+              <do_if value="$fcMatch">
+                <append_to_list name="$orderedCands" exact="$cs"/>
+              </do_if>
+            </do_if>
+          </do_for_each>
+          <do_if value="$fcWant != ''">
+            <do_for_each name="$cs" in="$fcBucket">
+              <do_if value="not $fcSpkFirst or $cs != $fcSpkShip">
+                <set_value name="$fcMatch2" exact="($fcWant == 's' and $cs.isclass.ship_s) or ($fcWant == 'm' and $cs.isclass.ship_m) or ($fcWant == 'l' and $cs.isclass.ship_l) or ($fcWant == 'xl' and $cs.isclass.ship_xl)"/>
+                <do_if value="not $fcMatch2">
+                  <append_to_list name="$orderedCands" exact="$cs"/>
+                </do_if>
+              </do_if>
+            </do_for_each>
+          </do_if>
+        </do_for_each>
+
+        <set_value name="$selShips" exact="[]"/>
+        <set_value name="$candSolo" exact="0"/>
+        <set_value name="$candCmdr" exact="0"/>
+        <set_value name="$candBusy" exact="0"/>
+        <set_value name="$rejOp" exact="0"/>
+        <set_value name="$rejDock" exact="0"/>
+        <set_value name="$rejUnit" exact="0"/>
+        <set_value name="$rejCmdr" exact="0"/>
+        <set_value name="$rejJobExp" exact="0"/>
+        <set_value name="$rejOwner" exact="0"/>
+        <set_value name="$rejComd" exact="0"/>
+        <set_value name="$rejNcmdrl" exact="0"/>
+        <set_value name="$rejPol" exact="0"/>
+        <set_value name="$rejClass" exact="0"/>
+        <set_value name="$rejRange" exact="0"/>
+        <set_value name="$rejGar" exact="0"/>
+        <set_value name="$rejGarCont" exact="0"/>
+        <set_value name="$rejGarFloor" exact="0"/>
+        <set_value name="$rejBusy" exact="0"/>
+        <set_value name="$eligS" exact="0"/>
+        <set_value name="$eligM" exact="0"/>
+        <set_value name="$eligL" exact="0"/>
+        <set_value name="$eligXL" exact="0"/>
+        <set_value name="$spkOk" exact="0"/>
+        <set_value name="$spkCls" exact="''"/>
+        <set_value name="$spkSubs" exact="0"/>
+        <set_value name="$fcLim" exact="if $maxe? then ($maxe)i else 3"/>
+        <set_value name="$fcWids" exact="if $wantIds? then $wantIds else []"/>
+
+        <do_for_each name="$cs" in="$orderedCands">
+          <set_value name="$fcPass1" exact="false"/>
+          <do_if value="not @$cs.isoperational">
+            <set_value name="$rejOp" operation="add"/>
+          </do_if>
+          <do_elseif value="@$cs.dock">
+            <set_value name="$rejDock" operation="add"/>
+          </do_elseif>
+          <do_elseif value="@$cs.isunit">
+            <set_value name="$rejUnit" operation="add"/>
+          </do_elseif>
+          <do_elseif value="@$cs.commander">
+            <set_value name="$rejCmdr" operation="add"/>
+          </do_elseif>
+          <do_elseif value="@$cs.jobexpired">
+            <set_value name="$rejJobExp" operation="add"/>
+          </do_elseif>
+          <do_elseif value="$cs.isplayerowned or $cs.trueowner != faction.{$prov} or $cs.owner != faction.{$prov} or $cs.primarypurpose != purpose.fight">
+            <set_value name="$rejOwner" operation="add"/>
+          </do_elseif>
+          <do_elseif value="$cs.iscommandeered or md.aic_escort.Escort.$EscortShips.indexof.{$cs} gt 0">
+            <set_value name="$rejComd" operation="add"/>
+          </do_elseif>
+          <do_elseif value="$cs.defaultorder and ($cs.defaultorder.id == 'Police' or $cs.defaultorder.id == 'DeployStaticDefenseStrategy')">
+            <set_value name="$rejPol" operation="add"/>
+          </do_elseif>
+          <do_elseif value="not $cs.iscommandeerable and not (@$cs.isjobship and $cs.defaultorder and $cs.defaultorder.id == 'Patrol')">
+            <do_if value="@player.entity.$aicDevOn == 1 and @$cs.$aicDevSeed == 1 and $cs.defaultorder and ($cs.defaultorder.id == 'Patrol' or $cs.defaultorder.id == 'ProtectPosition')">
+              <do_if value="not @$cs.isclass.ship_xs and ($cs.isclass.ship_s or $cs.isclass.ship_m or $cs.isclass.ship_l or $cs.isclass.ship_xl)">
+                <set_value name="$fcPass1" exact="true"/>
+              </do_if>
+              <do_else>
+                <set_value name="$rejClass" operation="add"/>
+              </do_else>
+            </do_if>
+            <do_else>
+              <set_value name="$rejNcmdrl" operation="add"/>
+            </do_else>
+          </do_elseif>
+          <do_elseif value="@$cs.isclass.ship_xs or not ($cs.isclass.ship_s or $cs.isclass.ship_m or $cs.isclass.ship_l or $cs.isclass.ship_xl)">
+            <set_value name="$rejClass" operation="add"/>
+          </do_elseif>
+          <do_else>
+            <set_value name="$fcPass1" exact="true"/>
+          </do_else>
+
+          <do_if value="$fcPass1">
+            <set_value name="$idMatch" exact="$fcWids.count == 0 or ($cs.idcode? and $fcWids.indexof.{$cs.idcode} gt 0)"/>
+            <set_value name="$rngOk" exact="false"/>
+            <do_if value="$fcWids.count gt 0">
+              <set_value name="$rngOk" exact="$idMatch"/>
+            </do_if>
+            <do_elseif value="$tgt.sector and $cs.sector">
+              <do_if value="$tgt.sector == $cs.sector">
+                <set_value name="$rngOk" exact="true"/>
+              </do_if>
+              <do_else>
+                <set_value name="$gj" exact="@$tgt.sector.gatedistance.{$cs.sector}"/>
+                <do_if value="$gj != null and $gj ge 0 and $gj le 2">
+                  <set_value name="$rngOk" exact="true"/>
+                </do_if>
+              </do_else>
+            </do_elseif>
+            <do_if value="not $rngOk">
+              <set_value name="$rejRange" operation="add"/>
+            </do_if>
+
+            <set_value name="$garOk" exact="false"/>
+            <set_value name="$garAnyOk" exact="false"/>
+            <set_value name="$isRearSec" exact="false"/>
+            <set_value name="$csm2" exact="''"/>
+            <set_value name="$csBig" exact="false"/>
+            <do_if value="$rngOk">
+              <do_if value="$cs.sector and @$cs.sector.iscontested">
+                <set_value name="$garOk" exact="false"/>
+                <set_value name="$garAnyOk" exact="false"/>
+                <set_value name="$rejGarCont" operation="add"/>
+              </do_if>
+              <do_else>
+                <set_value name="$isRearSec" exact="$cs.sector and $cs.sector.macro and $cs.sector.owner and $cs.sector.owner == faction.{$prov} and not @$cs.sector.iscontested"/>
+                <set_value name="$csm2" exact="if $isRearSec then '$' + $cs.sector.macro.id else ''"/>
+                <set_value name="$csBig" exact="$cs.isclass.ship_l or $cs.isclass.ship_xl"/>
+                <do_if value="$isRearSec">
+                  <do_if value="$csBig">
+                    <set_value name="$fcTot" exact="if $secCap.{$csm2}? then $secCap.{$csm2} else 0"/>
+                    <set_value name="$fcRel" exact="if $secCapRel.{$csm2}? then $secCapRel.{$csm2} else 0"/>
+                  </do_if>
+                  <do_else>
+                    <set_value name="$fcTot" exact="if $secSm.{$csm2}? then $secSm.{$csm2} else 0"/>
+                    <set_value name="$fcRel" exact="if $secSmRel.{$csm2}? then $secSmRel.{$csm2} else 0"/>
+                  </do_else>
+                  <set_value name="$garAnyOk" exact="$fcTot ge 2"/>
+                  <set_value name="$garOk" exact="$fcTot ge 2 and (($fcRel + 1) * 2) le $fcTot"/>
+                  <do_if value="not $garOk">
+                    <set_value name="$rejGarFloor" operation="add"/>
+                  </do_if>
+                </do_if>
+                <do_else>
+                  <set_value name="$garOk" exact="true"/>
+                  <set_value name="$garAnyOk" exact="true"/>
+                </do_else>
+              </do_else>
+              <do_if value="not $garOk">
+                <set_value name="$rejGar" operation="add"/>
+              </do_if>
+            </do_if>
+
+            <!-- #185 P2: inspect EVERY queued order behind transient Flee/Resupply/DockAndWait -->
+            <set_value name="$csBusy" exact="false"/>
+            <do_if value="$rngOk and $garAnyOk and $cs.orders?">
+              <do_for_each name="$co" in="$cs.orders">
+                <do_if value="$co and $co.exists and ($co.id == 'AICTrafficIntercept' or $co.id == 'ProtectPosition' or $co.id == 'AICOpordProtect' or $co.id == 'Escort' or $co.id == 'ProtectShip' or $co.id == 'AICBlockadePicket')">
+                  <set_value name="$csBusy" exact="true"/>
+                </do_if>
+              </do_for_each>
+            </do_if>
+            <do_if value="not $csBusy and $rngOk and $garAnyOk">
+              <do_if value="$cs.isclass.ship_s">
+                <set_value name="$eligS" operation="add"/>
+              </do_if>
+              <do_elseif value="$cs.isclass.ship_m">
+                <set_value name="$eligM" operation="add"/>
+              </do_elseif>
+              <do_elseif value="$cs.isclass.ship_l">
+                <set_value name="$eligL" operation="add"/>
+              </do_elseif>
+              <do_elseif value="$cs.isclass.ship_xl">
+                <set_value name="$eligXL" operation="add"/>
+              </do_elseif>
+            </do_if>
+            <do_if value="not $csBusy and $rngOk and $garOk">
+              <do_if value="$candsSolo.indexof.{$cs} gt 0">
+                <set_value name="$candSolo" operation="add"/>
+              </do_if>
+              <do_elseif value="$candsCmdr.indexof.{$cs} gt 0">
+                <set_value name="$candCmdr" operation="add"/>
+              </do_elseif>
+              <do_else>
+                <set_value name="$candBusy" operation="add"/>
+              </do_else>
+              <do_if value="$fcSpk != '' and $cs.idcode? and $cs.idcode == $fcSpk">
+                <set_value name="$spkOk" exact="1"/>
+                <set_value name="$spkCls" exact="if $cs.isclass.ship_xl then 'xl' else if $cs.isclass.ship_l then 'l' else if $cs.isclass.ship_m then 'm' else 's'"/>
+                <set_value name="$spkSubs" exact="if $cs.allsubordinates? then $cs.allsubordinates.count else if $cs.subordinates? then $cs.subordinates.count else 0"/>
+              </do_if>
+              <do_if value="$selShips.count lt $fcLim">
+                <append_to_list name="$selShips" exact="$cs"/>
+                <do_if value="$isRearSec">
+                  <do_if value="$csBig">
+                    <set_value name="$secCapRel.{$csm2}" exact="(if $secCapRel.{$csm2}? then $secCapRel.{$csm2} else 0) + 1"/>
+                  </do_if>
+                  <do_else>
+                    <set_value name="$secSmRel.{$csm2}" exact="(if $secSmRel.{$csm2}? then $secSmRel.{$csm2} else 0) + 1"/>
+                  </do_else>
+                </do_if>
+              </do_if>
+            </do_if>
+            <do_elseif value="$rngOk and $garOk and $csBusy">
+              <set_value name="$rejBusy" operation="add"/>
+            </do_elseif>
+          </do_if>
+        </do_for_each>
+
+        <set_value name="$topRej" exact="''"/>
+        <do_if value="$selShips.count == 0">
+          <set_value name="$bestCnt" exact="0"/>
+          <do_if value="$rejCmdr gt $bestCnt">
+            <set_value name="$bestCnt" exact="$rejCmdr"/>
+            <set_value name="$topRej" exact="'cmdr'"/>
+          </do_if>
+          <do_if value="$rejComd gt $bestCnt">
+            <set_value name="$bestCnt" exact="$rejComd"/>
+            <set_value name="$topRej" exact="'comd'"/>
+          </do_if>
+          <do_if value="$rejNcmdrl gt $bestCnt">
+            <set_value name="$bestCnt" exact="$rejNcmdrl"/>
+            <set_value name="$topRej" exact="'ncmdrl'"/>
+          </do_if>
+          <do_if value="$rejPol gt $bestCnt">
+            <set_value name="$bestCnt" exact="$rejPol"/>
+            <set_value name="$topRej" exact="'pol'"/>
+          </do_if>
+          <do_if value="$rejGarCont gt $bestCnt">
+            <set_value name="$bestCnt" exact="$rejGarCont"/>
+            <set_value name="$topRej" exact="'contested'"/>
+          </do_if>
+          <do_if value="$rejGarFloor gt $bestCnt">
+            <set_value name="$bestCnt" exact="$rejGarFloor"/>
+            <set_value name="$topRej" exact="'garrison'"/>
+          </do_if>
+          <do_if value="$rejRange gt $bestCnt">
+            <set_value name="$bestCnt" exact="$rejRange"/>
+            <set_value name="$topRej" exact="'range'"/>
+          </do_if>
+          <do_if value="$rejBusy gt $bestCnt">
+            <set_value name="$bestCnt" exact="$rejBusy"/>
+            <set_value name="$topRej" exact="'busy'"/>
+          </do_if>
+          <do_if value="$bestCnt == 0">
+            <do_if value="$rejDock gt $bestCnt">
+              <set_value name="$bestCnt" exact="$rejDock"/>
+              <set_value name="$topRej" exact="'dock'"/>
+            </do_if>
+            <do_if value="$rejUnit gt $bestCnt">
+              <set_value name="$bestCnt" exact="$rejUnit"/>
+              <set_value name="$topRej" exact="'unit'"/>
+            </do_if>
+            <do_if value="$rejJobExp gt $bestCnt">
+              <set_value name="$bestCnt" exact="$rejJobExp"/>
+              <set_value name="$topRej" exact="'jobexp'"/>
+            </do_if>
+            <do_if value="$rejOwner gt $bestCnt">
+              <set_value name="$bestCnt" exact="$rejOwner"/>
+              <set_value name="$topRej" exact="'owner'"/>
+            </do_if>
+            <do_if value="$rejClass gt $bestCnt">
+              <set_value name="$bestCnt" exact="$rejClass"/>
+              <set_value name="$topRej" exact="'class'"/>
+            </do_if>
+            <do_if value="$rejOp gt $bestCnt">
+              <set_value name="$bestCnt" exact="$rejOp"/>
+              <set_value name="$topRej" exact="'op'"/>
+            </do_if>
+          </do_if>
+        </do_if>
+
+        <return value="table[$sel=$selShips, $solo=$candSolo, $cmdr=$candCmdr, $busy=$candBusy, $rawSolo=$candsSolo.count, $rawCmdr=$candsCmdr.count, $rawBusy=$candsCmdrBusy.count, $rejOp=$rejOp, $rejDock=$rejDock, $rejUnit=$rejUnit, $rejCmdr=$rejCmdr, $rejJobExp=$rejJobExp, $rejOwner=$rejOwner, $rejComd=$rejComd, $rejNcmdrl=$rejNcmdrl, $rejPol=$rejPol, $rejClass=$rejClass, $rejRange=$rejRange, $rejGar=$rejGar, $rejGarCont=$rejGarCont, $rejGarFloor=$rejGarFloor, $rejBusy=$rejBusy, $topRej=$topRej, $selS=$eligS, $selM=$eligM, $selL=$eligL, $selXL=$eligXL, $spkOk=$spkOk, $spkCls=$spkCls, $spkSubs=$spkSubs]"/>
+      </actions>
+    </library>
+
+    <cue name="Escort" namespace="this">
+      <actions>
+        <set_value name="$Mode" exact="2"/>
+        <set_value name="$Active" exact="table[]"/>
+        <set_value name="$Escrow" exact="table[]"/>
+        <set_value name="$AutoBreak" exact="table[]"/>
+        <create_group groupname="$EscortShips"/>
+        <create_group groupname="$TargetShips"/>
+        <debug_text text="'AIC ESCORT ready mode=' + $Mode" filter="general"/>
+      </actions>
+      <cues>
+        <cue name="Ready" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_game_started/>
+              <event_game_loaded/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not md.aic_escort.Escort.$Mode?">
+              <set_value name="md.aic_escort.Escort.$Mode" exact="2"/>
+            </do_if>
+            <do_if value="not md.aic_escort.Escort.$Active?">
+              <set_value name="md.aic_escort.Escort.$Active" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_escort.Escort.$Escrow?">
+              <set_value name="md.aic_escort.Escort.$Escrow" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_escort.Escort.$AutoBreak?">
+              <set_value name="md.aic_escort.Escort.$AutoBreak" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_escort.Escort.$EscortShips?">
+              <create_group groupname="md.aic_escort.Escort.$EscortShips"/>
+            </do_if>
+            <do_if value="not md.aic_escort.Escort.$TargetShips?">
+              <create_group groupname="md.aic_escort.Escort.$TargetShips"/>
+            </do_if>
+            <raise_lua_event name="'AIChat.escort_md_ready'" param="'now=' + (player.age)i"/>
+          </actions>
+        </cue>
+
+        <cue name="Mode" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'escort_mode_0'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'escort_mode_0'"/>
+              <event_ui_triggered screen="'ai_influence'" control="'escort_mode_1'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'escort_mode_1'"/>
+              <event_ui_triggered screen="'ai_influence'" control="'escort_mode_2'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'escort_mode_2'"/>
+              <event_ui_triggered screen="'ai_influence'" control="'escort_mode'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'escort_mode'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$mVal" exact="if event.param2 == 'escort_mode_0' then 0 else if event.param2 == 'escort_mode_1' then 1 else if event.param2 == 'escort_mode_2' then 2 else if event.param3? and event.param3.$mode? then (event.param3.$mode)i else 2"/>
+            <set_value name="md.aic_escort.Escort.$Mode" exact="$mVal"/>
+            <do_if value="$mVal le 0 and md.aic_escort.Escort.$Active?">
+              <do_for_each name="$mk" in="md.aic_escort.Escort.$Active.keys.list">
+                <set_value name="$mr" exact="md.aic_escort.Escort.$Active.{$mk}"/>
+                <run_actions ref="md.aic_escort.Escort_calc_prorata" result="$mRef">
+                  <param name="rec" value="$mr"/>
+                </run_actions>
+                <run_actions ref="md.aic_escort.Escort_release_charter">
+                  <param name="cid" value="$mr.$cid"/>
+                  <param name="why" value="'mode_off'"/>
+                  <param name="refund" value="$mRef"/>
+                </run_actions>
+              </do_for_each>
+            </do_if>
+            <debug_text text="'AIC ESCORT mode=' + $mVal" filter="general"/>
+          </actions>
+        </cue>
+
+        <cue name="Release" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'escort_release'"/>
+          </conditions>
+          <actions>
+            <set_value name="$relCid" exact="if event.param3? and event.param3.$id? then '' + event.param3.$id else ''"/>
+            <set_value name="$relWhy" exact="if event.param3? and event.param3.$reason? then '' + event.param3.$reason else 'released'"/>
+            <set_value name="$relRef" exact="if event.param3? and event.param3.$refund? then (event.param3.$refund)i else 0"/>
+            <set_value name="$relProv" exact="if event.param3? and event.param3.$provider? then '' + event.param3.$provider else ''"/>
+            <set_value name="$relPid" exact="if event.param3? and event.param3.$pid? then '' + event.param3.$pid else ''"/>
+            <do_if value="$relCid == '*' and md.aic_escort.Escort.$Active?">
+              <do_for_each name="$rk" in="md.aic_escort.Escort.$Active.keys.list">
+                <set_value name="$rr" exact="md.aic_escort.Escort.$Active.{$rk}"/>
+                <set_value name="$rRef" exact="0"/>
+                <do_if value="$relWhy == 'mode_off'">
+                  <run_actions ref="md.aic_escort.Escort_calc_prorata" result="$rRef">
+                    <param name="rec" value="$rr"/>
+                  </run_actions>
+                </do_if>
+                <run_actions ref="md.aic_escort.Escort_release_charter">
+                  <param name="cid" value="$rr.$cid"/>
+                  <param name="why" value="$relWhy"/>
+                  <param name="refund" value="$rRef"/>
+                </run_actions>
+              </do_for_each>
+            </do_if>
+            <do_elseif value="$relCid != ''">
+              <run_actions ref="md.aic_escort.Escort_release_charter">
+                <param name="cid" value="$relCid"/>
+                <param name="why" value="$relWhy"/>
+                <param name="refund" value="$relRef"/>
+                <param name="prov" value="$relProv"/>
+                <param name="origpid" value="$relPid"/>
+              </run_actions>
+            </do_elseif>
+          </actions>
+        </cue>
+
+        <cue name="Probe" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'escort_probe'"/>
+          </conditions>
+          <actions>
+            <set_value name="$pProv" exact="if event.param3? and event.param3.$provider? then '' + event.param3.$provider else ''"/>
+            <set_value name="$pTgtId" exact="if event.param3? and event.param3.$target? then '' + event.param3.$target else ''"/>
+            <set_value name="$pCls" exact="if event.param3? and event.param3.$cls? then '' + event.param3.$cls else ''"/>
+            <set_value name="$pSpk" exact="if event.param3? and event.param3.$spk? then '' + event.param3.$spk else ''"/>
+            <do_if value="md.aic_escort.Escort.$Mode gt 0 and $pProv != '' and $pProv != 'player' and faction.{$pProv}? and $pTgtId != ''">
+              <find_ship name="$ptPool" space="player.galaxy" owner="faction.player" checkoperational="true" multiple="true" recursive="true"/>
+              <set_value name="$pTgt" exact="null"/>
+              <do_for_each name="$pts" in="$ptPool">
+                <do_if value="$pTgt == null and $pts.exists and $pts.isoperational and $pts.idcode? and $pts.idcode == $pTgtId">
+                  <set_value name="$pTgt" exact="$pts"/>
+                  <break/>
+                </do_if>
+              </do_for_each>
+              <remove_value name="$ptPool"/>
+              <do_if value="$pTgt != null and $pTgt.exists and $pTgt.isoperational">
+                <run_actions ref="md.aic_escort.Escort_find_candidates" result="$pFc">
+                  <param name="prov" value="$pProv"/>
+                  <param name="tgt" value="$pTgt"/>
+                  <param name="maxe" value="24"/>
+                  <param name="wantIds" value="[]"/>
+                  <param name="wantClass" value="$pCls"/>
+                  <param name="speakerId" value="$pSpk"/>
+                </run_actions>
+                <set_value name="$pTot" exact="[$pFc.$sel.count, 3].min"/>
+                <set_value name="$pTgtCont" exact="if $pTgt.sector and @$pTgt.sector.iscontested then 1 else 0"/>
+                <set_value name="$pTgtSec" exact="if $pTgt.sector and $pTgt.sector.knownname? then '' + $pTgt.sector.knownname else ''"/>
+                <raise_lua_event name="'AIChat.escort_probe_result'" param="'provider=' + $pProv + '|target=' + $pTgtId + '|total=' + $pTot + '|s=' + $pFc.$selS + '|m=' + $pFc.$selM + '|l=' + $pFc.$selL + '|xl=' + $pFc.$selXL + '|solo=' + $pFc.$solo + '|cmdr=' + $pFc.$cmdr + '|busy=' + $pFc.$busy + '|toprej=' + $pFc.$topRej + '|spk=' + $pFc.$spkOk + '|spkcls=' + $pFc.$spkCls + '|spksubs=' + $pFc.$spkSubs + '|spkid=' + $pSpk + '|now=' + (player.age)i"/>
+                <debug_text text="'AIC ESCORT PROBE ' + $pProv + ' target=' + $pTgtId + ' avail=' + $pTot + ' s=' + $pFc.$selS + ' m=' + $pFc.$selM + ' l=' + $pFc.$selL + ' xl=' + $pFc.$selXL + ' spk=' + $pFc.$spkOk + ' toprej=' + $pFc.$topRej + ' rej=op:' + $pFc.$rejOp + '/dock:' + $pFc.$rejDock + '/unit:' + $pFc.$rejUnit + '/cmdr:' + $pFc.$rejCmdr + '/jobexp:' + $pFc.$rejJobExp + '/owner:' + $pFc.$rejOwner + '/comd:' + $pFc.$rejComd + '/ncmdrl:' + $pFc.$rejNcmdrl + '/pol:' + $pFc.$rejPol + '/class:' + $pFc.$rejClass + '/range:' + $pFc.$rejRange + '/gar:' + $pFc.$rejGar + '(cont:' + $pFc.$rejGarCont + '/floor:' + $pFc.$rejGarFloor + ')/busy:' + $pFc.$rejBusy + ' sector=' + $pTgtSec + ' contested=' + $pTgtCont" filter="general"/>
+              </do_if>
+              <do_else>
+                <raise_lua_event name="'AIChat.escort_probe_result'" param="'provider=' + $pProv + '|target=' + $pTgtId + '|total=0|s=0|m=0|l=0|xl=0|solo=0|cmdr=0|busy=0|toprej=target|spk=0|spkcls=|spksubs=0|spkid=' + $pSpk + '|err=target_not_found|now=' + (player.age)i"/>
+              </do_else>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Dispatch" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'escort_dispatch'"/>
+          </conditions>
+          <actions>
+            <set_value name="$dCid" exact="if event.param3? and event.param3.$id? then '' + event.param3.$id else ''"/>
+            <set_value name="$dKind" exact="if event.param3? and event.param3.$kind? then '' + event.param3.$kind else 'player_hires'"/>
+            <set_value name="$dClient" exact="if event.param3? and event.param3.$client? then '' + event.param3.$client else 'player'"/>
+            <set_value name="$dProv" exact="if event.param3? and event.param3.$provider? then '' + event.param3.$provider else ''"/>
+            <set_value name="$dTgtId" exact="if event.param3? and event.param3.$target? then '' + event.param3.$target else ''"/>
+            <set_value name="$dDur" exact="if event.param3? and event.param3.$dur? then (event.param3.$dur)i else 3600"/>
+            <set_value name="$dMaxE" exact="if event.param3? and event.param3.$maxe? then [[(event.param3.$maxe)i, 1].max, 3].min else 1"/>
+            <set_value name="$dClass" exact="if event.param3? and event.param3.$cls? then '' + event.param3.$cls else ''"/>
+            <set_value name="$dSpk" exact="if event.param3? and event.param3.$spk? then '' + event.param3.$spk else ''"/>
+            <set_value name="$dTopRej" exact="''"/>
+            <set_value name="$dSecM" exact="if event.param3? and event.param3.$sec? then '' + event.param3.$sec else ''"/>
+            <set_value name="$dFee" exact="if event.param3? and event.param3.$fee? then (event.param3.$fee)i else 0"/>
+            <set_value name="$dPaid" exact="if event.param3? and event.param3.$paid? then (event.param3.$paid)i else 0"/>
+            <set_value name="$dNe" exact="if event.param3? and event.param3.$ne? then (event.param3.$ne)i else 0"/>
+            <set_value name="$wantIds" exact="[]"/>
+            <do_if value="$dNe gt 0">
+              <do_all exact="$dNe" counter="$ecI">
+                <set_value name="$wid" exact="if event.param3.{'$e' + $ecI}? then '' + event.param3.{'$e' + $ecI} else ''"/>
+                <do_if value="$wid != ''">
+                  <append_to_list name="$wantIds" exact="$wid"/>
+                </do_if>
+              </do_all>
+            </do_if>
+
+            <set_value name="$dFail" exact="''"/>
+            <do_if value="not $dCid or $dCid == ''">
+              <set_value name="$dFail" exact="'missing_id'"/>
+            </do_if>
+            <do_elseif value="md.aic_escort.Escort.$Mode le 0">
+              <set_value name="$dFail" exact="'mode_off'"/>
+            </do_elseif>
+            <do_elseif value="$dTgtId == ''">
+              <set_value name="$dFail" exact="'missing_target'"/>
+            </do_elseif>
+
+            <set_value name="$tgt" exact="null"/>
+            <do_if value="$dFail == ''">
+              <do_if value="($dKind == 'player_hires' or $dKind == 'player_escorts') or $dClient == 'player'">
+                <find_ship name="$tPool" space="player.galaxy" owner="faction.player" checkoperational="true" multiple="true" recursive="true"/>
+              </do_if>
+              <do_elseif value="faction.{$dClient}?">
+                <find_ship name="$tPool" space="player.galaxy" owner="faction.{$dClient}" checkoperational="true" multiple="true" recursive="true"/>
+              </do_elseif>
+              <do_else>
+                <set_value name="$tPool" exact="[]"/>
+              </do_else>
+              <do_for_each name="$ts" in="$tPool">
+                <do_if value="$tgt == null and $ts.exists and $ts.isoperational and $ts.idcode? and $ts.idcode == $dTgtId">
+                  <set_value name="$tgt" exact="$ts"/>
+                  <break/>
+                </do_if>
+              </do_for_each>
+              <remove_value name="$tPool"/>
+              <do_if value="$tgt == null or not $tgt.exists or not $tgt.isoperational">
+                <set_value name="$dFail" exact="'target_not_found'"/>
+              </do_if>
+            </do_if>
+
+            <do_if value="$dFail == '' and $dKind == 'player_escorts'">
+              <!-- Never commandeer the player's own ships: watch principal only -->
+              <set_value name="$tSecName" exact="if $tgt.sector and $tgt.sector.exists then $tgt.sector.knownname else ''"/>
+              <set_value name="md.aic_escort.Escort.$Active.{'$' + $dCid}" exact="table[
+                $cid=$dCid,
+                $kind=$dKind,
+                $client=$dClient,
+                $provider=$dProv,
+                $target=$tgt,
+                $targetId=$tgt.idcode,
+                $ships=[],
+                $orders=table[],
+                $secMacro=$dSecM,
+                $startedAt=player.age,
+                $expiresAt=(player.age + ($dDur * 1s)),
+                $paid=0,
+                $paidAmt=0,
+                $refunded=false,
+                $pid=''
+              ]"/>
+              <add_to_group groupname="md.aic_escort.Escort.$TargetShips" object="$tgt"/>
+              <raise_lua_event name="'AIChat.escort_dispatched'" param="'id=' + $dCid + '|ok=1|escorts=|paid=0|pid=|sector=' + $tSecName + '|now=' + (player.age)i"/>
+              <set_value name="$dPeFac" exact="if $dClient != '' and faction.{$dClient}? then faction.{$dClient}.knownname else 'Escort command'"/>
+              <run_actions ref="md.aic_escort.Escort_notify">
+                <param name="text" value="$dPeFac + ': escort charter ' + $dCid + ' active - escorting ' + $tgt.idcode"/>
+              </run_actions>
+              <debug_text text="'AIC ESCORT DISPATCHED ' + $dCid + ' kind=player_escorts target=' + $tgt.idcode" filter="general"/>
+            </do_if>
+            <do_elseif value="$dFail == ''">
+              <do_if value="$dProv == '' or $dProv == 'player' or not faction.{$dProv}?">
+                <set_value name="$dFail" exact="'invalid_provider'"/>
+              </do_if>
+              <do_elseif value="$dKind == 'player_hires' and $dPaid == 0 and $dFee gt 0 and player.money lt ($dFee * 1Cr)">
+                <set_value name="$dFail" exact="'insufficient_credits'"/>
+              </do_elseif>
+
+              <do_if value="$dFail == ''">
+                <run_actions ref="md.aic_escort.Escort_find_candidates" result="$fc">
+                  <param name="prov" value="$dProv"/>
+                  <param name="tgt" value="$tgt"/>
+                  <param name="maxe" value="$dMaxE"/>
+                  <param name="wantIds" value="$wantIds"/>
+                  <param name="wantClass" value="$dClass"/>
+                  <param name="speakerId" value="$dSpk"/>
+                </run_actions>
+                <set_value name="$selShips" exact="$fc.$sel"/>
+                <set_value name="$dTopRej" exact="$fc.$topRej"/>
+                <debug_text text="'AIC ESCORT CANDS ' + $dCid + ' solo=' + $fc.$solo + ' cmdr=' + $fc.$cmdr + ' busy=' + $fc.$busy + ' want=' + $dMaxE + ' picked=' + $selShips.count + ' raw=' + $fc.$rawSolo + '/' + $fc.$rawCmdr + '/' + $fc.$rawBusy + ' rej=op:' + $fc.$rejOp + '/dock:' + $fc.$rejDock + '/unit:' + $fc.$rejUnit + '/cmdr:' + $fc.$rejCmdr + '/jobexp:' + $fc.$rejJobExp + '/owner:' + $fc.$rejOwner + '/comd:' + $fc.$rejComd + '/ncmdrl:' + $fc.$rejNcmdrl + '/pol:' + $fc.$rejPol + '/class:' + $fc.$rejClass + '/range:' + $fc.$rejRange + '/gar:' + $fc.$rejGar + '/busy:' + $fc.$rejBusy + ' toprej=' + $fc.$topRej" filter="general"/>
+
+                <set_value name="$picked" exact="[]"/>
+                <set_value name="$pickedOrders" exact="table[]"/>
+                <set_value name="$pickedCsv" exact="''"/>
+                <set_value name="$pickedNames" exact="''"/>
+                <do_for_each name="$es" in="$selShips">
+                  <set_value name="$ecDidComm" exact="false"/>
+                  <do_if value="$es.iscommandeerable">
+                    <commandeer_object object="$es"/>
+                    <set_value name="$ecDidComm" exact="true"/>
+                  </do_if>
+                  <set_value name="$ecOid" exact="if $es.trueowner == $tgt.trueowner then 'Escort' else 'ProtectShip'"/>
+                  <create_order name="$ecOrd" object="$es" id="$ecOid" immediate="true">
+                    <param name="target" value="$tgt"/>
+                    <param name="timeout" value="($dDur + 120) * 1s"/>
+                  </create_order>
+                  <do_if value="$ecOrd? and $ecOrd and $ecOrd.exists">
+                    <append_to_list name="$picked" exact="$es"/>
+                    <set_value name="$pickedOrders.{$es}" exact="$ecOrd"/>
+                    <set_value name="$pickedCsv" exact="(if $pickedCsv == '' then '' else $pickedCsv + ',') + $es.idcode"/>
+                    <set_value name="$pickedNames" exact="(if $pickedNames == '' then '' else $pickedNames + ', ') + $es.idcode"/>
+                  </do_if>
+                  <do_else>
+                    <do_if value="$ecDidComm">
+                      <release_commandeered_object object="$es"/>
+                    </do_if>
+                  </do_else>
+                </do_for_each>
+
+                <do_if value="$picked.count == 0">
+                  <set_value name="$dFail" exact="'no_ship_available'"/>
+                </do_if>
+                <do_else>
+                  <!-- SEC. 6 escrow-on-dispatch: debit only after verified escort order creation -->
+                  <set_value name="$payId" exact="'ec_' + $dCid"/>
+                  <set_value name="$nowPaid" exact="$dPaid"/>
+                  <set_value name="$nowPaidAmt" exact="if $dPaid == 1 then $dFee else 0"/>
+                  <do_if value="$dKind == 'player_hires' and $dPaid == 0 and $dFee gt 0">
+                    <run_actions ref="md.ai_influence_chat.Pay_once" result="$ecPoOk">
+                      <param name="pid" value="$payId"/>
+                    </run_actions>
+                    <do_if value="not $ecPoOk">
+                      <do_for_each name="$rs1" in="$picked">
+                        <run_actions ref="md.aic_escort.Escort_release_ship">
+                          <param name="ship" value="$rs1"/>
+                          <param name="order" value="$pickedOrders.{$rs1}"/>
+                        </run_actions>
+                      </do_for_each>
+                      <set_value name="$dFail" exact="'duplicate_payment_id'"/>
+                    </do_if>
+                    <do_else>
+                      <set_value name="$mlB" exact="player.money"/>
+                      <transfer_money from="faction.player" to="faction.{$dProv}" amount="$dFee * 1Cr"/>
+                      <run_actions ref="md.ai_influence_chat.Money_log">
+                        <param name="why" value="'escort charter ' + $dCid"/>
+                        <param name="who" value="faction.{$dProv}.knownname"/>
+                        <param name="before" value="$mlB"/>
+                      </run_actions>
+                      <set_value name="$dPaidCr" exact="($mlB - player.money) / 1Cr"/>
+                      <do_if value="$dPaidCr gt 0">
+                        <run_actions ref="md.ai_influence_chat.Pay_credit">
+                          <param name="pid" value="$payId"/>
+                          <param name="fac" value="$dProv"/>
+                          <param name="before" value="$mlB"/>
+                          <param name="why" value="'escort charter ' + $dCid"/>
+                          <param name="refundable" value="1"/>
+                        </run_actions>
+                        <set_value name="$nowPaid" exact="1"/>
+                        <set_value name="$nowPaidAmt" exact="$dPaidCr"/>
+                        <debug_text text="'AIC ESCORT PAID ' + $dCid + ' cr=' + ($dPaidCr)i + ' to=' + $dProv" filter="general"/>
+                      </do_if>
+                      <do_else>
+                        <do_for_each name="$rs2" in="$picked">
+                          <run_actions ref="md.aic_escort.Escort_release_ship">
+                            <param name="ship" value="$rs2"/>
+                            <param name="order" value="$pickedOrders.{$rs2}"/>
+                          </run_actions>
+                        </do_for_each>
+                        <set_value name="$dFail" exact="'payment_failed'"/>
+                      </do_else>
+                    </do_else>
+                  </do_if>
+
+                  <do_if value="$dFail == ''">
+                    <set_value name="$pickedSubLog" exact="table[]"/>
+                    <do_for_each name="$ps2" in="$picked">
+                      <add_to_group groupname="md.aic_escort.Escort.$EscortShips" object="$ps2"/>
+                      <do_if value="$ps2.orders?">
+                        <do_for_each name="$po2" in="$ps2.orders">
+                          <do_if value="$po2 and $po2.exists and ($po2.id == 'RecallSubordinates' or $po2.id == 'RestockSubordinates')">
+                            <set_value name="$pickedSubLog.{$ps2}" exact="table[$id='' + $po2.id, $t=player.age]"/>
+                          </do_if>
+                        </do_for_each>
+                      </do_if>
+                    </do_for_each>
+                    <add_to_group groupname="md.aic_escort.Escort.$TargetShips" object="$tgt"/>
+                    <set_value name="$tSecName2" exact="if $tgt.sector and $tgt.sector.exists then $tgt.sector.knownname else ''"/>
+                    <set_value name="md.aic_escort.Escort.$Active.{'$' + $dCid}" exact="table[
+                      $cid=$dCid,
+                      $kind=$dKind,
+                      $client=$dClient,
+                      $provider=$dProv,
+                      $target=$tgt,
+                      $targetId=$tgt.idcode,
+                      $ships=$picked,
+                      $shipNames=$pickedNames,
+                      $shipCount=$picked.count,
+                      $orders=$pickedOrders,
+                      $subLog=$pickedSubLog,
+                      $pendingResume=table[],
+                      $resumes=table[],
+                      $secMacro=$dSecM,
+                      $startedAt=player.age,
+                      $expiresAt=(player.age + ($dDur * 1s)),
+                      $paid=$nowPaid,
+                      $paidAmt=$nowPaidAmt,
+                      $refunded=false,
+                      $pid=$payId
+                    ]"/>
+                    <do_if value="not md.aic_escort.Escort.$Escrow?">
+                      <set_value name="md.aic_escort.Escort.$Escrow" exact="table[]"/>
+                    </do_if>
+                    <do_if value="$nowPaid == 1 and $nowPaidAmt gt 0 and $payId != ''">
+                      <set_value name="md.aic_escort.Escort.$Escrow.{'$' + $dCid}" exact="table[$cid=$dCid, $provider=$dProv, $pid=$payId, $paidAmt=($nowPaidAmt)i, $settled=false]"/>
+                    </do_if>
+                    <raise_lua_event name="'AIChat.escort_dispatched'" param="'id=' + $dCid + '|ok=1|escorts=' + $pickedCsv + '|paid=' + $nowPaid + '|pid=' + $payId + '|sector=' + $tSecName2 + '|now=' + (player.age)i"/>
+                    <do_if value="$dKind == 'player_hires'">
+                      <set_value name="$dFacName" exact="if $dProv != '' and faction.{$dProv}? then faction.{$dProv}.knownname else 'Escort command'"/>
+                      <set_value name="$dNotif" exact="$dFacName + ': escort charter ' + $dCid + ' dispatched - ' + $pickedNames + ' guarding ' + $tgt.idcode + (if $nowPaid == 1 and $nowPaidAmt gt 0 then ' (' + ($nowPaidAmt)i + ' Cr paid)' else '')"/>
+                      <run_actions ref="md.aic_escort.Escort_notify">
+                        <param name="text" value="$dNotif"/>
+                      </run_actions>
+                    </do_if>
+                    <debug_text text="'AIC ESCORT DISPATCHED ' + $dCid + ' (' + $dKind + ') escorts=[' + $pickedCsv + '] -> ' + $tgt.idcode" filter="general"/>
+                  </do_if>
+                </do_else>
+              </do_if>
+            </do_elseif>
+
+            <do_if value="$dFail != ''">
+              <raise_lua_event name="'AIChat.escort_dispatched'" param="'id=' + $dCid + '|ok=0|why=' + $dFail + (if $dFail == 'no_ship_available' and $dTopRej != '' then '|toprej=' + $dTopRej else '') + '|now=' + (player.age)i"/>
+              <debug_text text="'AIC ESCORT DISPATCH REFUSED ' + $dCid + ' why=' + $dFail + (if $dTopRej != '' then ' toprej=' + $dTopRej else '')" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Watch_tick" instantiate="true" checkinterval="15s">
+          <conditions>
+            <check_value value="md.aic_escort.Escort.$Active? and md.aic_escort.Escort.$Active.keys.count gt 0"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$combat_watch == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <do_for_each name="$wk" in="md.aic_escort.Escort.$Active.keys.list">
+              <set_value name="$wc" exact="md.aic_escort.Escort.$Active.{$wk}"/>
+              <set_value name="$wt" exact="$wc.$target"/>
+              <do_if value="not $wt or not $wt.exists or not $wt.isoperational">
+                <set_value name="$wCid" exact="$wc.$cid"/>
+                <run_actions ref="md.aic_escort.Escort_release_charter">
+                  <param name="cid" value="$wCid"/>
+                  <param name="why" value="'target_destroyed'"/>
+                </run_actions>
+                <raise_lua_event name="'AIChat.escort_lost'" param="'id=' + $wCid + '|fault=combat_loss|reason=target_destroyed|now=' + (player.age)i"/>
+              </do_if>
+              <do_elseif value="$wc.$kind != 'player_escorts'">
+                <set_value name="$aliveEsc" exact="0"/>
+                <do_for_each name="$ws" in="$wc.$ships">
+                  <do_if value="$ws and $ws.exists and $ws.isoperational">
+                    <set_value name="$aliveEsc" operation="add"/>
+                  </do_if>
+                </do_for_each>
+                <do_if value="$aliveEsc le 0">
+                  <set_value name="$wCid2" exact="$wc.$cid"/>
+                  <run_actions ref="md.aic_escort.Escort_release_charter">
+                    <param name="cid" value="$wCid2"/>
+                    <param name="why" value="'escorts_destroyed'"/>
+                  </run_actions>
+                  <raise_lua_event name="'AIChat.escort_lost'" param="'id=' + $wCid2 + '|fault=combat_loss|reason=escorts_destroyed|now=' + (player.age)i"/>
+                </do_if>
+                <do_elseif value="$wc.$secMacro != '' and $wt.sector and $wt.sector.macro and $wt.sector.macro.id == $wc.$secMacro">
+                  <set_value name="$wCid3" exact="$wc.$cid"/>
+                  <run_actions ref="md.aic_escort.Escort_release_charter">
+                    <param name="cid" value="$wCid3"/>
+                    <param name="why" value="'sector_arrived'"/>
+                  </run_actions>
+                  <raise_lua_event name="'AIChat.escort_complete'" param="'id=' + $wCid3 + '|reason=sector_arrived|now=' + (player.age)i"/>
+                </do_elseif>
+                <do_elseif value="player.age ge $wc.$expiresAt">
+                  <set_value name="$wCid4" exact="$wc.$cid"/>
+                  <do_if value="$wc.$secMacro == ''">
+                    <run_actions ref="md.aic_escort.Escort_release_charter">
+                      <param name="cid" value="$wCid4"/>
+                      <param name="why" value="'term_expired'"/>
+                    </run_actions>
+                    <raise_lua_event name="'AIChat.escort_complete'" param="'id=' + $wCid4 + '|reason=term_expired|now=' + (player.age)i"/>
+                  </do_if>
+                  <do_else>
+                    <run_actions ref="md.aic_escort.Escort_release_charter">
+                      <param name="cid" value="$wCid4"/>
+                      <param name="why" value="'term_expired_short'"/>
+                    </run_actions>
+                    <raise_lua_event name="'AIChat.escort_lost'" param="'id=' + $wCid4 + '|fault=provider_recall|reason=term_expired_short|now=' + (player.age)i"/>
+                  </do_else>
+                </do_elseif>
+                <do_else>
+                  <do_if value="$wc.$pendingResume? and $wc.$pendingResume.keys.count gt 0">
+                    <do_for_each name="$prShip" in="$wc.$pendingResume.keys.list">
+                      <set_value name="$prCurId" exact="if @$prShip.order.exists then '' + $prShip.order.id else 'none'"/>
+                      <set_value name="$prSubLog" exact="$prCurId == 'RecallSubordinates' or $prCurId == 'RestockSubordinates'"/>
+                      <do_if value="not $prSubLog">
+                        <run_actions ref="md.aic_escort.Escort_try_resume_ship" result="$prResOk">
+                          <param name="rec" value="$wc"/>
+                          <param name="ship" value="$prShip"/>
+                          <param name="after" value="'tick_resume'"/>
+                          <param name="cur" value="$prCurId"/>
+                        </run_actions>
+                        <do_if value="not $prResOk">
+                          <run_actions ref="md.aic_escort.Escort_cancel_ship_release">
+                            <param name="rec" value="$wc"/>
+                            <param name="ship" value="$prShip"/>
+                            <param name="ev" value="'pending_resume'"/>
+                            <param name="cur" value="$prCurId"/>
+                          </run_actions>
+                        </do_if>
+                      </do_if>
+                    </do_for_each>
+                  </do_if>
+                </do_else>
+              </do_elseif>
+              <do_else>
+                <!-- player_escorts arrival / expiry check -->
+                <do_if value="$wc.$secMacro != '' and $wt.sector and $wt.sector.macro and $wt.sector.macro.id == $wc.$secMacro">
+                  <set_value name="$wCid5" exact="$wc.$cid"/>
+                  <run_actions ref="md.aic_escort.Escort_release_charter">
+                    <param name="cid" value="$wCid5"/>
+                    <param name="why" value="'sector_arrived'"/>
+                  </run_actions>
+                  <raise_lua_event name="'AIChat.escort_complete'" param="'id=' + $wCid5 + '|reason=sector_arrived|now=' + (player.age)i"/>
+                </do_if>
+                <do_elseif value="player.age ge $wc.$expiresAt">
+                  <set_value name="$wCid6" exact="$wc.$cid"/>
+                  <run_actions ref="md.aic_escort.Escort_release_charter">
+                    <param name="cid" value="$wCid6"/>
+                    <param name="why" value="'term_expired'"/>
+                  </run_actions>
+                  <raise_lua_event name="'AIChat.escort_complete'" param="'id=' + $wCid6 + '|reason=term_expired|now=' + (player.age)i"/>
+                </do_elseif>
+              </do_else>
+            </do_for_each>
+          </actions>
+        </cue>
+
+        <cue name="Watch_cancel" instantiate="true">
+          <conditions>
+            <event_object_order_cancelled group="md.aic_escort.Escort.$EscortShips" immediate="true"/>
+            <check_value value="not @event.param.exists or not @event.object.order.isoverride"/>
+          </conditions>
+          <actions>
+            <run_actions ref="md.aic_escort.Escort_on_order_cancelled">
+              <param name="ship" value="event.object"/>
+              <param name="order" value="event.param"/>
+            </run_actions>
+          </actions>
+        </cue>
+
+        <cue name="Watch_attack" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_object_attacked_object group="md.aic_escort.Escort.$EscortShips"/>
+              <event_object_attacked_object group="global.$PlayerShipsGroup"/>
+            </check_any>
+            <check_value value="md.aic_escort.Escort.$Active? and md.aic_escort.Escort.$Active.keys.count gt 0 and event.param and @event.param.exists and @event.param.trueowner and @event.object.trueowner"/>
+          </conditions>
+          <actions>
+            <do_if value="md.ai_influence_chat.Chat_boot? and md.ai_influence_chat.Chat_boot.$perfCountOn? and md.ai_influence_chat.Chat_boot.$perfCountOn == 1 and md.ai_influence_chat.Chat_boot.$perfListenCounts?">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfListenCounts.$Watch_attack" exact="(if md.ai_influence_chat.Chat_boot.$perfListenCounts.$Watch_attack? then md.ai_influence_chat.Chat_boot.$perfListenCounts.$Watch_attack else 0) + 1"/>
+            </do_if>
+            <set_value name="$baAtkF" exact="event.object.trueowner.id"/>
+            <set_value name="$baVicF" exact="event.param.trueowner.id"/>
+            <do_for_each name="$bk" in="md.aic_escort.Escort.$Active.keys.list">
+              <set_value name="$br" exact="md.aic_escort.Escort.$Active.{$bk}"/>
+              <do_if value="($baAtkF == $br.$client and $baVicF == $br.$provider) or ($baAtkF == $br.$provider and $baVicF == $br.$client)">
+                <set_value name="$bCid" exact="$br.$cid"/>
+                <set_value name="$baRef" exact="0"/>
+                <do_if value="$baAtkF == $br.$provider">
+                  <run_actions ref="md.aic_escort.Escort_calc_prorata" result="$baRef">
+                    <param name="rec" value="$br"/>
+                  </run_actions>
+                </do_if>
+                <run_actions ref="md.aic_escort.Escort_release_charter" result="$baRes">
+                  <param name="cid" value="$bCid"/>
+                  <param name="why" value="'hostile_fire'"/>
+                  <param name="refund" value="$baRef"/>
+                </run_actions>
+                <set_value name="$baPaidBack" exact="if $baRes? and $baRes.$refund? then $baRes.$refund else 0"/>
+                <set_value name="$baAcct" exact="if $baRes? and $baRes.$acct? then $baRes.$acct else 0"/>
+                <raise_lua_event name="'AIChat.escort_breach'" param="'id=' + $bCid + '|culprit=' + $baAtkF + '|reason=hostile_fire|now=' + (player.age)i + '|refund=' + $baPaidBack + '|due=' + $baRef + '|acct=' + $baAcct + '|mdsettled=1'"/>
+              </do_if>
+            </do_for_each>
+          </actions>
+        </cue>
+
+        <cue name="Watch_relation" instantiate="true">
+          <conditions>
+            <event_faction_relation_changed/>
+            <check_value value="md.aic_escort.Escort.$Active? and md.aic_escort.Escort.$Active.keys.count gt 0 and event.param and event.param2"/>
+          </conditions>
+          <actions>
+            <set_value name="$wrRel" exact="if event.param3? and @event.param3.count gt 0 then event.param3.{1} else event.param.relationto.{event.param2}"/>
+            <do_if value="$wrRel le -0.1">
+              <set_value name="$wa" exact="event.param.id"/>
+              <set_value name="$wb" exact="event.param2.id"/>
+              <do_for_each name="$rk2" in="md.aic_escort.Escort.$Active.keys.list">
+                <set_value name="$rr2" exact="md.aic_escort.Escort.$Active.{$rk2}"/>
+                <do_if value="($rr2.$client == $wa and $rr2.$provider == $wb) or ($rr2.$client == $wb and $rr2.$provider == $wa)">
+                  <set_value name="$rCid" exact="$rr2.$cid"/>
+                  <run_actions ref="md.aic_escort.Escort_calc_prorata" result="$wrRef">
+                    <param name="rec" value="$rr2"/>
+                  </run_actions>
+                  <run_actions ref="md.aic_escort.Escort_release_charter">
+                    <param name="cid" value="$rCid"/>
+                    <param name="why" value="'hostile_relation_drop'"/>
+                    <param name="refund" value="$wrRef"/>
+                  </run_actions>
+                </do_if>
+              </do_for_each>
+              <raise_lua_event name="'AIChat.escort_rel'" param="'a=' + $wa + '|b=' + $wb + '|rel=' + $wrRel + '|now=' + (player.age)i"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Escort_listeners_bisect" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_perf_listeners'"/>
+          </conditions>
+          <actions>
+            <do_if value="event.param2 == 'detach'">
+              <do_if value="Watch_attack.state != cuestate.cancelled and Watch_attack.state != cuestate.disabled">
+                <cancel_cue cue="Watch_attack"/>
+              </do_if>
+            </do_if>
+            <do_elseif value="event.param2 == 'restore'">
+              <do_if value="Watch_attack.state == cuestate.cancelled">
+                <reset_cue cue="Watch_attack"/>
+              </do_if>
+            </do_elseif>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

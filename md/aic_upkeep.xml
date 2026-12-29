@@ -1,0 +1,1052 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="AIC_Upkeep" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- #899 quote probe remains read-only. New request observations/admission
+       persist only actual ship/yard references; the paid-service candidate is in progress. -->
+  <cues>
+    <cue name="Store" namespace="this">
+      <actions><debug_text text="'AIC UPK md loaded (player repairs and supplies; batch 138r2)'" filter="general"/></actions>
+    </cue>
+    <cue name="Quote_probe" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'upkeep_probe'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'upkeep_probe'"/></check_any></conditions>
+      <actions>
+        <set_value name="$upId" exact="if event.param3.$id? then event.param3.$id else ''"/>
+        <set_value name="$upReq" exact="if event.param3.$req? then event.param3.$req else ''"/>
+        <set_value name="$upShip" exact="null"/>
+        <set_value name="$upN" exact="0"/>
+        <do_if value="$upId != '' and $upReq != ''">
+          <find_ship name="$upAll" space="player.galaxy" owner="faction.player" multiple="true" recursive="true"/>
+          <do_for_each name="$upS" in="$upAll">
+            <do_if value="$upS.exists and $upS.isoperational and $upS.idcode == $upId"><set_value name="$upShip" exact="$upS"/></do_if>
+          </do_for_each>
+        </do_if>
+        <do_if value="$upShip and $upShip.sector">
+          <run_actions ref="md.AIC_Upkeep.Upkeep_stock_need" result="$upObserved"><param name="ship" value="$upShip"/></run_actions>
+          <do_all exact="3" counter="$upSi"><debug_text text="'AIC UPK PROBE NEED ' + $upShip.idcode + ' category=' + $upSi + ' count=' + $upObserved.{$upSi}.$count + ' cap=' + $upObserved.{$upSi}.$cap + ' known=' + (if $upObserved.{$upSi}.$known then 1 else 0) + ' targetTypes=' + $upObserved.{$upSi}.$target.keys.count" filter="general"/></do_all>
+          <debug_text text="'AIC UPK PROBE SHIP ' + $upShip.idcode + ' ' + $upShip.knownname + ' hull=' + $upShip.hullpercentage + ' money=' + (player.money / 1Cr) + ' order=' + (if $upShip.order then $upShip.order.id else 'none')" filter="general"/>
+          <find_cluster_in_range name="$upClusters" object="$upShip" maxdistance="3" mindistance="0" multiple="true"/>
+          <find_station name="$upYards" space="$upClusters" canbuildclass="$upShip.class" canbuildships="true" canbuildfor="faction.player" hascontrolentity="controlpost.shiptrader" knownto="faction.player" multiple="true">
+            <match_relation_to object="$upShip" relation="enemy" comparison="not"/>
+          </find_station>
+          <do_for_each name="$upY" in="$upYards">
+            <do_if value="$upN lt 5 and $upY.exists and $upY.isoperational and $upY.idcode?">
+              <set_value name="$upN" operation="add"/>
+              <run_actions ref="md.AIC_Upkeep.Upkeep_stock_probe"><param name="ship" value="$upShip"/><param name="yard" value="$upY"/><param name="req" value="$upReq"/></run_actions>
+              <raise_lua_event name="'AIChat.upkeep_quote'" param="'r=' + $upReq + '|sid=' + $upShip.idcode + '|yid=' + $upY.idcode + '|fac=' + $upY.trueowner.id + '|md=' + ($upShip.repairprice / 1Cr) + '|ya=' + (if $upY.hasownaccount? then (if $upY.hasownaccount then 1 else 0) else -1) + '|fa=' + (if $upY.trueowner.hasownaccount then 1 else 0)"/>
+              <debug_text text="'AIC UPK PROBE YARD ' + $upY.idcode + ' ' + $upY.knownname + ' owner=' + $upY.trueowner.id + ' account=' + (if $upY.hasownaccount? then (if $upY.hasownaccount then 1 else 0) else -1) + ' money=' + (if $upY.money? then $upY.money / 1Cr else -1)" filter="general"/>
+            </do_if>
+          </do_for_each>
+        </do_if>
+        <raise_lua_event name="'AIChat.upkeep_probe_done'" param="'r=' + $upReq + '|status=' + (if not $upShip then 'no-owned-operational-ship' else if $upN == 0 then 'no-known-capable-yard' else 'candidates-sent')"/>
+        <debug_text text="'AIC UPK PROBE inspected=' + $upId + ' known_capable_yards=' + $upN + ' (read only)'" filter="general"/>
+      </actions>
+    </cue>
+    <!-- Player hull-request observations. Every enduring object is an MD ref;
+         Lua can admit/drop a provisional request but cannot invent its ship. -->
+    <library name="Upkeep_ensure" purpose="run_actions">
+      <actions>
+        <do_if value="not md.AIC_Upkeep.Store.$Req?"><set_value name="md.AIC_Upkeep.Store.$Req" exact="table[]"/></do_if>
+        <do_if value="not md.AIC_Upkeep.Store.$Seen?"><set_value name="md.AIC_Upkeep.Store.$Seen" exact="table[]"/></do_if>
+        <do_if value="not md.AIC_Upkeep.Store.$ByShip?"><set_value name="md.AIC_Upkeep.Store.$ByShip" exact="table[]"/></do_if>
+        <do_if value="not md.AIC_Upkeep.Store.$Trips?"><set_value name="md.AIC_Upkeep.Store.$Trips" exact="table[]"/></do_if>
+        <do_if value="not md.AIC_Upkeep.Store.$GovShips?"><set_value name="md.AIC_Upkeep.Store.$GovShips" exact="table[]"/></do_if>
+        <do_if value="not md.AIC_Upkeep.Store.$Seq?"><set_value name="md.AIC_Upkeep.Store.$Seq" exact="0"/></do_if>
+        <do_if value="not md.AIC_Upkeep.Store.$On?"><set_value name="md.AIC_Upkeep.Store.$On" exact="0"/></do_if>
+        <do_if value="not md.AIC_Upkeep.Store.$Ammo?"><set_value name="md.AIC_Upkeep.Store.$Ammo" exact="25"/></do_if>
+        <do_if value="not md.AIC_Upkeep.Store.$Hull?"><set_value name="md.AIC_Upkeep.Store.$Hull" exact="60"/></do_if>
+        <do_if value="not md.AIC_Upkeep.Store.$Reach?"><set_value name="md.AIC_Upkeep.Store.$Reach" exact="3"/></do_if>
+        <do_if value="not md.AIC_Upkeep.Store.$Who?"><set_value name="md.AIC_Upkeep.Store.$Who" exact="2"/></do_if>
+        <do_if value="not md.AIC_Upkeep.Store.$Floor?"><set_value name="md.AIC_Upkeep.Store.$Floor" exact="1000000"/></do_if>
+        <do_if value="not md.AIC_Upkeep.Store.$Stand?"><set_value name="md.AIC_Upkeep.Store.$Stand" exact="24"/></do_if>
+        <do_if value="not md.ai_influence_chat.Cards.$upkOn?"><set_value name="md.ai_influence_chat.Cards.$upkOn" exact="0"/></do_if>
+        <do_if value="not md.ai_influence_chat.Cards.$upkQ?"><set_value name="md.ai_influence_chat.Cards.$upkQ" exact="[]"/></do_if>
+      </actions>
+    </library>
+    <cue name="Upkeep_cfg" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'upkeep_cfg'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'upkeep_cfg'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_ensure"/>
+        <set_value name="$uc" exact="event.param3"/>
+        <do_if value="$uc.$on? and $uc.$who? and $uc.$hull? and $uc.$reach? and $uc.$floor? and $uc.$stand? and [0,1].indexof.{$uc.$on} gt 0 and [1,2,3].indexof.{$uc.$who} gt 0 and [40,60,80].indexof.{$uc.$hull} gt 0 and [0,1,3].indexof.{$uc.$reach} gt 0 and $uc.$floor ge 0 and $uc.$floor le 90071992547409L and [12,24,48].indexof.{$uc.$stand} gt 0">
+          <set_value name="md.AIC_Upkeep.Store.$On" exact="$uc.$on"/>
+          <set_value name="md.AIC_Upkeep.Store.$Who" exact="$uc.$who"/>
+          <set_value name="md.AIC_Upkeep.Store.$Hull" exact="$uc.$hull"/>
+          <do_if value="$uc.$ammo? and [0,10,25,50].indexof.{$uc.$ammo} gt 0"><set_value name="md.AIC_Upkeep.Store.$Ammo" exact="$uc.$ammo"/></do_if>
+          <set_value name="md.AIC_Upkeep.Store.$Reach" exact="$uc.$reach"/>
+          <set_value name="md.AIC_Upkeep.Store.$Floor" exact="$uc.$floor"/>
+          <set_value name="md.AIC_Upkeep.Store.$Stand" exact="$uc.$stand"/>
+          <set_value name="md.AIC_Upkeep.Store.$CfgAt" exact="player.age"/>
+          <set_value name="md.ai_influence_chat.Cards.$upkOn" exact="md.AIC_Upkeep.Store.$On"/>
+          <debug_text text="'AIC UPK CFG on=' + md.AIC_Upkeep.Store.$On + ' hull=' + md.AIC_Upkeep.Store.$Hull + ' ammo=' + md.AIC_Upkeep.Store.$Ammo + ' reach=' + md.AIC_Upkeep.Store.$Reach + ' floor=' + md.AIC_Upkeep.Store.$Floor" filter="general"/>
+        </do_if>
+      </actions>
+    </cue>
+    <library name="Upkeep_need_emit" purpose="run_actions">
+      <params><param name="r"/></params>
+      <actions>
+        <do_if value="$r.$ship and $r.$ship.exists and $r.$ship.isplayerowned">
+          <raise_lua_event name="'AIChat.upkeep_need'" param="'rid=' + $r.$id + '|sid=' + $r.$ship.idcode + '|seed=' + (if $r.$ship.pilot then $r.$ship.pilot.seed else '') + '|hull=' + $r.$hull + '|eng=' + $r.$eng + '|t=' + ($r.$seen / 1s) + '|prior=' + $r.$prior + '|pt=' + ($r.$pt / 1s) + '|fight=' + (if $r.$fight then 1 else 0)  + '|mn=' + (if $r.$stocks? then $r.$stocks.{1}.$count else 0) + '|mc=' + (if $r.$stocks? then $r.$stocks.{1}.$cap else 0) + '|mk=' + (if $r.$stocks? and $r.$stocks.{1}.$known then 1 else 0) + '|cn=' + (if $r.$stocks? then $r.$stocks.{2}.$count else 0) + '|cc=' + (if $r.$stocks? then $r.$stocks.{2}.$cap else 0) + '|ck=' + (if $r.$stocks? and $r.$stocks.{2}.$known then 1 else 0) + '|dn=' + (if $r.$stocks? then $r.$stocks.{3}.$count else 0) + '|dc=' + (if $r.$stocks? then $r.$stocks.{3}.$cap else 0) + '|dk=' + (if $r.$stocks? and $r.$stocks.{3}.$known then 1 else 0) + '|dp=' + (if $r.$stocks? and $r.$stocks.{3}.$prior then 1 else 0) + '|sm=' + $r.$ship.sector.macro.id"/>
+        </do_if>
+      </actions>
+    </library>
+    <library name="Upkeep_yards" purpose="run_actions">
+      <params><param name="r"/><param name="stage" default="'estimate'"/></params>
+      <actions>
+        <set_value name="$uyS" exact="$r.$ship"/>
+        <set_value name="$r.$cands" exact="[]"/>
+        <set_value name="$r.$quotes" exact="table[]"/><set_value name="$r.$stockQuotes" exact="table[]"/>
+        <set_value name="$r.$qSeq" exact="(if $r.$qSeq? then $r.$qSeq else 0) + 1"/>
+        <set_value name="$r.$nonce" exact="'upq_' + $r.$id + '_' + $r.$qSeq"/>
+        <set_value name="$r.$quoteAt" exact="player.age"/>
+        <set_value name="$r.$quoteStage" exact="$stage"/><set_value name="$r.$quoteStocks" exact="if $r.$stocks? then $r.$stocks else null"/>
+        <do_if value="$uyS and $uyS.exists and $uyS.isoperational and $uyS.isplayerowned and $uyS.sector">
+          <find_cluster_in_range name="$uyCl" object="$uyS" mindistance="0" maxdistance="md.AIC_Upkeep.Store.$Reach" multiple="true"/>
+          <set_value name="$uySpace" exact="if md.AIC_Upkeep.Store.$Reach == 0 then [$uyS.sector] else $uyCl"/>
+          <do_if value="not $r.$hAsk? or $r.$hAsk">
+          <find_station name="$uyAll" space="$uySpace" canbuildclass="$uyS.class" canbuildships="true" canbuildfor="faction.player" hascontrolentity="controlpost.shiptrader" knownto="faction.player" multiple="true">
+            <match_relation_to object="$uyS" relation="enemy" comparison="not"/>
+          </find_station>
+          </do_if>
+          <do_else>
+            <find_station name="$uyAll" space="$uySpace" canequipclass="$uyS.class" canbuildfor="faction.player" hascontrolentity="controlpost.shiptrader" knownto="faction.player" multiple="true"><match_relation_to object="$uyS" relation="enemy" comparison="not"/></find_station>
+            <find_station name="$uyAll" space="$uySpace" cansupplyclass="$uyS.class" canbuildfor="faction.player" hascontrolentity="controlpost.shiptrader" knownto="faction.player" multiple="true" append="true"><match_relation_to object="$uyS" relation="enemy" comparison="not"/></find_station>
+          </do_else>
+          <!-- Own usable yards first; no invented station, no discovery grant. -->
+          <do_for_each name="$uy" in="$uyAll">
+            <do_if value="$r.$cands.count lt 5 and $r.$cands.indexof.{$uy} == 0 and $uy.exists and $uy.isoperational and $uy.isplayerowned and (not $r.$stockAsk? or not ($r.$stockAsk.{1} or $r.$stockAsk.{2} or $r.$stockAsk.{3}) or $uy.canequipclass.{$uyS.class} or $uy.cansupplyclass.{$uyS.class})"><append_to_list name="$r.$cands" exact="$uy"/></do_if>
+          </do_for_each>
+          <do_for_each name="$uy" in="$uyAll">
+            <do_if value="$r.$cands.count lt 5 and $r.$cands.indexof.{$uy} == 0 and $uy.exists and $uy.isoperational and not $uy.isplayerowned and (not $r.$stockAsk? or not ($r.$stockAsk.{1} or $r.$stockAsk.{2} or $r.$stockAsk.{3}) or $uy.canequipclass.{$uyS.class} or $uy.cansupplyclass.{$uyS.class})"><append_to_list name="$r.$cands" exact="$uy"/></do_if>
+          </do_for_each>
+          <do_all exact="$r.$cands.count" counter="$uyi">
+            <set_value name="$uy" exact="$r.$cands.{$uyi}"/>
+            <run_actions ref="md.AIC_Upkeep.Upkeep_stock_quote" result="$uyStock"><param name="r" value="$r"/><param name="yard" value="$uy"/></run_actions>
+            <do_if value="$uyStock"><set_value name="$r.$stockQuotes.{'$' + $uyi}" exact="$uyStock"/></do_if>
+            <raise_lua_event name="'AIChat.upkeep_yard'" param="'rid=' + $r.$id + '|sid=' + $uyS.idcode + '|nonce=' + $r.$nonce + '|idx=' + $uyi + '|yid=' + $uy.idcode + '|fac=' + $uy.trueowner.id + '|stock=' + (if $uyStock then $uyStock.$price / 1Cr else -1) + '|stage=' + $stage"/>
+          </do_all>
+        </do_if>
+        <raise_lua_event name="'AIChat.upkeep_yards_done'" param="'rid=' + $r.$id + '|sid=' + $r.$sid + '|nonce=' + $r.$nonce + '|stage=' + $stage"/>
+      </actions>
+    </library>
+    <library name="Inspect_one" purpose="run_actions">
+      <params><param name="ship"/><param name="speaker" default="null"/></params>
+      <actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_ensure"/>
+        <do_if value="md.AIC_Upkeep.Store.$On != 1 or not md.AIC_Upkeep.Store.$CfgAt? or player.age - md.AIC_Upkeep.Store.$CfgAt gt 2min"><return value="'requests-off'"/></do_if>
+        <do_if value="not ($ship and $ship.exists and $ship.isoperational and $ship.isplayerowned and $ship.pilot and $ship.pilot.seed? and $ship.sector) or $ship == player.occupiedship"><return value="'not-eligible'"/></do_if>
+        <do_if value="not ($ship.primarypurpose? and $ship.primarypurpose == purpose.fight)"><return value="'not-eligible'"/></do_if>
+        <set_value name="$uiCapital" exact="$ship.isclass.ship_l or $ship.isclass.ship_xl"/>
+        <do_if value="not $uiCapital and $ship.commander"><return value="'under-commander'"/></do_if>
+        <do_if value="not $uiCapital and not (md.AIC_Upkeep.Store.$Who ge 2 and $ship.subordinates.count gt 0) and md.AIC_Upkeep.Store.$Who != 3"><return value="'not-eligible'"/></do_if>
+        <do_if value="not md.AIC_Upkeep.Store.$SeenCleanAt? or player.age - md.AIC_Upkeep.Store.$SeenCleanAt ge 10min">
+          <do_for_each name="$uiOld" in="md.AIC_Upkeep.Store.$Seen.keys.list">
+            <do_if value="not ($uiOld and $uiOld.exists and $uiOld.isplayerowned)"><remove_value name="md.AIC_Upkeep.Store.$Seen.{$uiOld}"/></do_if>
+          </do_for_each>
+          <set_value name="md.AIC_Upkeep.Store.$SeenCleanAt" exact="player.age"/>
+        </do_if>
+        <do_if value="md.AIC_Upkeep.Store.$Seen.{$ship}? and player.age - md.AIC_Upkeep.Store.$Seen.{$ship}.$t lt 30min"><return value="'inspection-spaced'"/></do_if>
+        <set_value name="$uiPrior" exact="if md.AIC_Upkeep.Store.$Seen.{$ship}? then md.AIC_Upkeep.Store.$Seen.{$ship}.$h else -1"/>
+        <set_value name="$uiPt" exact="if md.AIC_Upkeep.Store.$Seen.{$ship}? then md.AIC_Upkeep.Store.$Seen.{$ship}.$t else -1s"/>
+<run_actions ref="md.AIC_Upkeep.Upkeep_stock_need" result="$uiStocks"><param name="ship" value="$ship"/><param name="previous" value="if md.AIC_Upkeep.Store.$Seen.{$ship}? and md.AIC_Upkeep.Store.$Seen.{$ship}.$stocks? then md.AIC_Upkeep.Store.$Seen.{$ship}.$stocks else null"/></run_actions>
+        <set_value name="md.AIC_Upkeep.Store.$Seen.{$ship}" exact="table[$t=player.age,$h=$ship.hullpercentage,$stocks=$uiStocks]"/>
+        <set_value name="$uiStockLow" exact="false"/>
+        <do_all exact="3" counter="$uiSi">
+          <set_value name="$uiSl" exact="$uiStocks.{$uiSi}"/>
+          <do_if value="md.AIC_Upkeep.Store.$Ammo gt 0 and $uiSl.$known and ($uiSi != 3 or $uiSl.$prior) and $uiSl.$cap gt 0 and $uiSl.$count * 100 lt $uiSl.$cap * (if $uiSi == 3 then 25 else md.AIC_Upkeep.Store.$Ammo)"><set_value name="$uiStockLow" exact="true"/></do_if>
+        </do_all>
+        <debug_text text="'AIC UPK INSPECT ' + $ship.idcode + ' hull=' + $ship.hullpercentage + ' prior=' + $uiPrior + ' prior_at=' + $uiPt + ' now=' + player.age" filter="general"/>
+        <set_value name="$uiR" exact="if md.AIC_Upkeep.Store.$ByShip.{$ship}? and md.AIC_Upkeep.Store.$Req.{'$' + md.AIC_Upkeep.Store.$ByShip.{$ship}}? then md.AIC_Upkeep.Store.$Req.{'$' + md.AIC_Upkeep.Store.$ByShip.{$ship}} else null"/>
+        <do_if value="not $uiR">
+          <do_if value="$ship.hullpercentage ge md.AIC_Upkeep.Store.$Hull and not $uiStockLow"><return value="'above'"/></do_if>
+          <!-- At most one provisional request per observed ship. Lua owns final
+               trend/cooldown/personnel/docket admission and must answer. -->
+          <do_if value="md.AIC_Upkeep.Store.$Req.keys.count ge 40"><return value="'pending-full'"/></do_if>
+          <set_value name="md.AIC_Upkeep.Store.$Seq" exact="md.AIC_Upkeep.Store.$Seq + 1"/>
+          <set_value name="$uiId" exact="'R' + md.AIC_Upkeep.Store.$Seq"/>
+          <set_value name="$uiR" exact="table[$id=$uiId,$sid=$ship.idcode,$ship=$ship,$st='pending',$v=1,$paid=false,$refunded=false,$created=player.age]"/>
+          <set_value name="md.AIC_Upkeep.Store.$Req.{'$' + $uiId}" exact="$uiR"/>
+          <set_value name="md.AIC_Upkeep.Store.$ByShip.{$ship}" exact="$uiId"/>
+        </do_if>
+        <do_if value="$uiR.$st == 'pending' or $uiR.$st == 'OPEN'"><set_value name="$uiR.$stocks" exact="$uiStocks"/></do_if>
+        <set_value name="$uiR.$hull" exact="$ship.hullpercentage"/>
+        <set_value name="$uiR.$eng" exact="60 + (if $ship.assignedpilot then 40 * ([$ship.combinedskill,90].min + 10) / 100 else 0)"/>
+        <set_value name="$uiR.$prior" exact="$uiPrior"/>
+        <set_value name="$uiR.$pt" exact="$uiPt"/>
+        <set_value name="$uiR.$seen" exact="player.age"/>
+        <set_value name="$uiR.$fight" exact="false"/>
+        <do_if value="md.ai_influence_combat.State.$SdIncOf? and md.ai_influence_combat.State.$SdIncOf.{$ship}?">
+          <set_value name="$uiSect" exact="md.ai_influence_combat.State.$SdIncOf.{$ship}.$sec"/>
+          <do_if value="md.ai_influence_combat.State.$SdInc.{$uiSect}?">
+            <set_value name="$uiInc" exact="md.ai_influence_combat.State.$SdInc.{$uiSect}"/>
+            <set_value name="$uiR.$fight" exact="player.age - $uiInc.$last le 30min and ($uiInc.$fought.indexof.{$ship} gt 0 or $uiInc.$withdrew.indexof.{$ship} gt 0)"/>
+          </do_if>
+        </do_if>
+        <do_if value="$speaker and $speaker.exists"><set_value name="$uiR.$reporter" exact="$speaker"/></do_if>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_need_emit"><param name="r" value="$uiR"/></run_actions>
+        <return value="'pending-' + $uiR.$id"/>
+      </actions>
+    </library>
+    <cue name="Upkeep_inspect" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'upkeep_inspect'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'upkeep_inspect'"/></check_any></conditions>
+      <actions>
+        <set_value name="$uiSid" exact="if event.param3.$sid? then event.param3.$sid else ''"/>
+        <do_if value="$uiSid != ''">
+          <find_ship name="$uiAll" space="player.galaxy" owner="faction.player" recursive="true" multiple="true"/>
+          <do_for_each name="$uiS" in="$uiAll">
+            <do_if value="$uiS.exists and $uiS.idcode == $uiSid">
+              <run_actions ref="md.AIC_Upkeep.Inspect_one"><param name="ship" value="$uiS"/></run_actions><break/>
+            </do_if>
+          </do_for_each>
+        </do_if>
+      </actions>
+    </cue>
+    <cue name="Upkeep_file" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'upkeep_file'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'upkeep_file'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_ensure"/>
+        <set_value name="$ufId" exact="if event.param3.$rid? then event.param3.$rid else ''"/>
+        <set_value name="$ufR" exact="if md.AIC_Upkeep.Store.$Req.{'$' + $ufId}? then md.AIC_Upkeep.Store.$Req.{'$' + $ufId} else null"/>
+<set_value name="$ufChanged" exact="$ufR and $ufR.$stocks? and $ufR.$quoteStocks? and $ufR.$quoteStocks != $ufR.$stocks"/>
+        <do_if value="$ufR and ['pending','OPEN'].indexof.{$ufR.$st} gt 0 and event.param3.$v? and event.param3.$v ge $ufR.$v and event.param3.$h? and event.param3.$m? and event.param3.$c? and event.param3.$d? and [0,1].indexof.{event.param3.$h} gt 0 and [0,1].indexof.{event.param3.$m} gt 0 and [0,1].indexof.{event.param3.$c} gt 0 and [0,1].indexof.{event.param3.$d} gt 0">
+          <set_value name="$ufH" exact="event.param3.$h == 1"/>
+          <set_value name="$ufA" exact="[event.param3.$m == 1,event.param3.$c == 1,event.param3.$d == 1]"/>
+          <do_all exact="3" counter="$ufi">
+            <do_if value="$ufA.{$ufi} and (not $ufR.$stocks? or not $ufR.$stocks.{$ufi}.$known or ($ufi == 3 and not $ufR.$stocks.{$ufi}.$prior))"><set_value name="$ufA.{$ufi}" exact="false"/></do_if>
+            <do_if value="not $ufR.$stockAsk? or $ufR.$stockAsk.{$ufi} != $ufA.{$ufi}"><set_value name="$ufChanged" exact="true"/></do_if>
+          </do_all>
+          <do_if value="not $ufR.$hAsk? or $ufR.$hAsk != $ufH"><set_value name="$ufChanged" exact="true"/></do_if>
+          <set_value name="$ufR.$hAsk" exact="$ufH"/><set_value name="$ufR.$stockAsk" exact="$ufA"/>
+        </do_if>
+        <do_if value="$ufR and event.param3.$v? and event.param3.$v ge $ufR.$v and event.param3.$v ge 1 and $ufR.$st == 'pending'">
+          <set_value name="$ufR.$st" exact="'OPEN'"/><set_value name="$ufR.$v" exact="event.param3.$v"/>
+          <run_actions ref="md.AIC_Upkeep.Upkeep_yards"><param name="r" value="$ufR"/></run_actions>
+          <debug_text text="'AIC UPK FILE ' + $ufId + ' ' + $ufR.$sid" filter="general"/>
+          <do_if value="$ufR.$reporter? and $ufR.$reporter and $ufR.$reporter.exists">
+            <run_actions ref="md.ai_influence_combat.Report_hold"><param name="cmdr" value="$ufR.$reporter"/><param name="line" value="$ufR.$ship.knownname + ': filed as ' + $ufId + ' with your requests for repairs and supplies.'"/></run_actions>
+            <remove_value name="$ufR.$reporter"/>
+          </do_if>
+        </do_if>
+        <do_elseif value="$ufR and $ufR.$st == 'OPEN' and event.param3.$v? and event.param3.$v ge $ufR.$v">
+          <set_value name="$ufR.$v" exact="event.param3.$v"/>
+          <do_if value="$ufChanged"><run_actions ref="md.AIC_Upkeep.Upkeep_yards"><param name="r" value="$ufR"/></run_actions></do_if>
+        </do_elseif>
+      </actions>
+    </cue>
+    <cue name="Upkeep_drop" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'upkeep_drop'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'upkeep_drop'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_ensure"/>
+        <set_value name="$udId" exact="if event.param3.$rid? then event.param3.$rid else ''"/>
+        <set_value name="$udR" exact="if md.AIC_Upkeep.Store.$Req.{'$' + $udId}? then md.AIC_Upkeep.Store.$Req.{'$' + $udId} else null"/>
+        <do_if value="$udR and not $udR.$paid and ($udR.$st == 'pending' or ($udR.$st == 'OPEN' and event.param3.$done? and event.param3.$done == 1))">
+          <do_if value="$udR.$ship and $udR.$ship.exists and md.AIC_Upkeep.Store.$ByShip.{$udR.$ship}? and md.AIC_Upkeep.Store.$ByShip.{$udR.$ship} == $udId"><remove_value name="md.AIC_Upkeep.Store.$ByShip.{$udR.$ship}"/></do_if>
+          <run_actions ref="md.AIC_Upkeep.Upkeep_release"><param name="r" value="$udR"/></run_actions>
+          <debug_text text="'AIC UPK DROP ' + $udId + ' cause=' + (if event.param3.$cause? then event.param3.$cause else 'unread')" filter="general"/>
+          <remove_value name="md.AIC_Upkeep.Store.$Req.{'$' + $udId}"/>
+        </do_if>
+      </actions>
+    </cue>
+    <cue name="Upkeep_quote_return" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'upkeep_quote_return'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'upkeep_quote_return'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_ensure"/>
+        <set_value name="$uq" exact="event.param3"/>
+        <set_value name="$uqR" exact="if $uq.$rid? and md.AIC_Upkeep.Store.$Req.{'$' + $uq.$rid}? then md.AIC_Upkeep.Store.$Req.{'$' + $uq.$rid} else null"/>
+        <do_if value="$uqR and $uqR.$nonce? and $uq.$nonce? and $uqR.$nonce == $uq.$nonce and player.age - $uqR.$quoteAt le 60s and $uq.$idx? and $uq.$idx ge 1 and $uq.$idx le $uqR.$cands.count and $uq.$price? and $uq.$price ge 0 and $uq.$price le 90071992547409L">
+          <set_value name="$uqR.$quotes.{'$' + $uq.$idx}" exact="$uq.$price"/>
+        </do_if>
+      </actions>
+    </cue>
+    <cue name="Upkeep_sync" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'upkeep_sync'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'upkeep_sync'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_ensure"/>
+        <do_for_each name="$usK" in="md.AIC_Upkeep.Store.$Req.keys.list">
+          <set_value name="$usR" exact="md.AIC_Upkeep.Store.$Req.{$usK}"/>
+          <do_if value="$usR.$st == 'pending'"><run_actions ref="md.AIC_Upkeep.Upkeep_need_emit"><param name="r" value="$usR"/></run_actions></do_if>
+          <do_else><run_actions ref="md.AIC_Upkeep.Upkeep_state_emit"><param name="r" value="$usR"/></run_actions></do_else>
+        </do_for_each>
+      </actions>
+    </cue>
+    <cue name="Upkeep_words_ready" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'upkeep_words_ready'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'upkeep_words_ready'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_ensure"/>
+        <set_value name="$uwId" exact="if event.param3.$rid? then event.param3.$rid else ''"/>
+        <set_value name="$uwR" exact="if md.AIC_Upkeep.Store.$Req.{'$' + $uwId}? then md.AIC_Upkeep.Store.$Req.{'$' + $uwId} else null"/>
+        <do_if value="$uwR and $uwR.$st == 'OPEN' and event.param3.$v? and event.param3.$v == $uwR.$v and $uwR.$ship and $uwR.$ship.exists">
+          <run_actions ref="md.ai_influence_galaxynews.In_comms_range" result="$uwIn"><param name="obj" value="$uwR.$ship"/></run_actions>
+          <do_if value="$uwIn"><raise_lua_event name="'AIChat.upkeep_words_reached'" param="'rid=' + $uwId + '|v=' + $uwR.$v"/></do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- Execution is entered only through an exact player approval/PayId.
+         Orders, paid/refunded guards, component refs and receipts live in MD. -->
+    <library name="Upkeep_state_emit" purpose="run_actions">
+      <params><param name="r"/></params>
+      <actions>
+        <raise_lua_event name="'AIChat.upkeep_state'" param="'rid=' + $r.$id + '|sid=' + $r.$sid + '|v=' + $r.$v + '|rev=' + (if $r.$rev? then $r.$rev else 0) + '|st=' + $r.$st + '|pid=' + (if $r.$pid? then $r.$pid else '') + '|n=' + (if $r.$nApproved? then $r.$nApproved else 0) + '|ceil=' + (if $r.$ceil? then $r.$ceil else 0) + '|floor=' + (if $r.$floor? then $r.$floor else 0) + '|br=' + (if $r.$br? and $r.$br then 1 else 0) + '|dip=' + (if $r.$dip? then $r.$dip else 0) + '|review=' + (if $r.$reviewUntil? and $r.$reviewUntil gt player.age then 1 else 0) + '|refund=' + (if $r.$refundAmt? then $r.$refundAmt else 0) + '|paid=' + (if $r.$paidAmt? then $r.$paidAmt else 0) + '|hull=' + (if $r.$ship and $r.$ship.exists then $r.$ship.hullpercentage else $r.$hull) + '|yard=' + (if $r.$yard? and $r.$yard and $r.$yard.exists then $r.$yard.idcode else '') + '|fac=' + (if $r.$payFac? then $r.$payFac.id else '') + '|estimate=' + (if $r.$estimate? then $r.$estimate else -1) + '|stockdone=' + (if $r.$stockDone? then $r.$stockDone else 0) + '|why=' + (if $r.$why? then $r.$why else '')"/>
+      </actions>
+    </library>
+    <library name="Upkeep_set" purpose="run_actions">
+      <params><param name="r"/><param name="state"/><param name="why" default="''"/></params>
+      <actions>
+        <set_value name="$r.$st" exact="$state"/><set_value name="$r.$why" exact="$why"/>
+        <set_value name="$r.$rev" exact="(if $r.$rev? then $r.$rev else 0) + 1"/>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_state_emit"><param name="r" value="$r"/></run_actions>
+        <debug_text text="'AIC UPK STATE ' + $r.$id + ' ' + $r.$sid + ' ' + $state + ' - ' + $why" filter="general"/>
+      </actions>
+    </library>
+    <library name="Upkeep_release" purpose="run_actions">
+      <params><param name="r"/></params>
+      <actions>
+        <do_if value="md.AIC_Upkeep.Store.$Trips? and md.AIC_Upkeep.Store.$Trips.{$r.$ship}? and md.AIC_Upkeep.Store.$Trips.{$r.$ship} == $r.$id"><remove_value name="md.AIC_Upkeep.Store.$Trips.{$r.$ship}"/></do_if>
+        <do_if value="$r.$ship and $r.$ship.exists">
+          <signal_objects object="$r.$ship" param="'aic_upk_release'" param2="$r.$id"/>
+          <do_if value="$r.$ord? and $r.$ord and $r.$ord.exists">
+            <run_actions ref="md.ai_influence_combat.Sa_kids"><param name="x" value="$r.$ship"/><param name="ord" value="$r.$ord"/><param name="keep" value="if $r.$pre? then $r.$pre else []"/></run_actions>
+            <do_if value="not @$r.$ord.object.zone.isclass.highway"><cancel_order order="$r.$ord"/></do_if>
+            <do_else><run_actions ref="md.aic_order_priority.Order_cancel_when_clear"><param name="order" value="$r.$ord"/></run_actions></do_else>
+          </do_if>
+        </do_if>
+        <set_value name="$r.$ord" exact="null"/>
+      </actions>
+    </library>
+    <library name="Upkeep_notice" purpose="run_actions">
+      <params><param name="r"/><param name="text"/></params>
+      <actions>
+        <run_actions ref="md.ai_influence_galaxynews.Comms_write">
+          <param name="title" value="'FLEET SERVICE - ' + (if $r.$ship and $r.$ship.exists then $r.$ship.knownname else $r.$sid)"/>
+          <param name="body" value="$text"/><param name="sender" value="'Fleet Service'"/><param name="high" value="false"/><param name="cship" value="if $r.$ship and $r.$ship.exists then $r.$ship else null"/>
+        </run_actions>
+      </actions>
+    </library>
+    <library name="Upkeep_finish" purpose="run_actions">
+      <params><param name="r"/><param name="state"/><param name="why"/><param name="notice" default="true"/></params>
+      <actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_release"><param name="r" value="$r"/></run_actions>
+        <set_value name="$r.$closedAt" exact="player.age"/>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_set"><param name="r" value="$r"/><param name="state" value="$state"/><param name="why" value="$why"/></run_actions>
+        <do_if value="$notice"><run_actions ref="md.AIC_Upkeep.Upkeep_notice"><param name="r" value="$r"/><param name="text" value="$why"/></run_actions></do_if>
+        <do_if value="$r.$ship and $r.$ship.exists">
+          <run_actions ref="md.ai_influence_combat.Report_hold"><param name="cmdr" value="$r.$ship"/><param name="line" value="'FLEET SERVICE ' + $r.$id + ': ' + $why"/></run_actions>
+        </do_if>
+      </actions>
+    </library>
+    <library name="Upkeep_reopen" purpose="run_actions">
+      <params><param name="r"/><param name="why"/></params>
+      <actions>
+        <do_if value="$r.$paid"><return value="false"/></do_if>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_release"><param name="r" value="$r"/></run_actions>
+        <remove_value name="$r.$reviewUntil"/>
+        <set_value name="$r.$v" exact="$r.$v + 1"/>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_set"><param name="r" value="$r"/><param name="state" value="'OPEN'"/><param name="why" value="$why"/></run_actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_notice"><param name="r" value="$r"/><param name="text" value="$why"/></run_actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_yards"><param name="r" value="$r"/></run_actions>
+        <return value="true"/>
+      </actions>
+    </library>
+    <cue name="Upkeep_decide" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'upkeep_decide'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'upkeep_decide'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_ensure"/>
+        <set_value name="$ud" exact="event.param3"/>
+        <set_value name="$ur" exact="if $ud.$rid? and md.AIC_Upkeep.Store.$Req.{'$' + $ud.$rid}? then md.AIC_Upkeep.Store.$Req.{'$' + $ud.$rid} else null"/>
+        <do_if value="$ur and $ur.$st == 'OPEN' and not $ur.$paid and $ud.$v? and $ud.$v == $ur.$v and $ud.$pid? and $ud.$ceiling? and $ud.$floor? and $ud.$dip? and $ud.$belowReserve?">
+          <set_value name="$un" exact="(if $ur.$nApproved? then $ur.$nApproved else 0) + 1"/>
+          <do_if value="$ud.$pid == 'upk_' + $ur.$id + '_' + $un and $ud.$ceiling ge 0 and $ud.$ceiling le 90071992547409L and $ud.$floor ge 0 and $ud.$floor le 90071992547409L and $ud.$dip ge 0 and $ud.$dip le 180143985094818L and ($ud.$belowReserve == 1 or $ud.$dip == 0)">
+            <set_value name="$ur.$nApproved" exact="$un"/><set_value name="$ur.$pid" exact="$ud.$pid"/>
+            <set_value name="$ur.$ceil" exact="$ud.$ceiling"/><set_value name="$ur.$floor" exact="$ud.$floor"/>
+            <set_value name="$ur.$br" exact="$ud.$belowReserve == 1"/><set_value name="$ur.$dip" exact="$ud.$dip"/>
+            <set_value name="$ur.$approvedAt" exact="player.age"/><set_value name="$ur.$expires" exact="player.age + md.AIC_Upkeep.Store.$Stand * 1h"/>
+            <set_value name="$ur.$alone" exact="false"/>
+            <run_actions ref="md.AIC_Upkeep.Upkeep_set"><param name="r" value="$ur"/><param name="state" value="'APPROVED'"/><param name="why" value="'Your approval reached the ship. Nothing has been paid yet.'"/></run_actions>
+            <do_if value="$ur.$reviewUntil? and player.age lt $ur.$reviewUntil and $ur.$ship and $ur.$ship.exists and $ur.$yard and $ur.$yard.exists and (@$ur.$ship.dock.container == $ur.$yard or @$ur.$ship.parkedat == $ur.$yard)">
+              <remove_value name="$ur.$reviewUntil"/>
+              <run_actions ref="md.AIC_Upkeep.Upkeep_set"><param name="r" value="$ur"/><param name="state" value="'AT_YARD'"/><param name="why" value="'Your new dock approval arrived; reading the price again before any debit.'"/></run_actions>
+              <set_value name="$ur.$priceTry" exact="1"/>
+              <run_actions ref="md.AIC_Upkeep.Upkeep_price"><param name="r" value="$ur"/></run_actions>
+            </do_if>
+            <do_else><run_actions ref="md.AIC_Upkeep.Upkeep_begin"><param name="r" value="$ur"/></run_actions></do_else>
+          </do_if>
+          <do_else><run_actions ref="md.AIC_Upkeep.Upkeep_state_emit"><param name="r" value="$ur"/></run_actions></do_else>
+        </do_if>
+        <do_elseif value="$ur"><run_actions ref="md.AIC_Upkeep.Upkeep_state_emit"><param name="r" value="$ur"/></run_actions></do_elseif>
+      </actions>
+    </cue>
+    <library name="Upkeep_begin" purpose="run_actions">
+      <params><param name="r"/></params>
+      <actions>
+        <set_value name="$ubS" exact="$r.$ship"/>
+        <do_if value="not ($ubS and $ubS.exists and $ubS.isoperational and $ubS.isplayerowned)">
+          <run_actions ref="md.AIC_Upkeep.Upkeep_finish"><param name="r" value="$r"/><param name="state" value="'VOID'"/><param name="why" value="'The ship is no longer available for the approved repair. Nothing was bought.'"/></run_actions><return/>
+        </do_if>
+        <do_if value="$ubS == player.occupiedship"><run_actions ref="md.AIC_Upkeep.Upkeep_set"><param name="r" value="$r"/><param name="state" value="'YOURS'"/><param name="why" value="'The Commander is flying her; the approval waits.'"/></run_actions><return/></do_if>
+        <run_actions ref="md.ai_influence_galaxynews.In_comms_range" result="$ubRange"><param name="obj" value="$ubS"/></run_actions>
+        <do_if value="not $ubRange or not $ubS.pilot"><run_actions ref="md.AIC_Upkeep.Upkeep_set"><param name="r" value="$r"/><param name="state" value="'HELD'"/><param name="why" value="if not $ubRange then 'Waiting for word to reach the ship.' else 'Waiting for a captain; no purchase has been made.'"/></run_actions><return/></do_if>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_set"><param name="r" value="$r"/><param name="state" value="'APPROVED'"/><param name="why" value="'Reading the capable yards before any ship moves.'"/></run_actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_yards"><param name="r" value="$r"/><param name="stage" value="'pick'"/></run_actions>
+      </actions>
+    </library>
+    <library name="Upkeep_trip" purpose="run_actions">
+      <params><param name="r"/></params>
+      <actions>
+        <set_value name="md.AIC_Upkeep.Store.$Trips.{$r.$ship}" exact="$r.$id"/>
+        <create_order name="$utOrd" object="$r.$ship" id="'DockAndWait'" immediate="true">
+          <param name="destination" value="$r.$yard"/><param name="building" value="true"/><param name="internalorder" value="true"/>
+          <param name="timeout" value="30min"/><param name="waittime" value="20min"/><param name="releasesignal" value="['aic_upk_release',$r.$id]"/>
+        </create_order>
+        <set_value name="$r.$ord" exact="$utOrd"/>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_set"><param name="r" value="$r"/><param name="state" value="'UNDER_WAY'"/><param name="why" value="'The approved yard visit has started. No repair or payment is complete.'"/></run_actions>
+        <debug_text text="'AIC UPK GO ' + $r.$id + ' ' + $r.$sid + ' yard=' + $r.$yard.idcode + ' pid=' + $r.$pid" filter="general"/>
+      </actions>
+    </library>
+    <cue name="Upkeep_go" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'upkeep_go'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'upkeep_go'"/></check_any></conditions>
+      <actions>
+        <set_value name="$ug" exact="event.param3"/>
+        <set_value name="$ur" exact="if $ug.$rid? and md.AIC_Upkeep.Store.$Req? and md.AIC_Upkeep.Store.$Req.{'$' + $ug.$rid}? then md.AIC_Upkeep.Store.$Req.{'$' + $ug.$rid} else null"/>
+        <do_if value="$ur and $ur.$st == 'APPROVED' and not $ur.$paid and $ug.$pid? and $ug.$pid == $ur.$pid and $ug.$nonce? and $ug.$nonce == $ur.$nonce and $ur.$quoteStage == 'pick' and player.age - $ur.$quoteAt le 60s and $ug.$idx?">
+          <do_if value="$ug.$idx == 0"><run_actions ref="md.AIC_Upkeep.Upkeep_reopen"><param name="r" value="$ur"/><param name="why" value="'No priced capable yard within reach fits your ceiling. Nothing bought; the request is open again.'"/></run_actions></do_if>
+          <do_elseif value="$ug.$idx ge 1 and $ug.$idx le $ur.$cands.count and $ur.$quotes.{'$' + $ug.$idx}? and $ur.$quotes.{'$' + $ug.$idx} le $ur.$ceil">
+            <set_value name="$uy" exact="$ur.$cands.{$ug.$idx}"/>
+            <do_if value="$uy.exists and $uy.isoperational and $ur.$ship and $ur.$ship.exists and $ur.$ship.isoperational and $ur.$ship.isplayerowned and $ur.$ship != player.occupiedship and not $uy.ishostileto.{$ur.$ship}">
+              <set_value name="$ur.$yard" exact="$uy"/><set_value name="$ur.$payFac" exact="$uy.trueowner"/>
+              <set_value name="$ur.$pre" exact="[]"/><do_for_each name="$uo" in="$ur.$ship.orders"><append_to_list name="$ur.$pre" exact="$uo"/></do_for_each>
+              <set_value name="$ur.$default" exact="$ur.$ship.defaultorder"/>
+              <set_value name="$ur.$goAt" exact="player.age"/><set_value name="$ur.$resume" exact="false"/>
+              <run_actions ref="md.AIC_Upkeep.Upkeep_trip"><param name="r" value="$ur"/></run_actions>
+            </do_if>
+            <do_else><run_actions ref="md.AIC_Upkeep.Upkeep_reopen"><param name="r" value="$ur"/><param name="why" value="'The ship or yard changed before departure. Nothing was bought.'"/></run_actions></do_else>
+          </do_elseif>
+        </do_if>
+      </actions>
+    </cue>
+    <library name="Upkeep_price" purpose="run_actions">
+      <params><param name="r"/></params>
+      <actions>
+        <set_value name="$r.$qSeq" exact="(if $r.$qSeq? then $r.$qSeq else 0) + 1"/>
+        <set_value name="$r.$nonce" exact="'upq_' + $r.$id + '_' + $r.$qSeq"/>
+        <set_value name="$r.$quoteStage" exact="'final'"/><set_value name="$r.$quoteAt" exact="player.age"/>
+        <set_value name="$r.$cands" exact="[$r.$yard]"/><set_value name="$r.$quotes" exact="table[]"/><set_value name="$r.$stockQuotes" exact="table[]"/>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_stock_quote" result="$upStock"><param name="r" value="$r"/><param name="yard" value="$r.$yard"/></run_actions>
+        <do_if value="$upStock"><set_value name="$r.$stockQuotes.{'$1'}" exact="$upStock"/></do_if>
+        <raise_lua_event name="'AIChat.upkeep_yard'" param="'rid=' + $r.$id + '|sid=' + $r.$sid + '|nonce=' + $r.$nonce + '|idx=1|yid=' + $r.$yard.idcode + '|fac=' + $r.$yard.trueowner.id + '|stock=' + (if $upStock then $upStock.$price / 1Cr else -1) + '|stage=final'"/>
+        <raise_lua_event name="'AIChat.upkeep_yards_done'" param="'rid=' + $r.$id + '|sid=' + $r.$sid + '|nonce=' + $r.$nonce + '|stage=final'"/>
+      </actions>
+    </library>
+<library name="Upkeep_refund" purpose="run_actions">
+      <params><param name="r"/><param name="why"/></params>
+      <actions>
+        <do_if value="not $r.$paid or not $r.$paidAmt? or $r.$paidAmt lt 0"><return value="false"/></do_if>
+        <do_if value="$r.$refunded"><return/>
+        </do_if>
+        <set_value name="$r.$refunded" exact="true"/>
+        <set_value name="$refundDue" exact="$r.$paidAmt"/>
+        <set_value name="$kept" exact="0"/>
+        <do_if value="$r.$invoice? and $r.$serviceAt?">
+          <do_if value="$r.$build? and $r.$build and $r.$build.exists and $r.$yard and $r.$yard.exists"><remove_build object="$r.$yard" build="$r.$build"/></do_if>
+          <run_actions ref="md.AIC_Upkeep.Upkeep_stock_receipt" result="$receipt"><param name="r" value="$r"/></run_actions>
+          <set_value name="$kept" exact="$receipt.$retained / 1Cr"/>
+          <set_value name="$r.$stockDone" exact="$receipt.$n"/>
+          <do_if value="$r.$repairOrdered? and $r.$repairOrdered and $r.$repairPrice? and $r.$repairPrice gt 0"><set_value name="$kept" exact="$kept + $r.$repairPrice"/></do_if>
+          <set_value name="$kept" exact="[$kept,$r.$paidAmt].min"/>
+          <set_value name="$refundDue" exact="[[$r.$paidAmt - $kept,0].max,$r.$paidAmt].min"/>
+          <set_value name="$why" exact="$why + ' Stock read back: ' + $receipt.$n + '/' + $r.$invoice.$n + ' added items; retained service charge ' + $kept + ' Cr. Any unconfirmed retained work is a loss, not a completed service.'"/>
+        </do_if>
+        <set_value name="$mlB" exact="player.money"/>
+        <do_if value="$r.$paidAmt? and $r.$paidAmt gt 0 and $r.$yard and $r.$yard.exists"><transfer_money from="$r.$yard" to="faction.player" amount="$refundDue * 1Cr"/><run_actions ref="md.ai_influence_chat.Money_log"><param name="before" value="$mlB"/><param name="why" value="'fleet service: refund, ' + $r.$sid + ' (' + $r.$id + ')'"/><param name="who" value="$r.$payFac.knownname"/></run_actions>
+        </do_if>
+        <set_value name="$r.$refundAmt" exact="(player.money - $mlB) / 1Cr"/>
+        <do_if value="$r.$refundAmt gt 0"><run_actions ref="md.ai_influence_chat.Pay_reverse"><param name="pid" value="'upkr_' + $r.$id + '_' + $r.$nApproved"/><param name="original" value="$r.$pid"/><param name="fac" value="$r.$payFac.id"/><param name="before" value="$mlB"/><param name="why" value="'fleet service: refund, ' + $r.$id"/><param name="final" value="1"/></run_actions></do_if>
+        <do_if value="$r.$paidAmt gt 0 and $r.$refundAmt le 0"><raise_lua_event name="'AIChat.pay_close'" param="'pid=' + $r.$pid"/></do_if>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_finish"><param name="r" value="$r"/><param name="state" value="if $r.$refundAmt ge $r.$paidAmt then 'REFUNDED' else 'FAILED'"/><param name="why" value="$why + ' Returned ' + $r.$refundAmt + ' Cr of ' + $r.$paidAmt + ' Cr; refund shortfall (loss) ' + [$refundDue - $r.$refundAmt,0].max + ' Cr.'"/></run_actions>
+      </actions>
+    </library>
+<library name="Upkeep_charge" purpose="run_actions">
+      <params><param name="r"/><param name="price"/></params>
+      <actions>
+        <do_if value="$r.$st != 'AT_YARD' or $r.$paid or not $r.$pid? or $r.$pid == '' or not md.AIC_Upkeep.Store.$CfgAt? or player.age - md.AIC_Upkeep.Store.$CfgAt gt 2min"><return value="false"/></do_if>
+        <set_value name="$us" exact="$r.$ship"/><set_value name="$uy" exact="$r.$yard"/>
+        <do_if value="not ($us and $us.exists and $us.isoperational and $us.isplayerowned and $uy and $uy.exists and $uy.isoperational) or $us == player.occupiedship or not (@$us.dock.container == $uy or @$us.parkedat == $uy) or $uy.trueowner != $r.$payFac or $uy.ishostileto.{$us}"><return value="false"/></do_if>
+        <do_if value="not $r.$hAsk? or $r.$hAsk">
+        <find_station name="$capable" space="$us.sector" canbuildclass="$us.class" canbuildships="true" canbuildfor="faction.player" hascontrolentity="controlpost.shiptrader" knownto="faction.player" multiple="true"><match_relation_to object="$us" relation="enemy" comparison="not"/></find_station>
+        </do_if>
+        <do_else>
+          <find_station name="$capable" space="$us.sector" canequipclass="$us.class" canbuildfor="faction.player" hascontrolentity="controlpost.shiptrader" knownto="faction.player" multiple="true"><match_relation_to object="$us" relation="enemy" comparison="not"/></find_station>
+          <find_station name="$capable" space="$us.sector" cansupplyclass="$us.class" canbuildfor="faction.player" hascontrolentity="controlpost.shiptrader" knownto="faction.player" multiple="true" append="true"><match_relation_to object="$us" relation="enemy" comparison="not"/></find_station>
+        </do_else>
+        <do_if value="$capable.indexof.{$uy} == 0"><return value="false"/></do_if>
+        <do_if value="$price lt 0 or $price gt $r.$ceil or $price gt 90071992547409L"><return value="false"/></do_if>
+        <set_value name="$other" exact="0"/>
+        <do_for_each name="$ok" in="md.AIC_Upkeep.Store.$Req.keys.list">
+          <set_value name="$or" exact="md.AIC_Upkeep.Store.$Req.{$ok}"/>
+          <do_if value="$or != $r and ['APPROVED','HELD','YOURS','UNDER_WAY','AT_YARD'].indexof.{$or.$st} gt 0 and $or.$ceil?"><set_value name="$other" exact="$other + $or.$ceil"/></do_if>
+        </do_for_each>
+        <set_value name="$floor" exact="[$r.$floor,md.AIC_Upkeep.Store.$Floor].max"/>
+        <do_if value="player.money / 1Cr lt $price or (player.money / 1Cr) - $price lt $floor + $other - (if $r.$br then $r.$dip else 0)"><return value="false"/></do_if>
+<do_if value="$r.$stockAsk? and ($r.$stockAsk.{1} or $r.$stockAsk.{2} or $r.$stockAsk.{3})">
+          <do_if value="not $r.$stockQuotes? or not $r.$stockQuotes.{'$1'}? or md.AIC_Upkeep.Store.$Ammo == 0 or not ($uy.canequipclass.{$us.class} or $uy.cansupplyclass.{$us.class})"><return value="false"/></do_if>
+          <run_actions ref="md.AIC_Upkeep.Upkeep_stock_quote" result="$current"><param name="r" value="$r"/><param name="yard" value="$uy"/></run_actions>
+          <set_value name="$offered" exact="$r.$stockQuotes.{'$1'}"/>
+          <do_if value="not $current or $current.$price != $offered.$price or $current.$n != $offered.$n"><return value="false"/></do_if>
+          <do_for_each name="$w" valuename="$q" in="$offered.$delta"><do_if value="not $current.$delta.{$w}? or $current.$delta.{$w} != $q"><return value="false"/></do_if></do_for_each>
+          <set_value name="$r.$invoice" exact="$current"/>
+          <set_value name="$r.$repairPrice" exact="[$price - ($current.$price / 1Cr),0].max"/>
+        </do_if>
+        <set_value name="$r.$comps" exact="[]"/>
+        <find_object_component name="$comps" object="$us" checkoperational="false" multiple="true">
+          <match_any><match restorable="true"/><match repairable="true" invulnerable="false"><match_hull min="100" negate="true"/></match><match needsrepair="true" invulnerable="false"><match_hull min="100" negate="true"/></match></match_any>
+        </find_object_component>
+        <set_value name="$r.$comps" exact="$comps"/>
+        <set_value name="$r.$paid" exact="true"/>
+        <run_actions ref="md.ai_influence_chat.Pay_once" result="$once"><param name="pid" value="$r.$pid"/></run_actions>
+        <do_if value="not $once"><run_actions ref="md.AIC_Upkeep.Upkeep_finish"><param name="r" value="$r"/><param name="state" value="'FAILED'"/><param name="why" value="'That payment identity was already used. No new debit was made.'"/></run_actions><return value="false"/></do_if>
+        <!-- Dummy native accounts return random money; they are not settlement evidence. -->
+        <set_value name="$yAcct" exact="$uy.hasownaccount"/><set_value name="$fAcct" exact="$r.$payFac.hasownaccount"/>
+        <set_value name="$yb" exact="if $yAcct then $uy.money else 0Cr"/><set_value name="$fb" exact="if $fAcct then $r.$payFac.money else 0Cr"/>
+        <set_value name="$mlB" exact="player.money"/><do_if value="not $uy.isplayerowned and $price gt 0"><transfer_money from="faction.player" to="$uy" amount="$price * 1Cr"/><run_actions ref="md.ai_influence_chat.Money_log"><param name="before" value="$mlB"/><param name="why" value="'fleet service: ' + (if $r.$invoice? then 'repairs and supplies, ' else 'hull repair, ') + $us.knownname + ' at ' + $uy.knownname + ' (' + $r.$id + ')'"/><param name="who" value="$r.$payFac.knownname"/></run_actions>
+        </do_if>
+        <set_value name="$r.$paidAmt" exact="($mlB - player.money) / 1Cr"/>
+        <set_value name="$yd" exact="if $yAcct then ($uy.money - $yb) / 1Cr else -1"/><set_value name="$fd" exact="if $fAcct then ($r.$payFac.money - $fb) / 1Cr else -1"/>
+        <set_value name="$r.$acct" exact="if $r.$paidAmt gt 0 and (($yAcct and $yd ge $r.$paidAmt) or ($fAcct and $fd ge $r.$paidAmt)) then 1 else 0"/>
+        <run_actions ref="md.ai_influence_chat.Pay_credit"><param name="pid" value="$r.$pid"/><param name="fac" value="$r.$payFac.id"/><param name="before" value="$mlB"/><param name="why" value="'fleet service: ' + (if $r.$invoice? then 'repairs and supplies, ' else 'hull repair, ') + $r.$id"/><param name="refundable" value="1"/><param name="acctoverride" value="$r.$acct"/></run_actions>
+        <debug_text text="'AIC UPK PAID ' + $r.$id + ' pid=' + $r.$pid + ' asked=' + $price + ' actual=' + $r.$paidAmt + ' yard=' + $uy.idcode + ' yard_delta=' + $yd + ' faction_delta=' + $fd + ' acct=' + $r.$acct + ' yard_hasaccount=' + (if $yAcct then 1 else 0) + ' faction_hasaccount=' + (if $fAcct then 1 else 0)" filter="general"/>
+        <do_if value="not $uy.isplayerowned and (($price gt 0 and $r.$paidAmt != $price) or $r.$paidAmt gt $r.$ceil)">
+          <run_actions ref="md.AIC_Upkeep.Upkeep_refund"><param name="r" value="$r"/><param name="why" value="'The actual payment did not match the permitted charge; no service was requested.'"/></run_actions><return value="false"/>
+        </do_if>
+        <set_value name="$r.$serviceAt" exact="player.age"/>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_set"><param name="r" value="$r"/><param name="state" value="'PAID'"/><param name="why" value="if $r.$paidAmt gt 0 then 'The yard was paid; completion is not yet confirmed.' else 'No credits were charged; completion is not yet confirmed.'"/></run_actions>
+<do_if value="not $r.$hAsk? or $r.$hAsk"><set_value name="$r.$repairOrdered" exact="true"/><signal_objects object="$uy" param="'repairs_initiate'" param2="$us" param3="[100,$r.$comps]"/></do_if>
+        <do_if value="$r.$invoice? and $r.$invoice.$n gt 0">
+          <set_value name="$beforeBuild" exact="[]"/><do_for_each name="$bo" in="$us.orders"><append_to_list name="$beforeBuild" exact="$bo"/></do_for_each>
+          <add_build_to_modify_ship object="$uy" buildobject="$us" ammo="$r.$invoice.$ammo" units="$r.$invoice.$units" price="0Cr" immediate="true" internal="true" result="$r.$build"/>
+          <do_if value="not $r.$build"><run_actions ref="md.AIC_Upkeep.Upkeep_refund"><param name="r" value="$r"/><param name="why" value="'The yard did not accept the supply build.'"/></run_actions></do_if>
+          <do_else>
+            <set_value name="$r.$equip" exact="null"/>
+            <do_for_each name="$bo" in="$us.orders"><do_if value="$bo.id == 'Equip' and $beforeBuild.indexof.{$bo} == 0"><set_value name="$r.$equip" exact="$bo"/></do_if></do_for_each>
+            <signal_cue_instantly cue="md.AIC_Upkeep.Upkeep_build_watch" param="$r"/>
+            <debug_text text="'AIC UPK BUILD ' + $r.$id + ' price=0 qty=' + $r.$invoice.$n + ' pid=' + $r.$pid" filter="general"/>
+          </do_else>
+        </do_if>
+        <return value="true"/>
+      </actions>
+    </library>
+    <cue name="Upkeep_priced" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'upkeep_priced'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'upkeep_priced'"/></check_any></conditions>
+      <actions>
+        <set_value name="$up" exact="event.param3"/>
+        <set_value name="$ur" exact="if $up.$rid? and md.AIC_Upkeep.Store.$Req? and md.AIC_Upkeep.Store.$Req.{'$' + $up.$rid}? then md.AIC_Upkeep.Store.$Req.{'$' + $up.$rid} else null"/>
+        <do_if value="$ur and $ur.$st == 'AT_YARD' and not $ur.$paid and $up.$pid? and $up.$pid == $ur.$pid and $up.$nonce? and $up.$nonce == $ur.$nonce and $ur.$quoteStage == 'final' and player.age - $ur.$quoteAt le 60s and $up.$price? and $ur.$quotes.{'$1'}? and $up.$price == $ur.$quotes.{'$1'}">
+          <set_value name="$ur.$estimate" exact="$up.$price"/>
+          <run_actions ref="md.AIC_Upkeep.Upkeep_charge" result="$charged"><param name="r" value="$ur"/><param name="price" value="$up.$price"/></run_actions>
+          <do_if value="not $charged and not $ur.$paid">
+            <do_if value="$up.$price gt $ur.$ceil and $ur.$ship and $ur.$ship.exists and (@$ur.$ship.dock.container == $ur.$yard or @$ur.$ship.parkedat == $ur.$yard)">
+              <set_value name="$ur.$v" exact="$ur.$v + 1"/><set_value name="$ur.$reviewUntil" exact="player.age + 20min"/>
+              <run_actions ref="md.AIC_Upkeep.Upkeep_set"><param name="r" value="$ur"/><param name="state" value="'OPEN'"/><param name="why" value="'The dock price exceeds your ceiling. Nothing bought; a fresh approval is needed within 20 minutes, or she leaves.'"/></run_actions>
+              <run_actions ref="md.AIC_Upkeep.Upkeep_notice"><param name="r" value="$ur"/><param name="text" value="$ur.$why"/></run_actions>
+            </do_if>
+            <do_else><run_actions ref="md.AIC_Upkeep.Upkeep_reopen"><param name="r" value="$ur"/><param name="why" value="'Nothing was bought: the ship, price, wallet or protected reserve no longer fits the approval. Review the fresh request.'"/></run_actions></do_else>
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <library name="Upkeep_tick_one" purpose="run_actions">
+      <params><param name="r"/></params>
+      <actions>
+        <do_if value="['APPROVED','HELD','YOURS','UNDER_WAY','AT_YARD','PAID'].indexof.{$r.$st} == 0 and not ($r.$st == 'OPEN' and $r.$reviewUntil?)"><return/></do_if>
+        <set_value name="$us" exact="$r.$ship"/>
+        <do_if value="not ($us and $us.exists and $us.isoperational and $us.isplayerowned)">
+          <do_if value="$r.$paid and $r.$paidAmt? and $r.$paidAmt gt 0"><run_actions ref="md.AIC_Upkeep.Upkeep_refund"><param name="r" value="$r"/><param name="why" value="'The ship became unavailable before repair completion.'"/></run_actions></do_if>
+          <do_else><run_actions ref="md.AIC_Upkeep.Upkeep_finish"><param name="r" value="$r"/><param name="state" value="'VOID'"/><param name="why" value="'The ship is no longer available; no repair was completed.'"/></run_actions></do_else><return/>
+        </do_if>
+        <do_if value="$r.$st == 'PAID'">
+
+          <do_if value="$r.$invoice? and $r.$invoice.$n gt 0">
+            <set_value name="$changed" exact="$us == player.occupiedship or ($r.$default? and $us.defaultorder != $r.$default)"/>
+            <do_for_each name="$wo" in="$us.orders">
+              <do_if value="$wo != $r.$ord and (not $r.$pre? or $r.$pre.indexof.{$wo} == 0) and $wo != $us.defaultorder and (not $r.$equip? or $wo != $r.$equip) and not $wo.isoverride and not @$wo.$internalorder and not ($r.$ord? and $r.$ord and @$wo.$dockandwaitid == $r.$ord) and ['RecallSubordinates','Undock'].indexof.{$wo.id} == 0"><set_value name="$changed" exact="true"/></do_if>
+            </do_for_each>
+            <do_if value="$changed"><run_actions ref="md.AIC_Upkeep.Upkeep_refund"><param name="r" value="$r"/><param name="why" value="'The Commander took the helm or new orders interrupted the supply build.'"/></run_actions><return/></do_if>
+          </do_if>
+          <set_value name="$all" exact="($r.$hAsk? and not $r.$hAsk) or $us.hullpercentage ge 100"/>
+          <do_if value="not $r.$hAsk? or $r.$hAsk"><do_for_each name="$cp" in="$r.$comps"><do_if value="not $cp.exists or $cp.hullpercentage lt 100"><set_value name="$all" exact="false"/></do_if></do_for_each></do_if>
+          <run_actions ref="md.AIC_Upkeep.Upkeep_stock_receipt" result="$receipt"><param name="r" value="$r"/></run_actions>
+          <set_value name="$r.$stockDone" exact="$receipt.$n"/>
+          <do_if value="$r.$invoice? and $r.$build? and $r.$build and not $r.$build.exists and not $r.$buildGoneAt?"><set_value name="$r.$buildGoneAt" exact="player.age"/></do_if>
+          <do_if value="$all and $receipt.$done and $receipt.$preserved and (not $r.$invoice? or $r.$invoice.$n == 0 or ($r.$buildFinished? and $r.$buildFinished))">
+            <do_if value="$r.$paidAmt gt 0"><raise_lua_event name="'AIChat.pay_close'" param="'pid=' + $r.$pid"/></do_if>
+            <run_actions ref="md.AIC_Upkeep.Upkeep_finish"><param name="r" value="$r"/><param name="state" value="'DONE'"/><param name="why" value="if $r.$invoice? then 'Service read back at ' + $r.$yard.knownname + ': ' + $receipt.$n + '/' + $r.$invoice.$n + ' added supplies, previous stores preserved; hull ' + $us.hullpercentage + '%. Actual charge ' + $r.$paidAmt + ' Cr.' else 'Repairs read back complete at ' + $r.$yard.knownname + ': hull ' + $us.hullpercentage + '%, all requested components restored. Actual charge ' + $r.$paidAmt + ' Cr.'"/><param name="notice" value="false"/></run_actions>
+          </do_if>
+          <do_elseif value="$r.$invoice? and (not $r.$yard.exists or not (@$us.dock.container == $r.$yard or @$us.parkedat == $r.$yard) or ($r.$build? and $r.$build and $r.$build.iscancelled) or ($r.$buildGoneAt? and player.age - $r.$buildGoneAt ge 10s) or (not $r.$buildStarted? and not ($r.$build? and $r.$build and $r.$build.exists and $r.$build.isprocessing) and player.age - $r.$serviceAt ge 20min))"><run_actions ref="md.AIC_Upkeep.Upkeep_refund"><param name="r" value="$r"/><param name="why" value="'The supply build ended without the requested stock, was cancelled, left the yard or did not start within20minutes.'"/></run_actions></do_elseif>
+          <do_elseif value="not $r.$invoice? and player.age - $r.$serviceAt ge 10min"><run_actions ref="md.AIC_Upkeep.Upkeep_refund"><param name="r" value="$r"/><param name="why" value="'The yard did not complete the requested repair in time.'"/></run_actions></do_elseif><return/>
+        </do_if>
+        <do_if value="$r.$expires? and player.age ge $r.$expires"><run_actions ref="md.AIC_Upkeep.Upkeep_finish"><param name="r" value="$r"/><param name="state" value="'LAPSED'"/><param name="why" value="'The approval lapsed before service; nothing was bought.'"/></run_actions><return/></do_if>
+        <do_if value="$us == player.occupiedship">
+          <run_actions ref="md.AIC_Upkeep.Upkeep_release"><param name="r" value="$r"/></run_actions>
+          <do_if value="$r.$st != 'YOURS'"><run_actions ref="md.AIC_Upkeep.Upkeep_set"><param name="r" value="$r"/><param name="state" value="'YOURS'"/><param name="why" value="'The Commander has taken the helm; no purchase is made while he flies her.'"/></run_actions></do_if><return/>
+        </do_if>
+        <do_if value="['HELD','YOURS'].indexof.{$r.$st} gt 0"><run_actions ref="md.AIC_Upkeep.Upkeep_begin"><param name="r" value="$r"/></run_actions><return/></do_if>
+        <do_if value="$r.$st == 'APPROVED'">
+          <do_if value="$r.$quoteAt? and player.age - $r.$quoteAt gt 60s"><run_actions ref="md.AIC_Upkeep.Upkeep_reopen"><param name="r" value="$r"/><param name="why" value="'The yards could not be priced in time; nothing moved or was bought.'"/></run_actions></do_if><return/>
+        </do_if>
+        <set_value name="$se" exact="if md.ai_influence_combat.State.$SdShip? and md.ai_influence_combat.State.$SdShip.{$us}? then md.ai_influence_combat.State.$SdShip.{$us} else null"/>
+        <set_value name="$mh" exact="if md.ai_influence_combat.State.$ModHold? and md.ai_influence_combat.State.$ModHold.{$us}? then md.ai_influence_combat.State.$ModHold.{$us} else null"/>
+        <set_value name="$ourFight" exact="$us.order and (($se and ($us.order == $se.$ord or $us.order == $se.$hold)) or ($mh and $us.order == $mh))"/>
+        <set_value name="$changed" exact="$r.$default? and $us.defaultorder != $r.$default"/>
+        <do_for_each name="$wo" in="$us.orders">
+          <do_if value="$wo != $r.$ord and $r.$pre.indexof.{$wo} == 0 and $wo != $us.defaultorder and not $wo.isoverride and not @$wo.$internalorder and not ($r.$ord? and $r.$ord and @$wo.$dockandwaitid == $r.$ord) and not ($se and ($wo == $se.$ord or $wo == $se.$hold)) and $wo != $mh and ['RecallSubordinates','Undock'].indexof.{$wo.id} == 0"><set_value name="$changed" exact="true"/></do_if>
+        </do_for_each>
+        <do_if value="$changed"><run_actions ref="md.AIC_Upkeep.Upkeep_finish"><param name="r" value="$r"/><param name="state" value="'CANCELLED'"/><param name="why" value="'Her orders changed; the yard trip yielded to them. Nothing was bought.'"/></run_actions><return/></do_if>
+        <do_if value="$r.$st == 'OPEN' and $r.$reviewUntil?">
+          <do_if value="player.age ge $r.$reviewUntil"><remove_value name="$r.$reviewUntil"/><run_actions ref="md.AIC_Upkeep.Upkeep_reopen"><param name="r" value="$r"/><param name="why" value="'No new dock approval arrived within the wait. She has been released; nothing was bought.'"/></run_actions></do_if>
+          <return/>
+        </do_if>
+        <do_if value="$r.$st == 'UNDER_WAY' and player.age - $r.$goAt ge 30min"><run_actions ref="md.AIC_Upkeep.Upkeep_finish"><param name="r" value="$r"/><param name="state" value="'FAILED'"/><param name="why" value="'She could not reach the yard within 30 minutes. Nothing was bought.'"/></run_actions><return/></do_if>
+        <do_if value="$ourFight"><set_value name="$r.$resume" exact="true"/><set_value name="$r.$quietAt" exact="player.age"/><return/></do_if>
+        <do_if value="not ($r.$ord and $r.$ord.exists)">
+          <do_if value="$r.$resume and player.age - $r.$quietAt ge 60s"><run_actions ref="md.AIC_Upkeep.Upkeep_trip"><param name="r" value="$r"/></run_actions><set_value name="$r.$resume" exact="false"/></do_if>
+          <do_elseif value="not $r.$resume"><run_actions ref="md.AIC_Upkeep.Upkeep_finish"><param name="r" value="$r"/><param name="state" value="'CANCELLED'"/><param name="why" value="'Her yard order ended or was replaced. No completion or payment is inferred.'"/></run_actions></do_elseif><return/>
+        </do_if>
+        <do_if value="not ($r.$yard and $r.$yard.exists and $r.$yard.isoperational)"><run_actions ref="md.AIC_Upkeep.Upkeep_finish"><param name="r" value="$r"/><param name="state" value="'FAILED'"/><param name="why" value="'The chosen yard is no longer usable. Nothing was bought.'"/></run_actions><return/></do_if>
+        <do_if value="$r.$st == 'UNDER_WAY' and (@$us.dock.container == $r.$yard or @$us.parkedat == $r.$yard)">
+          <set_value name="$r.$atYard" exact="player.age"/><set_value name="$r.$priceTry" exact="1"/>
+          <run_actions ref="md.AIC_Upkeep.Upkeep_set"><param name="r" value="$r"/><param name="state" value="'AT_YARD'"/><param name="why" value="'Docked at the selected yard; reading the actual price before payment.'"/></run_actions>
+          <run_actions ref="md.AIC_Upkeep.Upkeep_price"><param name="r" value="$r"/></run_actions>
+        </do_if>
+        <do_elseif value="$r.$st == 'AT_YARD' and player.age - $r.$quoteAt gt 60s">
+          <do_if value="$r.$priceTry lt 2"><set_value name="$r.$priceTry" exact="2"/><run_actions ref="md.AIC_Upkeep.Upkeep_price"><param name="r" value="$r"/></run_actions></do_if>
+          <do_else><run_actions ref="md.AIC_Upkeep.Upkeep_finish"><param name="r" value="$r"/><param name="state" value="'FAILED'"/><param name="why" value="'The yard books could not be read after two attempts. Nothing was bought.'"/></run_actions></do_else>
+        </do_elseif>
+      </actions>
+    </library>
+    <library name="Upkeep_override" purpose="run_actions">
+      <params><param name="r"/></params>
+      <actions>
+        <do_if value="$r.$closedAt?"><return/></do_if>
+        <do_if value="$r.$st == 'PAID'">
+          <run_actions ref="md.AIC_Upkeep.Upkeep_tick_one"><param name="r" value="$r"/></run_actions>
+          <do_if value="$r.$closedAt?"><return/></do_if>
+        </do_if>
+        <do_if value="$r.$paid and $r.$paidAmt? and $r.$paidAmt gt 0">
+          <run_actions ref="md.AIC_Upkeep.Upkeep_refund"><param name="r" value="$r"/><param name="why" value="'Your order interrupted service before completion was confirmed.'"/></run_actions>
+        </do_if>
+        <do_else><run_actions ref="md.AIC_Upkeep.Upkeep_finish"><param name="r" value="$r"/><param name="state" value="'CANCELLED'"/><param name="why" value="'Your order took her off the way to the yard. Nothing was bought.'"/></run_actions></do_else>
+      </actions>
+    </library>
+    <cue name="Upkeep_watch" checkinterval="10s" namespace="this">
+      <conditions><check_value value="md.AIC_Upkeep.Store.$Req? and md.AIC_Upkeep.Store.$Req.keys.count gt 0"/></conditions>
+      <delay exact="10s"/>
+      <actions>
+        <do_for_each name="$uwK" in="md.AIC_Upkeep.Store.$Req.keys.list"><run_actions ref="md.AIC_Upkeep.Upkeep_tick_one"><param name="r" value="md.AIC_Upkeep.Store.$Req.{$uwK}"/></run_actions></do_for_each>
+        <reset_cue cue="Upkeep_watch"/>
+      </actions>
+    </cue>
+    <cue name="Upkeep_closed_ack" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'upkeep_closed_ack'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'upkeep_closed_ack'"/></check_any></conditions>
+      <actions>
+        <set_value name="$uaId" exact="if event.param3.$rid? then event.param3.$rid else ''"/>
+        <set_value name="$uaR" exact="if md.AIC_Upkeep.Store.$Req? and md.AIC_Upkeep.Store.$Req.{'$' + $uaId}? then md.AIC_Upkeep.Store.$Req.{'$' + $uaId} else null"/>
+        <do_if value="$uaR and $uaR.$closedAt? and event.param3.$rev? and event.param3.$rev == $uaR.$rev">
+          <do_if value="$uaR.$ship and $uaR.$ship.exists and md.AIC_Upkeep.Store.$ByShip.{$uaR.$ship}? and md.AIC_Upkeep.Store.$ByShip.{$uaR.$ship} == $uaId"><remove_value name="md.AIC_Upkeep.Store.$ByShip.{$uaR.$ship}"/></do_if>
+          <remove_value name="md.AIC_Upkeep.Store.$Req.{'$' + $uaId}"/>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- S5 uses only observed loadout types. These libraries build local tables;
+         service code below owns persistent refs, approvals, builds and payment. -->
+    <library name="Upkeep_stock_read" purpose="run_actions">
+      <params><param name="ship"/></params>
+      <actions>
+        <set_value name="$a" exact="table[]"/><set_value name="$u" exact="table[]"/>
+        <do_if value="not ($ship and $ship.exists)"><return value="null"/></do_if>
+        <do_for_each name="$category" in="[$ship.ammostorage.missile.table,$ship.ammostorage.countermeasure.table,$ship.ammostorage.deployable.table]">
+          <do_for_each name="$macro" valuename="$qty" in="$category">
+            <do_if value="$qty gt 0 and $macro.ware"><set_value name="$a.{$macro.ware}" exact="$qty"/></do_if>
+          </do_for_each>
+        </do_for_each>
+        <do_for_each name="$macro" valuename="$qty" in="$ship.units.table">
+          <do_if value="$qty gt 0 and $macro.ware"><set_value name="$u.{$macro.ware}" exact="$qty"/></do_if>
+        </do_for_each>
+        <return value="table[$ammo=$a,$units=$u]"/>
+      </actions>
+    </library>
+    <library name="Upkeep_stock_need" purpose="run_actions">
+      <params><param name="ship"/><param name="previous" default="null"/></params>
+      <actions>
+        <set_value name="$stocks" exact="[]"/>
+        <do_all exact="3" counter="$i">
+          <set_value name="$store" exact="table[$table=[$ship.ammostorage.missile.table,$ship.ammostorage.countermeasure.table,$ship.ammostorage.deployable.table].{$i},$count=[$ship.ammostorage.missile.count,$ship.ammostorage.countermeasure.count,$ship.ammostorage.deployable.count].{$i},$capacity=[$ship.ammostorage.missile.capacity,$ship.ammostorage.countermeasure.capacity,$ship.ammostorage.deployable.capacity].{$i}]"/>
+          <set_value name="$old" exact="if $previous and $previous.count ge $i then $previous.{$i} else null"/>
+          <set_value name="$mix" exact="table[]"/>
+          <do_for_each name="$macro" valuename="$qty" in="$store.$table">
+            <do_if value="$qty gt 0 and $macro.ware"><set_value name="$mix.{$macro.ware}" exact="$qty"/></do_if>
+          </do_for_each>
+          <do_if value="$mix.keys.count == 0 and $old and $old.$mix?"><set_value name="$mix" exact="$old.$mix"/></do_if>
+          <set_value name="$target" exact="table[]"/><set_value name="$sum" exact="0"/>
+          <do_for_each name="$ware" valuename="$weight" in="$mix">
+            <set_value name="$sum" exact="$sum + $weight"/>
+            <set_value name="$target.{$ware}" exact="if $store.$count gt 0 then $weight else 0"/>
+          </do_for_each>
+          <!-- Weighted integer filling preserves known types and approximates
+               their observed proportions without generating a new outfit. -->
+          <do_if value="$sum gt 0 and $store.$capacity ge $store.$count and $store.$capacity le 10000">
+            <do_all exact="$store.$capacity - $store.$count">
+              <set_value name="$best" exact="null"/>
+              <do_for_each name="$ware" valuename="$weight" in="$mix">
+                <do_if value="not $best or $target.{$ware} * $mix.{$best} lt $target.{$best} * $weight"><set_value name="$best" exact="$ware"/></do_if>
+              </do_for_each>
+              <do_if value="$best"><set_value name="$target.{$best}" exact="$target.{$best} + 1"/></do_if>
+            </do_all>
+          </do_if>
+          <append_to_list name="$stocks" exact="table[$count=$store.$count,$cap=$store.$capacity,$mix=$mix,$target=$target,$known=$sum gt 0 and $store.$capacity le 10000,$prior=$old and $old.$ever,$ever=$store.$count gt 0 or ($old and $old.$ever),$qn=[$store.$capacity - $store.$count,0].max]"/>
+        </do_all>
+        <return value="$stocks"/>
+      </actions>
+    </library>
+    <library name="Upkeep_stock_quote" purpose="run_actions">
+      <params><param name="r"/><param name="yard"/></params>
+      <actions>
+        <do_if value="not $r.$stockAsk? or not ($r.$stockAsk.{1} or $r.$stockAsk.{2} or $r.$stockAsk.{3})"><return value="table[$ammo=table[],$units=table[],$base=table[$ammo=table[],$units=table[]],$delta=table[],$prices=table[],$price=0Cr,$n=0]"/></do_if>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_stock_read" result="$base"><param name="ship" value="$r.$ship"/></run_actions>
+        <do_if value="not $base"><return value="null"/></do_if>
+        <set_value name="$delta" exact="table[]"/><set_value name="$prices" exact="table[]"/>
+        <set_value name="$price" exact="0Cr"/><set_value name="$n" exact="0"/>
+        <do_if value="$r.$stocks?">
+          <do_all exact="3" counter="$i">
+            <do_if value="$r.$stockAsk? and $r.$stockAsk.{$i}">
+              <do_if value="md.AIC_Upkeep.Store.$Ammo == 0"><return value="null"/></do_if>
+              <set_value name="$line" exact="$r.$stocks.{$i}"/>
+              <do_if value="not $line.$known or ($i == 3 and not $line.$prior)"><return value="null"/></do_if>
+              <set_value name="$qn" exact="0"/>
+              <do_for_each name="$ware" valuename="$want" in="$line.$target">
+                <set_value name="$got" exact="if $base.$ammo.{$ware}? then $base.$ammo.{$ware} else 0"/>
+                <do_if value="$want gt $got"><set_value name="$delta.{$ware}" exact="$want - $got"/><set_value name="$qn" exact="$qn + $want - $got"/></do_if>
+              </do_for_each>
+              <do_if value="$qn gt $line.$qn"><return value="null"/></do_if>
+            </do_if>
+          </do_all>
+        </do_if>
+        <clamp_equipment_amount object="$r.$ship" builder="$yard" ammo="$delta" units="table[]" resultammo="$clamped" resultunits="$cu"/>
+        <do_for_each name="$ware" valuename="$qty" in="$delta">
+          <!-- A partial offer is not permission to buy another package. -->
+          <do_if value="not $clamped or not $clamped.{$ware}? or $clamped.{$ware} != $qty or not $yard.buildprice.{$ware}? or $yard.buildprice.{$ware} lt 0Cr"><return value="null"/></do_if>
+          <set_value name="$prices.{$ware}" exact="$yard.buildprice.{$ware}"/>
+          <set_value name="$price" exact="$price + $prices.{$ware} * $qty"/><set_value name="$n" exact="$n + $qty"/>
+        </do_for_each>
+        <set_value name="$target" exact="table[]"/>
+        <do_for_each name="$ware" valuename="$qty" in="$base.$ammo"><set_value name="$target.{$ware}" exact="$qty"/></do_for_each>
+        <do_for_each name="$ware" valuename="$qty" in="$delta"><set_value name="$target.{$ware}" exact="(if $target.{$ware}? then $target.{$ware} else 0) + $qty"/></do_for_each>
+        <return value="table[$ammo=$target,$units=$base.$units,$base=$base,$delta=$delta,$prices=$prices,$price=$price,$n=$n]"/>
+      </actions>
+    </library>
+    <library name="Upkeep_stock_receipt" purpose="run_actions">
+      <params><param name="r"/></params>
+      <actions>
+        <do_if value="not $r.$invoice?"><return value="table[$done=true,$n=0,$retained=0Cr,$preserved=true]"/></do_if>
+        <set_value name="$iv" exact="$r.$invoice"/>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_stock_read" result="$now"><param name="ship" value="$r.$ship"/></run_actions>
+        <do_if value="not $now"><return value="table[$done=false,$n=0,$retained=$iv.$price,$preserved=false,$unknown=true]"/></do_if>
+        <set_value name="$done" exact="true"/><set_value name="$preserved" exact="true"/>
+        <set_value name="$retained" exact="0Cr"/><set_value name="$n" exact="0"/>
+        <do_for_each name="$ware" valuename="$qty" in="$iv.$delta">
+          <set_value name="$base" exact="if $iv.$base.$ammo.{$ware}? then $iv.$base.$ammo.{$ware} else 0"/>
+          <set_value name="$have" exact="if $now.$ammo.{$ware}? then $now.$ammo.{$ware} else 0"/>
+          <set_value name="$delivered" exact="[[$have - $base,0].max,$qty].min"/>
+          <set_value name="$retained" exact="$retained + $iv.$prices.{$ware} * $delivered"/>
+          <set_value name="$n" exact="$n + $delivered"/>
+          <do_if value="$delivered != $qty"><set_value name="$done" exact="false"/></do_if>
+        </do_for_each>
+        <do_for_each name="$ware" valuename="$qty" in="$iv.$base.$ammo"><do_if value="not $now.$ammo.{$ware}? or $now.$ammo.{$ware} lt $qty"><set_value name="$preserved" exact="false"/></do_if></do_for_each>
+        <do_for_each name="$ware" valuename="$qty" in="$iv.$base.$units"><do_if value="not $now.$units.{$ware}? or $now.$units.{$ware} lt $qty"><set_value name="$preserved" exact="false"/></do_if></do_for_each>
+        <return value="table[$done=$done,$n=$n,$retained=$retained,$preserved=$preserved]"/>
+      </actions>
+    </library>
+
+    <!-- Read-only prerequisite for S5. Vanilla interrupt.restock subtracts owned
+         stock before resource clamping/pricing, then merges it back for equipment. -->
+    <library name="Upkeep_stock_probe" purpose="run_actions">
+      <params><param name="ship"/><param name="yard"/><param name="req"/></params>
+      <actions>
+        <do_if value="not $ship or not $ship.exists or not $yard or not $yard.exists"><return/></do_if>
+        <set_value name="$upBaseAmmo" exact="table[]"/>
+        <set_value name="$upBaseUnits" exact="table[]"/>
+        <set_value name="$upDeltaAmmo" exact="table[]"/>
+        <set_value name="$upDeltaUnits" exact="table[]"/>
+        <set_value name="$upPick" exact="null"/>
+        <do_for_each name="$upMacro" valuename="$upAmount" in="$ship.ammostorage.missile.table">
+          <do_if value="$upMacro.ware and $upAmount gt 0">
+            <set_value name="$upBaseAmmo.{$upMacro.ware}" exact="$upAmount"/>
+            <debug_text text="'AIC UPK STOCK r=' + $req + ' sid=' + $ship.idcode + ' kind=missile ware=' + $upMacro.ware + ' owned=' + $upAmount" filter="general"/>
+            <do_if value="not $upPick and $ship.ammostorage.missile.free gt 0"><set_value name="$upPick" exact="$upMacro.ware"/></do_if>
+          </do_if>
+        </do_for_each>
+        <do_for_each name="$upMacro" valuename="$upAmount" in="$ship.ammostorage.countermeasure.table">
+          <do_if value="$upMacro.ware and $upAmount gt 0">
+            <set_value name="$upBaseAmmo.{$upMacro.ware}" exact="$upAmount"/>
+            <debug_text text="'AIC UPK STOCK r=' + $req + ' sid=' + $ship.idcode + ' kind=countermeasure ware=' + $upMacro.ware + ' owned=' + $upAmount" filter="general"/>
+            <do_if value="not $upPick and $ship.ammostorage.countermeasure.free gt 0"><set_value name="$upPick" exact="$upMacro.ware"/></do_if>
+          </do_if>
+        </do_for_each>
+        <do_for_each name="$upMacro" valuename="$upAmount" in="$ship.ammostorage.deployable.table">
+          <do_if value="$upMacro.ware and $upAmount gt 0">
+            <set_value name="$upBaseAmmo.{$upMacro.ware}" exact="$upAmount"/>
+            <debug_text text="'AIC UPK STOCK r=' + $req + ' sid=' + $ship.idcode + ' kind=deployable ware=' + $upMacro.ware + ' owned=' + $upAmount" filter="general"/>
+            <do_if value="not $upPick and $ship.ammostorage.deployable.free gt 0"><set_value name="$upPick" exact="$upMacro.ware"/></do_if>
+          </do_if>
+        </do_for_each>
+        <do_for_each name="$upMacro" valuename="$upAmount" in="$ship.units.table">
+          <do_if value="$upMacro.ware and $upAmount gt 0">
+            <set_value name="$upBaseUnits.{$upMacro.ware}" exact="$upAmount"/>
+            <debug_text text="'AIC UPK STOCK r=' + $req + ' sid=' + $ship.idcode + ' kind=units ware=' + $upMacro.ware + ' owned=' + $upAmount" filter="general"/>
+          </do_if>
+        </do_for_each>
+        <do_if value="$upPick"><set_value name="$upDeltaAmmo.{$upPick}" exact="1"/></do_if>
+        <clamp_equipment_amount object="$ship" builder="$yard" ammo="$upDeltaAmmo" units="$upDeltaUnits" resultammo="$upClampedAmmo" resultunits="$upClampedUnits"/>
+        <set_value name="$upStockPrice" exact="0Cr"/>
+        <do_if value="not $upClampedAmmo"><set_value name="$upClampedAmmo" exact="table[]"/></do_if>
+        <do_if value="not $upClampedUnits"><set_value name="$upClampedUnits" exact="table[]"/></do_if>
+        <do_for_each name="$upWare" valuename="$upAmount" in="$upClampedAmmo">
+          <set_value name="$upStockPrice" operation="add" exact="$yard.buildprice.{$upWare} * $upAmount"/>
+          <debug_text text="'AIC UPK STOCK DELTA r=' + $req + ' sid=' + $ship.idcode + ' yard=' + $yard.idcode + ' ware=' + $upWare + ' requested=1 clamped=' + $upAmount + ' unit_cr=' + ($yard.buildprice.{$upWare} / 1Cr)" filter="general"/>
+        </do_for_each>
+        <set_value name="$upTargetAmmo" exact="$upClampedAmmo.clone"/>
+        <set_value name="$upTargetUnits" exact="$upClampedUnits.clone"/>
+        <do_for_each name="$upWare" valuename="$upAmount" in="$upBaseAmmo">
+          <set_value name="$upTargetAmmo.{$upWare}" exact="(if $upTargetAmmo.{$upWare}? then $upTargetAmmo.{$upWare} else 0) + $upAmount"/>
+          <debug_text text="'AIC UPK STOCK KEEP r=' + $req + ' sid=' + $ship.idcode + ' yard=' + $yard.idcode + ' kind=ammo ware=' + $upWare + ' owned=' + $upAmount + ' target=' + $upTargetAmmo.{$upWare}" filter="general"/>
+        </do_for_each>
+        <do_for_each name="$upWare" valuename="$upAmount" in="$upBaseUnits">
+          <set_value name="$upTargetUnits.{$upWare}" exact="(if $upTargetUnits.{$upWare}? then $upTargetUnits.{$upWare} else 0) + $upAmount"/>
+          <debug_text text="'AIC UPK STOCK KEEP r=' + $req + ' sid=' + $ship.idcode + ' yard=' + $yard.idcode + ' kind=units ware=' + $upWare + ' owned=' + $upAmount + ' target=' + $upTargetUnits.{$upWare}" filter="general"/>
+        </do_for_each>
+        <debug_text text="'AIC UPK STOCK END r=' + $req + ' sid=' + $ship.idcode + ' yard=' + $yard.idcode + ' ammo_types=' + $upBaseAmmo.keys.count + ' unit_types=' + $upBaseUnits.keys.count + ' added_types=' + $upClampedAmmo.keys.count + ' delta_cr=' + ($upStockPrice / 1Cr) + ' read_only=1 (no build, payment or equipment change)'" filter="general"/>
+        <return value="[$upTargetAmmo, $upTargetUnits, $upStockPrice]"/>
+      </actions>
+    </library>
+
+
+    <library name="Upkeep_build_finished" purpose="run_actions">
+      <params><param name="r"/><param name="build"/></params>
+      <actions>
+        <do_if value="$r.$st != 'PAID' or not $r.$build? or $r.$build != $build"><return value="false"/></do_if>
+        <set_value name="$r.$buildFinished" exact="true"/>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_tick_one"><param name="r" value="$r"/></run_actions>
+        <return value="true"/>
+      </actions>
+    </library>
+    <cue name="Upkeep_build_watch" instantiate="true" namespace="this">
+      <conditions><event_cue_signalled/></conditions>
+      <actions><set_value name="$r" exact="event.param"/></actions>
+      <cues>
+        <cue name="Cleanup" checkinterval="10s">
+          <conditions><check_value value="parent.$r.$closedAt? or parent.$r.$refunded"/></conditions>
+          <actions><cancel_cue cue="parent"/></actions>
+        </cue>
+        <cue name="Started">
+          <conditions><event_build_started object="parent.$r.$yard" build="parent.$r.$build"/></conditions>
+          <actions><set_value name="parent.$r.$buildStarted" exact="player.age"/></actions>
+        </cue>
+        <cue name="Finished">
+          <conditions><event_build_finished object="parent.$r.$yard" build="parent.$r.$build"/><check_value value="event.param3 == parent.$r.$build"/></conditions>
+          <actions><run_actions ref="md.AIC_Upkeep.Upkeep_build_finished"><param name="r" value="parent.$r"/><param name="build" value="event.param3"/></run_actions><cancel_cue cue="parent"/></actions>
+        </cue>
+        <cue name="Cancelled">
+          <conditions><event_build_cancelled object="parent.$r.$yard" build="parent.$r.$build"/><check_value value="event.param == parent.$r.$build"/></conditions>
+          <actions><do_if value="not parent.$r.$closedAt? and not parent.$r.$refunded"><run_actions ref="md.AIC_Upkeep.Upkeep_refund"><param name="r" value="parent.$r"/><param name="why" value="'The yard cancelled the supply build.'"/></run_actions></do_if><cancel_cue cue="parent"/></actions>
+        </cue>
+      </cues>
+    </cue>
+    <!-- GOV-COMMISSION-1: one-hull-per-task governor shipyard payment, immediate refused-task refund, and launch custody -->
+    <cue name="Govship_yards" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'gov_ship_yards'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'gov_ship_yards'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_ensure"/>
+        <set_value name="$gsGid" exact="if event.param3.$gid? then '' + event.param3.$gid else ''"/>
+        <set_value name="$gsStn" exact="null"/>
+        <do_if value="$gsGid != ''">
+          <find_station name="$gsOwn" space="player.galaxy" owner="faction.player" multiple="true"/>
+          <do_for_each name="$gsS" in="$gsOwn">
+            <do_if value="$gsS.exists and $gsS.isoperational and @$gsS.idcode == $gsGid"><set_value name="$gsStn" exact="$gsS"/></do_if>
+          </do_for_each>
+        </do_if>
+        <set_value name="$gsOut" exact="''"/>
+        <do_if value="$gsStn and $gsStn.sector">
+          <find_cluster_in_range name="$gsClusters" object="$gsStn" maxdistance="3" mindistance="0" multiple="true"/>
+          <find_station name="$gsYards" space="$gsClusters" canbuildships="true" canbuildfor="faction.player" hascontrolentity="controlpost.shiptrader" knownto="faction.player" multiple="true">
+            <match_relation_to object="$gsStn" relation="enemy" comparison="not"/>
+          </find_station>
+          <set_value name="$gsCount" exact="0"/>
+          <do_for_each name="$gsY" in="$gsYards">
+            <do_if value="$gsCount lt 8 and $gsY.exists and $gsY.isoperational and @$gsY.idcode and not $gsY.ishostileto.{faction.player}">
+              <set_value name="$gsJ" exact="$gsY.gatedistance.{$gsStn}"/>
+              <do_if value="$gsJ ge 0 and $gsJ le 3">
+                <set_value name="$gsCount" operation="add"/>
+                <set_value name="$gsYn" exact="'' + $gsY.knownname"/>
+                <substitute_text text="$gsYn"><replace string="'|'" with="' '"/><replace string="'~'" with="' '"/><replace string="';'" with="','"/></substitute_text>
+                <set_value name="$gsFn" exact="if @$gsY.trueowner.knownname then '' + $gsY.trueowner.knownname else ''"/>
+                <substitute_text text="$gsFn"><replace string="'|'" with="' '"/><replace string="'~'" with="' '"/><replace string="';'" with="','"/></substitute_text>
+                <set_value name="$gsSec" exact="if @$gsY.sector.knownname then '' + $gsY.sector.knownname else ''"/>
+                <substitute_text text="$gsSec"><replace string="'|'" with="' '"/><replace string="'~'" with="' '"/><replace string="';'" with="','"/></substitute_text>
+                <set_value name="$gsOut" exact="$gsOut + 'yid=' + $gsY.idcode + '~name=' + $gsYn + '~fac=' + $gsY.trueowner.id + '~fn=' + $gsFn + '~j=' + $gsJ + '~own=' + (if $gsY.isplayerowned then '1' else '0') + '~sec=' + $gsSec + ';'"/>
+              </do_if>
+            </do_if>
+          </do_for_each>
+        </do_if>
+        <raise_lua_event name="'AIChat.gov_ship_yards'" param="'gid=' + $gsGid + '|' + $gsOut"/>
+      </actions>
+    </cue>
+    <library name="Govship_refund" purpose="run_actions">
+      <params><param name="r"/><param name="why"/></params>
+      <actions>
+        <do_if value="not $r.$paid or not $r.$paidAmt? or $r.$paidAmt lt 0"><return value="false"/></do_if>
+        <do_if value="$r.$refunded"><return value="false"/></do_if>
+        <set_value name="$r.$refunded" exact="true"/>
+        <set_value name="$kept" exact="0"/>
+        <set_value name="$refundDue" exact="$r.$paidAmt"/>
+        <set_value name="$refundDue" exact="[[$r.$paidAmt - $kept,0].max,$r.$paidAmt].min"/>
+        <set_value name="$mlB" exact="player.money"/>
+        <do_if value="$r.$paidAmt? and $r.$paidAmt gt 0 and @$r.$yard.exists"><transfer_money from="$r.$yard" to="faction.player" amount="$refundDue * 1Cr"/><run_actions ref="md.ai_influence_chat.Money_log"><param name="before" value="$mlB"/><param name="why" value="'governor ship order refund: ' + $r.$shipName + ' (' + $r.$oid + ')'"/><param name="who" value="$r.$payFac.knownname"/></run_actions></do_if>
+        <set_value name="$r.$refundAmt" exact="(player.money - $mlB) / 1Cr"/>
+        <do_if value="$r.$refundAmt gt 0"><run_actions ref="md.ai_influence_chat.Pay_reverse"><param name="pid" value="'gspr_' + $r.$oid"/><param name="original" value="$r.$pid"/><param name="fac" value="$r.$payFac.id"/><param name="before" value="$mlB"/><param name="why" value="'governor ship order refund ' + $r.$oid"/><param name="final" value="1"/></run_actions></do_if>
+        <do_if value="$r.$paidAmt gt 0 and $r.$refundAmt le 0"><raise_lua_event name="'AIChat.pay_close'" param="'pid=' + $r.$pid"/></do_if>
+        <set_value name="$r.$closedAt" exact="player.age"/>
+        <debug_text text="'AIC GOVSHIP REFUND ' + $r.$oid + ' Returned ' + $r.$refundAmt + ' Cr of ' + $r.$paidAmt + ' Cr; refund shortfall (loss) ' + [$refundDue - $r.$refundAmt,0].max + ' Cr. (' + $why + ')'" filter="general"/>
+        <raise_lua_event name="'AIChat.gov_ship_refunded'" param="'oid=' + $r.$oid + '|paid=' + $r.$paidAmt + '|refunded=' + $r.$refundAmt"/>
+      </actions>
+    </library>
+    <cue name="Govship_charge" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'gov_ship_charge'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'gov_ship_charge'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_ensure"/>
+        <set_value name="$gc" exact="event.param3"/>
+        <set_value name="$oid" exact="if $gc.$oid? then '' + $gc.$oid else ''"/>
+        <set_value name="$pid" exact="if $gc.$pid? then '' + $gc.$pid else ''"/>
+        <set_value name="$yid" exact="if $gc.$yid? then '' + $gc.$yid else ''"/>
+        <set_value name="$shipName" exact="if $gc.$ship? then '' + $gc.$ship else 'ship'"/>
+        <set_value name="$price" exact="if $gc.$price? then $gc.$price else -1"/>
+        <do_if value="$oid == '' or $pid != 'gspay_' + $oid or $yid == '' or $price lt 0 or $price gt 90071992547409L or md.AIC_Upkeep.Store.$GovShips.{'$' + $oid}?">
+          <raise_lua_event name="'AIChat.gov_ship_charged'" param="'oid=' + $oid + '|ok=0|paid=0|why=invalid charge request'"/>
+        </do_if>
+        <do_else>
+          <set_value name="$rYard" exact="null"/>
+          <!-- CLAUDE (Gemini offline) 863: canbuildfor is a find_station filter, not a property (Forge scriptproperty.unknown); the
+               yard is found with the same filters the proposal used (line ~875), which also stops a scan of every station -->
+          <find_station name="$gsCand" space="player.galaxy" canbuildships="true" canbuildfor="faction.player" hascontrolentity="controlpost.shiptrader" knownto="faction.player" multiple="true"/>
+          <do_for_each name="$st" in="$gsCand">
+            <do_if value="$st.exists and $st.isoperational and @$st.idcode == $yid"><set_value name="$rYard" exact="$st"/></do_if>
+          </do_for_each>
+          <do_if value="not ($rYard and not $rYard.ishostileto.{faction.player})">
+            <raise_lua_event name="'AIChat.gov_ship_charged'" param="'oid=' + $oid + '|ok=0|paid=0|why=shipyard unavailable'"/>
+          </do_if>
+          <do_elseif value="not $rYard.isplayerowned and $price gt 0 and player.money / 1Cr lt $price">
+            <raise_lua_event name="'AIChat.gov_ship_charged'" param="'oid=' + $oid + '|ok=0|paid=0|why=insufficient funds'"/>
+          </do_elseif>
+          <do_else>
+            <run_actions ref="md.ai_influence_chat.Pay_once" result="$poOk"><param name="pid" value="$pid"/></run_actions>
+            <do_if value="not $poOk">
+              <raise_lua_event name="'AIChat.gov_ship_charged'" param="'oid=' + $oid + '|ok=0|paid=0|why=duplicate payment id'"/>
+            </do_if>
+            <do_else>
+              <set_value name="$gsPaid" exact="0"/>
+              <do_if value="not $rYard.isplayerowned and $price gt 0">
+                <set_value name="$mlB" exact="player.money"/><transfer_money from="faction.player" to="$rYard" amount="$price * 1Cr"/><run_actions ref="md.ai_influence_chat.Money_log"><param name="before" value="$mlB"/><param name="why" value="'governor ship order: ' + $shipName + ' at ' + $rYard.knownname + ' (' + $oid + ')'"/><param name="who" value="$rYard.trueowner.knownname"/></run_actions>
+                <set_value name="$gsPaid" exact="($mlB - player.money) / 1Cr"/>
+                <do_if value="$gsPaid gt 0">
+                  <run_actions ref="md.ai_influence_chat.Pay_credit"><param name="pid" value="$pid"/><param name="fac" value="$rYard.trueowner.id"/><param name="before" value="$mlB"/><param name="why" value="'governor ship order ' + $oid"/></run_actions>
+                </do_if>
+              </do_if>
+              <set_value name="$r" exact="table[$oid=$oid, $pid=$pid, $yard=$rYard, $payFac=$rYard.trueowner, $shipName=$shipName, $paid=true, $paidAmt=$gsPaid, $refunded=false]"/>
+              <set_value name="md.AIC_Upkeep.Store.$GovShips.{'$' + $oid}" exact="$r"/>
+              <do_if value="not $rYard.isplayerowned and $price gt 0 and $gsPaid lt $price">
+                <run_actions ref="md.AIC_Upkeep.Govship_refund"><param name="r" value="$r"/><param name="why" value="'partial debit rejected'"/></run_actions>
+              </do_if>
+              <do_else>
+                <raise_lua_event name="'AIChat.gov_ship_charged'" param="'oid=' + $oid + '|ok=1|paid=' + $gsPaid"/>
+              </do_else>
+            </do_else>
+          </do_else>
+        </do_else>
+      </actions>
+    </cue>
+    <cue name="Govship_tasked" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'gov_ship_tasked'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'gov_ship_tasked'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.AIC_Upkeep.Upkeep_ensure"/>
+        <set_value name="$gt" exact="event.param3"/>
+        <set_value name="$oid" exact="if $gt.$oid? then '' + $gt.$oid else ''"/>
+        <set_value name="$r" exact="if $oid != '' and md.AIC_Upkeep.Store.$GovShips.{'$' + $oid}? then md.AIC_Upkeep.Store.$GovShips.{'$' + $oid} else null"/>
+        <do_if value="$r and not $r.$closedAt? and not $r.$refunded">
+          <do_if value="@$gt.$ok == 1 and @$gt.$task and '' + $gt.$task != '0'">
+            <set_value name="$r.$task" exact="'' + $gt.$task"/>
+            <set_value name="$gsBuild" exact="null"/>
+            <do_for_each name="$qb" in="$r.$yard.builds.queued">
+              <do_if value="$qb.exists and not $qb.iscancelled and $qb.isshipbuild and @$qb.faction == faction.player">
+                <set_value name="$qbBound" exact="false"/>
+                <do_for_each name="$gk" in="md.AIC_Upkeep.Store.$GovShips.keys.list">
+                  <do_if value="@md.AIC_Upkeep.Store.$GovShips.{$gk}.$build == $qb"><set_value name="$qbBound" exact="true"/></do_if>
+                </do_for_each>
+                <do_if value="not $qbBound"><set_value name="$gsBuild" exact="$qb"/></do_if>
+              </do_if>
+            </do_for_each>
+            <do_if value="not $gsBuild">
+              <do_for_each name="$ib" in="$r.$yard.builds.inprogress">
+                <do_if value="$ib.exists and not $ib.iscancelled and $ib.isshipbuild and @$ib.faction == faction.player">
+                  <set_value name="$ibBound" exact="false"/>
+                  <do_for_each name="$gk" in="md.AIC_Upkeep.Store.$GovShips.keys.list">
+                    <do_if value="@md.AIC_Upkeep.Store.$GovShips.{$gk}.$build == $ib"><set_value name="$ibBound" exact="true"/></do_if>
+                  </do_for_each>
+                  <do_if value="not $ibBound"><set_value name="$gsBuild" exact="$ib"/></do_if>
+                </do_if>
+              </do_for_each>
+            </do_if>
+            <do_if value="$gsBuild">
+              <set_value name="$r.$build" exact="$gsBuild"/>
+              <signal_cue_instantly cue="Govship_build_watch" param="$r"/>
+            </do_if>
+          </do_if>
+          <do_else>
+            <run_actions ref="md.AIC_Upkeep.Govship_refund"><param name="r" value="$r"/><param name="why" value="'The shipyard refused the build task.'"/></run_actions>
+          </do_else>
+        </do_if>
+      </actions>
+    </cue>
+    <cue name="Govship_build_watch" instantiate="true" namespace="this">
+      <conditions><event_cue_signalled/></conditions>
+      <actions><set_value name="$r" exact="event.param"/></actions>
+      <cues>
+        <cue name="GsCleanup" checkinterval="10s">
+          <conditions><check_value value="parent.$r.$closedAt? or parent.$r.$refunded"/></conditions>
+          <actions><cancel_cue cue="parent"/></actions>
+        </cue>
+        <cue name="GsStarted">
+          <conditions><event_build_started object="parent.$r.$yard" build="parent.$r.$build"/><check_value value="event.param3 == parent.$r.$build"/></conditions>
+          <actions><raise_lua_event name="'AIChat.gov_ship_state'" param="'oid=' + parent.$r.$oid + '|state=building'"/></actions>
+        </cue>
+        <cue name="GsFinished">
+          <conditions><event_build_finished object="parent.$r.$yard" build="parent.$r.$build"/><check_value value="event.param3 == parent.$r.$build"/></conditions>
+          <actions>
+            <set_value name="parent.$r.$closedAt" exact="player.age"/>
+            <set_value name="$gsShip" exact="@event.param.buildanchor"/>
+            <do_if value="@$gsShip.exists and $gsShip.isclass.ship and $gsShip.isplayerowned">
+              <set_value name="$gsName" exact="'' + $gsShip.knownname"/>
+              <substitute_text text="$gsName"><replace string="'|'" with="' '"/></substitute_text>
+              <raise_lua_event name="'AIChat.gov_ship_state'" param="'oid=' + parent.$r.$oid + '|state=delivered|sid=' + (if $gsShip.idcode? then $gsShip.idcode else '') + '|sname=' + $gsName"/>
+            </do_if>
+            <do_else>
+              <raise_lua_event name="'AIChat.gov_ship_state'" param="'oid=' + parent.$r.$oid + '|state=failed|why=Build finished without a player-owned ship.'"/>
+            </do_else>
+            <cancel_cue cue="parent"/>
+          </actions>
+        </cue>
+        <cue name="GsCancelled">
+          <conditions><event_build_cancelled object="parent.$r.$yard" build="parent.$r.$build"/><check_value value="event.param == parent.$r.$build"/></conditions>
+          <actions>
+            <set_value name="parent.$r.$closedAt" exact="player.age"/>
+            <raise_lua_event name="'AIChat.gov_ship_state'" param="'oid=' + parent.$r.$oid + '|state=failed|why=Build task was cancelled at the shipyard.'"/>
+            <cancel_cue cue="parent"/>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

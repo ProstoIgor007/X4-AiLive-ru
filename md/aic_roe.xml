@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_roe" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- AiLive #699 GROUNDED ROE INCIDENTS (Research Gate "Grounded ROE incident reviews from real friendly-fire events").
+       vanilla raises event_player_owned_attacked_object for every hit any player-owned object lands (notifications.xml
+       PlayerOwnedShipAttacks listens to the same event, instantiated per hit). A hit is an INCIDENT only when the engine's
+       own authorisation says the target was not cleared: not attacker.mayattack.{target} (kill relation, or killmilitary on
+       a fighting target, or the player's fire-authorisation override). Hits by the same ship on the same target are ONE
+       incident (count + first/last time); it closes after 45 quiet seconds and goes to Lua once, with the standing the
+       victim's faction had toward the player before and after. Facts only: an attack proves an attack, never intent.
+       The player's own piloting is not an officer's incident. Toggle 'vet' (battle records). -->
+  <cues>
+    <cue name="Roe" namespace="this">
+      <actions>
+        <set_value name="$FF" exact="table[]"/>
+      </actions>
+      <cues>
+        <cue name="Hit" instantiate="true">
+          <conditions>
+            <event_player_owned_attacked_object/>
+            <check_value value="(not md.ai_influence_backend.Toggles.$vet? or md.ai_influence_backend.Toggles.$vet == 1)"/>
+            <check_value value="event.param and event.param.isclass.ship and event.param.pilot and not event.param.pilot.isclass.player"/>
+            <check_value value="event.param2 and event.param2 != event.param and (event.param2.isclass.ship or event.param2.isclass.station) and not event.param2.isclass.spacesuit and not event.param2.isunit and event.param2.owner"/>
+            <check_value value="not event.param.mayattack.{event.param2}"/>
+          </conditions>
+          <actions>
+            <do_if value="not $FF?">
+              <set_value name="$FF" exact="table[]"/>
+            </do_if>
+            <set_value name="$fa" exact="event.param"/>
+            <set_value name="$fv" exact="event.param2"/>
+            <set_value name="$fk" exact="'$' + $fa.idcode + '_' + $fv.idcode"/>
+            <do_if value="$FF.{$fk}?">
+              <set_value name="$FF.{$fk}.$n" exact="$FF.{$fk}.$n + 1"/>
+              <set_value name="$FF.{$fk}.$last" exact="player.age"/>
+            </do_if>
+            <do_elseif value="$FF.keys.count lt 16">
+              <set_value name="$FF.{$fk}" exact="table[$v = $fv, $vo = $fv.owner, $n = 1, $t0 = player.age, $last = player.age, $ship = $fa.knownname, $sid = $fa.idcode, $cap = $fa.pilot.knownname, $seed = '' + $fa.pilot.seed, $cmdr = (if $fa.commander and $fa.commander.pilot then '' + $fa.commander.pilot.seed else ''), $vic = $fv.knownname, $vid = $fv.idcode, $vfac = $fv.owner.id, $vcls = (if $fv.isclass.station then 'station' else if ($fv.isclass.ship_l or $fv.isclass.ship_xl) then 'capital' else 'ship'), $sec = (if $fv.sector then $fv.sector.knownname else '?'), $r0 = (if $fv.owner == faction.player then 0 else $fv.owner.relationto.{faction.player})]"/>
+              <debug_text text="'AIC ROE incident opened: ' + $fa.knownname + ' ' + $fa.idcode + ' (' + $fa.pilot.knownname + ') fired on ' + $fv.knownname + ' ' + $fv.idcode + ' of ' + $fv.owner.id + ' - not cleared to engage'" filter="general"/>
+            </do_elseif>
+          </actions>
+        </cue>
+        <cue name="Close" instantiate="true" checkinterval="20s" checktime="player.age + 20s">
+          <conditions>
+            <check_value value="$FF? and $FF.keys.count gt 0"/>
+          </conditions>
+          <actions>
+            <do_for_each name="$fck" in="$FF.keys.list">
+              <set_value name="$fc" exact="$FF.{$fck}"/>
+              <do_if value="player.age - $fc.$last gt 45s">
+                <set_value name="$fr1" exact="if $fc.$vfac == 'player' then 0 else $fc.$vo.relationto.{faction.player}"/>
+                <debug_text text="'AIC ROE incident closed: ' + $fc.$ship + ' on ' + $fc.$vic + ' (' + $fc.$vfac + ') hits=' + $fc.$n + ' over ' + (($fc.$last - $fc.$t0) / 1s)i + 's standing ' + (($fc.$r0 * 1000)i) + '->' + (($fr1 * 1000)i) + ' gone=' + (if $fc.$v.exists then 0 else 1)" filter="general"/>
+                <raise_lua_event name="'AIChat.roe'" param="'ship=' + $fc.$ship + '|sid=' + $fc.$sid + '|cap=' + $fc.$cap + '|seed=' + $fc.$seed + '|cmdr=' + $fc.$cmdr + '|vic=' + $fc.$vic + '|vid=' + $fc.$vid + '|vfac=' + $fc.$vfac + '|vcls=' + $fc.$vcls + '|sec=' + $fc.$sec + '|n=' + $fc.$n + '|secs=' + (($fc.$last - $fc.$t0) / 1s)i + '|r0=' + (($fc.$r0 * 1000)i) + '|r1=' + (($fr1 * 1000)i) + '|gone=' + (if $fc.$v.exists then 0 else 1) + '|hour=' + (player.age / 1h)i"/>
+                <remove_value name="$FF.{$fck}"/>
+              </do_if>
+            </do_for_each>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

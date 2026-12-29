@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AiLive #695: who stopped the player's ship. lib.respond.inspected knows the inspector and the mode ('policehalt' or
+     'piratehalt') before it calls player.interaction; AiLive's MD keeps it so the captain can name them. Additive. -->
+<diff>
+  <add sel="/aiscript/attention/actions" pos="prepend">
+    <do_if value="this.owner == faction.player and $inspector and $mode">
+      <signal_objects object="player.galaxy" param="'aic_inspected'" param2="table[$npc = this, $inspector = $inspector, $mode = $mode]"/>
+    </do_if>
+    <do_if value="not this.isplayerowned and @$inspector.isplayerowned and $mode == 'policehalt' and @player.entity.$aicTrafficOn == 1">
+      <signal_objects object="player.galaxy" param="'aic_traffic_halted'" param2="table[$npc = this, $ship = this.assignedcontrolled, $inspector = $inspector, $mode = $mode]"/>
+    </do_if>
+  </add>
+</diff>

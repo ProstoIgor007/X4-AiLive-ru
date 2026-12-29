@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<aiscript name="aic.withdraw.evade" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="aiscripts.xsd">
+  <!-- SPEC-CARRIER-STANDOFF-1 (GEMINI): shared radar-limited tiered withdrawal/evasion library for S/M ships.
+       Tiers driven by caller skill calculation (pilot skill + optional carrier captain command bonus):
+         0 = plain break-off move (no boost, no deployables)
+         1 = evasive flight behaviour + controlled boost
+         2 = Tier 1 + launch 1 friend/foe mine from own ammostorage
+         3 = Tier 2 + launch 1 lasertower from own ammostorage -->
+  <params>
+    <param name="attacker" default="null" comment="Immediate hostile pursuing or damaging this ship"/>
+    <param name="destination" default="null" comment="Friendly carrier/anchor to withdraw toward"/>
+    <param name="tier" default="0" comment="Skill tier 0..3"/>
+    <param name="allowboost" default="true" comment="Allow controlled evasion boost on tier >= 1"/>
+    <param name="allowdeploy" default="true" comment="Allow friend/foe deployables from own ammostorage on tier >= 2"/>
+    <param name="debugchance" default="0" comment="Debug output chance"/>
+  </params>
+  <interrupts>
+    <handler ref="TargetInvalidHandler"/>
+    <handler ref="TideHandler"/>
+  </interrupts>
+  <attention min="unknown">
+    <actions>
+      <do_if value="not this.ship.exists or not this.ship.isoperational or not this.sector">
+        <resume label="finish"/>
+      </do_if>
+
+      <set_value name="$threat" exact="if @$attacker.isoperational and $attacker.sector == this.sector then $attacker else null"/>
+      <do_if value="not $threat">
+        <find_gravidar_contact name="$threats" object="this.ship" class="class.defensible" multiple="true"/>
+        <set_value name="$bestDist" exact="this.ship.maxradarrange + 1km"/>
+        <do_for_each name="$cand" in="$threats">
+          <do_if value="$cand.isoperational and $cand.ishostileto.{this.ship}">
+            <set_value name="$d" exact="this.ship.distanceto.{$cand}"/>
+            <do_if value="$d lt $bestDist">
+              <set_value name="$bestDist" exact="$d"/>
+              <set_value name="$threat" exact="$cand"/>
+            </do_if>
+          </do_if>
+        </do_for_each>
+      </do_if>
+
+      <!-- Tier 2+: friend/foe mine ONLY, strictly from this ship's own ammostorage -->
+      <do_if value="$tier ge 2 and $allowdeploy and not this.ship.zone.isclass.highway and this.ship.ammostorage.{deployablecategory.mine}.count gt 0">
+        <set_value name="$minemacro" exact="null"/>
+        <do_for_each name="$locmacro" in="this.ship.ammostorage.{deployablecategory.mine}.list">
+          <do_if value="$locmacro.isfriendfoe and this.ship.ammostorage.{$locmacro}.count gt 0">
+            <set_value name="$minemacro" exact="$locmacro"/>
+            <break/>
+          </do_if>
+        </do_for_each>
+        <do_if value="$minemacro != null">
+          <launch_mine name="$locmine" object="this.ship" macro="$minemacro" timeout="30s"/>
+          <debug_text text="'AIC EVADE %s (%s) tier=%s dropped IFF mine %s'.[this.ship.knownname, this.ship.idcode, $tier, $minemacro]" chance="$debugchance"/>
+          <remove_value name="$locmine"/>
+        </do_if>
+      </do_if>
+
+      <!-- Tier 3: single lasertower distraction from own ammostorage against an operational attacker -->
+      <do_if value="$tier ge 3 and $allowdeploy and not this.ship.zone.isclass.highway and this.ship.ammostorage.{deployablecategory.lasertower}.count gt 0 and @$threat.isoperational and this.ship.mayattack.{$threat}">
+        <launch_lasertower name="$loclt" object="this.ship"/>
+        <do_if value="@$loclt.exists">
+          <create_order object="$loclt" id="'Lasertower'" default="true"/>
+          <debug_text text="'AIC EVADE %s (%s) tier=%s deployed lasertower'.[this.ship.knownname, this.ship.idcode, $tier]" chance="$debugchance"/>
+          <remove_value name="$loclt"/>
+        </do_if>
+      </do_if>
+
+      <!-- Evasive maneuver: tier >= 1 uses evasive flight behaviour + guarded boost; tier 0 executes simple break-off -->
+      <set_value name="$evadePos" exact="null"/>
+      <set_value name="$evadeSec" exact="this.sector"/>
+      <do_if value="@$destination.exists and $destination.isoperational and $destination.sector == this.sector">
+        <create_position name="$evadePos" object="$destination" space="this.sector"/>
+      </do_if>
+      <do_elseif value="@$threat.isoperational and $threat.sector == this.sector">
+        <create_position name="$tRel" object="$threat" space="this.ship"/>
+        <set_value name="$rawDist" exact="[this.ship.distanceto.[this.ship, $tRel], 1m].max"/>
+        <set_value name="$stepDist" exact="if $tier ge 1 then 8km else 5km"/>
+        <set_value name="$scale" exact="$stepDist / $rawDist"/>
+        <create_position name="$evadePos" x="$tRel.x * -$scale" y="$tRel.y * -0.25 * $scale" z="$tRel.z * -$scale" object="this.ship" space="this.sector"/>
+      </do_elseif>
+      <do_else>
+        <create_position name="$evadePos" x="0m" y="0m" z="if $tier ge 1 then 6km else 4km" object="this.ship" space="this.sector"/>
+      </do_else>
+
+      <do_if value="$tier ge 1">
+        <select_flight_behaviour entity="this" evasive="true" result="$fb"/>
+        <set_value name="$useBoost" exact="$allowboost and ($fb != flightbehaviour.hardbrake) and (this.ship.shieldpercentage ge 35) and (this.ship.boost.remainingfraction gt 0.4)"/>
+        <set_value name="$evadeTime" exact="if $useBoost then 8s else 12s"/>
+        <move_to object="this.ship" destination="$evadeSec" flightbehaviour="$fb" forcesteering="true" boost="$useBoost">
+          <position value="$evadePos"/>
+          <interrupt_after_time time="$evadeTime"/>
+        </move_to>
+      </do_if>
+      <do_else>
+        <move_to object="this.ship" destination="$evadeSec">
+          <position value="$evadePos"/>
+          <interrupt_after_time time="8s"/>
+        </move_to>
+      </do_else>
+
+      <label name="finish"/>
+      <stop_boost object="this.ship"/>
+      <reset_flight_behaviour object="this.ship"/>
+      <set_to_default_flight_control_model object="this.ship"/>
+    </actions>
+  </attention>
+  <on_abort>
+    <stop_boost object="this.ship"/>
+    <reset_flight_behaviour object="this.ship"/>
+    <set_to_default_flight_control_model object="this.ship"/>
+  </on_abort>
+</aiscript>

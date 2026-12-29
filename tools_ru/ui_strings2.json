@@ -1,0 +1,448 @@
+[
+{
+"en": "Type a tenet, e.g. engagement: never chase raiders out of our sectors",
+"n": 143,
+"files": [
+"aic_doctrine_boardui.lua",
+"aic_hub.lua"
+]
+},
+{
+"en": "Hail ",
+"n": 120,
+"files": [
+"aic_influence_boardui.lua",
+"aic_press_ui.lua",
+"aic_storylines_boardui.lua"
+]
+},
+{
+"en": "Type a rule, e.g. Teladi never miss a chance to mention profit",
+"n": 104,
+"files": [
+"aic_world_boardui.lua"
+]
+},
+{
+"en": "They have not made an offer on this table.",
+"n": 95,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "You changed their offer - this puts it back on the table as they made it.",
+"n": 95,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "Say something with your offer...",
+"n": 92,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "Type a fact, e.g. The Teladi Company sells to anyone who pays",
+"n": 91,
+"files": [
+"aic_world_boardui.lua"
+]
+},
+{
+"en": "Type a line about yourself, e.g. Born on Argon Prime, served in the Argon navy",
+"n": 91,
+"files": [
+"aic_world_boardui.lua"
+]
+},
+{
+"en": "Type a tradition of this people, in one line",
+"n": 91,
+"files": [
+"aic_world_boardui.lua"
+]
+},
+{
+"en": "Type the secret, e.g. The Ministry is quietly buying up the Company's debts",
+"n": 91,
+"files": [
+"aic_world_boardui.lua"
+]
+},
+{
+"en": "Search awards...",
+"n": 80,
+"files": [
+"aic_hub.lua"
+]
+},
+{
+"en": "Type your message...",
+"n": 70,
+"files": [
+"aic_comm.lua",
+"aic_menu.lua"
+]
+},
+{
+"en": " - nothing on the table to bribe for",
+"n": 67,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": " - press again to pay",
+"n": 67,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": " - press twice to pay",
+"n": 67,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": " Cr to ",
+"n": 67,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": ", paid only if taken",
+"n": 67,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "bribe",
+"n": 67,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "Name a price they could live with - they may still haggle",
+"n": 64,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "Add to this leader: a habit, a grudge, a fear",
+"n": 62,
+"files": [
+"aic_world_boardui.lua"
+]
+},
+{
+"en": "stop tracking this operation",
+"n": 52,
+"files": [
+"aic_hub.lua"
+]
+},
+{
+"en": "track this operation in the Mission Manager",
+"n": 52,
+"files": [
+"aic_hub.lua"
+]
+},
+{
+"en": "Up to three escorts",
+"n": 51,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": " and open the table - they can sign for their realm",
+"n": 49,
+"files": [
+"aic_influence_boardui.lua"
+]
+},
+{
+"en": "Close this fleet",
+"n": 49,
+"files": [
+"aic_hub.lua"
+]
+},
+{
+"en": "Open this fleet",
+"n": 49,
+"files": [
+"aic_hub.lua"
+]
+},
+{
+"en": " and give your answer",
+"n": 47,
+"files": [
+"aic_influence_boardui.lua"
+]
+},
+{
+"en": "Split the order: take some from here too",
+"n": 37,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "Stop tracking this operation (it goes on)",
+"n": 36,
+"files": [
+"aic_fleet_boardui.lua"
+]
+},
+{
+"en": "Track this operation in the Mission Manager",
+"n": 36,
+"files": [
+"aic_fleet_boardui.lua"
+]
+},
+{
+"en": "Type a line about the galaxy, e.g. The Boron never fire first",
+"n": 33,
+"files": [
+"aic_world_boardui.lua"
+]
+},
+{
+"en": "Their freighter loads it and flies it to your station - a run and a risk they price, or refuse. You pay on arrival.",
+"n": 32,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "Your own freighter loads it at their station",
+"n": 32,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "deliver",
+"n": 32,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "You cited: ",
+"n": 25,
+"files": [
+"aic_comm.lua"
+]
+},
+{
+"en": " of ",
+"n": 24,
+"files": [
+"aic_press_ui.lua",
+"aic_storylines_boardui.lua"
+]
+},
+{
+"en": "Find - a name, an ID, a ware...",
+"n": 22,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "Back to the newest record",
+"n": 20,
+"files": [
+"aic_dossier_boardui.lua"
+]
+},
+{
+"en": "Put it on the table",
+"n": 20,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "The whole history between you and this realm",
+"n": 20,
+"files": [
+"aic_dossier_boardui.lua"
+]
+},
+{
+"en": "Type part of a name, a post or a ship, then Enter",
+"n": 19,
+"files": [
+"aic_past.lua"
+]
+},
+{
+"en": "Delete this report",
+"n": 18,
+"files": [
+"aic_logtabs.lua"
+]
+},
+{
+"en": "Open the negotiation table",
+"n": 18,
+"files": [
+"aic_menu.lua"
+]
+},
+{
+"en": "Your own crew won't haggle with you.",
+"n": 18,
+"files": [
+"aic_menu.lua"
+]
+},
+{
+"en": "Opens the table with their representative, who can sign for the realm",
+"n": 17,
+"files": [
+"aic_dossier_boardui.lua"
+]
+},
+{
+"en": "Show on map",
+"n": 17,
+"files": [
+"aic_logtabs.lua"
+]
+},
+{
+"en": "e.g. An old, war-weary galaxy where the Teladi run every market",
+"n": 17,
+"files": [
+"aic_world_boardui.lua"
+]
+},
+{
+"en": "What they are to you, and the past you write for them",
+"n": 16,
+"files": [
+"aic_menu.lua"
+]
+},
+{
+"en": "Say something...",
+"n": 14,
+"files": [
+"aic_private_ui.lua"
+]
+},
+{
+"en": " Cr",
+"n": 12,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "A separate conversation, for the two of you only",
+"n": 12,
+"files": [
+"aic_menu.lua"
+]
+},
+{
+"en": "Names the sum and who receives it - press again in the channel to pay",
+"n": 12,
+"files": [
+"aic_sheet.lua"
+]
+},
+{
+"en": "Only sectors you have seen. A sector you have not seen is not counted.",
+"n": 12,
+"files": [
+"aic_government_boardui.lua"
+]
+},
+{
+"en": "Answer in your own words",
+"n": 11,
+"files": [
+"aic_setup_ui.lua"
+]
+},
+{
+"en": "Search...",
+"n": 6,
+"files": [
+"aic_logtabs.lua"
+]
+},
+{
+"en": "Type a line about them, then Enter",
+"n": 6,
+"files": [
+"aic_companion.lua"
+]
+},
+{
+"en": "Take it off the table",
+"n": 5,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": " Cr of repairs",
+"n": 3,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": " reports, ",
+"n": 3,
+"files": [
+"aic_logtabs.lua"
+]
+},
+{
+"en": " unread",
+"n": 3,
+"files": [
+"aic_logtabs.lua"
+]
+},
+{
+"en": ", after ",
+"n": 3,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "market value",
+"n": 3,
+"files": [
+"aic_table.lua"
+]
+},
+{
+"en": "AiLive reports - government, military, news, economy, personnel",
+"n": 1,
+"files": [
+"aic_logtabs.lua"
+]
+}
+]

@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_reroute" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- CLAUDE build 1206, SPEC-EMERGENCE-1 (#175): a trader or miner of the player's takes the work elsewhere when there is trouble
+       where the ship works, and comes back when it is quiet. Lua (aic_verbs.lua, order_trade_reroute) names the ship, the troubled
+       sector and up to six quiet sectors nearby; this script takes the first one the ship can really work in. Only the area of the
+       standing trade or mining job is edited (edit_order_param, vanilla md/encounters.xml): the ware and every other setting the
+       player chose stay. The value is READ BACK - an edit that did not take is a refusal, never a silent success. An order the
+       player gives afterwards ends it: a job that is no longer the one set here is left alone. -->
+  <cues>
+    <cue name="State" namespace="this">
+      <actions>
+        <set_value name="$Away" exact="table[]"/>
+      </actions>
+    </cue>
+    <library name="Set_area" purpose="run_actions">
+      <params>
+        <param name="ship"/>
+        <param name="to"/>
+      </params>
+      <actions>
+        <set_value name="$saWhy" exact="''"/>
+        <edit_order_param order="$ship.defaultorder" param="'range'" value="$to"/>
+        <do_if value="not $ship.defaultorder or $ship.defaultorder.$range != $to">
+          <set_value name="$saWhy" exact="'the standing job did not take the new area'"/>
+        </do_if>
+        <return value="$saWhy"/>
+      </actions>
+    </library>
+    <cue name="Reroute" instantiate="true" namespace="this">
+      <conditions>
+        <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_reroute'"/>
+      </conditions>
+      <actions>
+        <set_value name="$key" exact="event.param3.$key"/>
+        <set_value name="$shipId" exact="event.param3.$ship"/>
+        <set_value name="$avoid" exact="event.param3.$avoid"/>
+        <set_value name="$rrN" exact="event.param3.$n"/>
+        <set_value name="$why" exact="''"/>
+        <set_value name="$rrShip" exact="null"/>
+        <set_value name="$rrTo" exact="null"/>
+        <set_value name="$rrFrom" exact="''"/>
+        <do_if value="not md.aic_reroute.State.$Away?">
+          <set_value name="md.aic_reroute.State.$Away" exact="table[]"/>
+        </do_if>
+        <find_ship_by_true_owner name="$rrAll" faction="faction.player" space="player.galaxy" checkoperational="true" multiple="true"/>
+        <do_for_each name="$rrS" in="$rrAll">
+          <do_if value="$rrS.idcode? and $rrS.idcode == $shipId">
+            <set_value name="$rrShip" exact="$rrS"/>
+            <break/>
+          </do_if>
+        </do_for_each>
+        <do_if value="not $rrShip">
+          <set_value name="$why" exact="'the ship was not found'"/>
+        </do_if>
+        <do_elseif value="md.aic_reroute.State.$Away.{$rrShip}?">
+          <set_value name="$why" exact="'the ship already works away from its usual area'"/>
+        </do_elseif>
+        <do_elseif value="not $rrShip.defaultorder or not ['TradeRoutine_Basic', 'TradeRoutine_Advanced', 'MiningRoutine_Basic', 'MiningRoutine_Advanced', 'MiningRoutine_Expert'].indexof.{$rrShip.defaultorder.id}">
+          <set_value name="$why" exact="'the ship has no standing trade or mining job'"/>
+        </do_elseif>
+        <do_elseif value="not $rrShip.defaultorder.$range? or not $rrShip.defaultorder.$range or $rrShip.defaultorder.$range.knownname != $avoid">
+          <set_value name="$why" exact="'the ship does not work where the trouble is'"/>
+        </do_elseif>
+        <do_else>
+          <set_value name="$rrOld" exact="$rrShip.defaultorder.$range"/>
+          <set_value name="$rrFrom" exact="$rrOld.knownname"/>
+          <set_value name="$rrMine" exact="['MiningRoutine_Basic', 'MiningRoutine_Advanced', 'MiningRoutine_Expert'].indexof.{$rrShip.defaultorder.id} gt 0"/>
+          <set_value name="$rrWares" exact="[]"/>
+          <do_if value="$rrMine and $rrShip.defaultorder.$warebasket? and $rrShip.defaultorder.$warebasket">
+            <!-- the Basic job holds one ware, the higher ones a list -->
+            <do_if value="$rrShip.defaultorder.id == 'MiningRoutine_Basic'">
+              <append_to_list name="$rrWares" exact="$rrShip.defaultorder.$warebasket"/>
+            </do_if>
+            <do_else>
+              <set_value name="$rrWares" exact="$rrShip.defaultorder.$warebasket"/>
+            </do_else>
+          </do_if>
+          <find_sector name="$rrSecs" space="player.galaxy" multiple="true"/>
+          <do_all exact="$rrN" counter="$rrI">
+            <do_if value="not $rrTo">
+              <set_value name="$rrName" exact="event.param3.{'$c' + $rrI}"/>
+              <do_for_each name="$rrC" in="$rrSecs">
+                <!-- a sector the player has found, not held by an enemy -->
+                <do_if value="$rrC.isknown and $rrC.knownname == $rrName and (not $rrC.owner or not $rrC.owner.ishostileto.{faction.player})">
+                  <set_value name="$rrOk" exact="not $rrMine"/>
+                  <do_for_each name="$rrW" in="$rrWares">
+                    <do_if value="$rrC.resources.{$rrW}.exists">
+                      <set_value name="$rrOk" exact="true"/>
+                    </do_if>
+                  </do_for_each>
+                  <do_if value="$rrOk">
+                    <run_actions ref="Hostiles_in" result="$rrBad">
+                      <param name="sector" value="$rrC"/>
+                    </run_actions>
+                    <do_if value="$rrBad lt 3">
+                      <set_value name="$rrTo" exact="$rrC"/>
+                    </do_if>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+            </do_if>
+          </do_all>
+          <do_if value="not $rrTo">
+            <set_value name="$why" exact="'no safe sector nearby where the ship can do its work'"/>
+          </do_if>
+          <do_else>
+            <run_actions ref="Set_area" result="$why">
+              <param name="ship" value="$rrShip"/>
+              <param name="to" value="$rrTo"/>
+            </run_actions>
+            <do_if value="$why == ''">
+              <set_value name="md.aic_reroute.State.$Away.{$rrShip}" exact="[$rrShip.defaultorder.id, $rrOld, $rrTo, player.age + 1h]"/>
+              <show_notification text="$rrShip.knownname + ' (' + $rrShip.idcode + ') now works in ' + $rrTo.knownname + ' instead of ' + $rrFrom + ', until it is quiet there again'"/>
+            </do_if>
+          </do_else>
+        </do_else>
+        <debug_text text="'AIC REROUTE ' + $shipId + ' avoid=' + $avoid + ' offered=' + $rrN + ' -> ' + (if $why == '' then ('works in ' + $rrTo.knownname) else ('REFUSED - ' + $why))" filter="general"/>
+        <raise_lua_event name="'AIChat.reroute_done'" param="'key=' + $key + '|ok=' + (if $why == '' then 1 else 0) + '|ship=' + $shipId + '|from=' + $rrFrom + '|to=' + (if $why == '' then $rrTo.knownname else '') + '|why=' + $why"/>
+      </actions>
+    </cue>
+    <library name="Hostiles_in" purpose="run_actions">
+      <params>
+        <param name="sector"/>
+      </params>
+      <actions>
+        <set_value name="$hiN" exact="0"/>
+        <find_ship name="$hiAll" space="$sector" primarypurpose="purpose.fight" checkoperational="true" multiple="true"/>
+        <do_for_each name="$hiS" in="$hiAll">
+          <do_if value="$hiS.owner and $hiS.ishostileto.{faction.player}">
+            <set_value name="$hiN" exact="$hiN + 1"/>
+          </do_if>
+        </do_for_each>
+        <return value="$hiN"/>
+      </actions>
+    </library>
+    <!-- after an hour the ship goes back to its usual area, unless enemies are still there (asked again every quarter hour) -->
+    <cue name="Go_back" instantiate="true" checkinterval="60s" namespace="this">
+      <conditions>
+        <check_value value="md.aic_reroute.State.$Away?"/>
+        <check_value value="md.aic_reroute.State.$Away.keys.count gt 0"/>
+      </conditions>
+      <actions>
+        <do_for_each name="$gbS" in="md.aic_reroute.State.$Away.keys.list">
+          <set_value name="$gbR" exact="md.aic_reroute.State.$Away.{$gbS}"/>
+          <do_if value="not $gbS.exists or not $gbS.defaultorder or $gbS.defaultorder.id != $gbR.{1} or $gbS.defaultorder.$range != $gbR.{3}">
+            <debug_text text="'AIC REROUTE forgotten: the ship is gone or has another job now'" filter="general"/>
+            <remove_value name="md.aic_reroute.State.$Away.{$gbS}"/>
+          </do_if>
+          <do_elseif value="player.age gt $gbR.{4}">
+            <run_actions ref="Hostiles_in" result="$gbBad">
+              <param name="sector" value="$gbR.{2}"/>
+            </run_actions>
+            <do_if value="$gbBad ge 3">
+              <set_value name="md.aic_reroute.State.$Away.{$gbS}" exact="[$gbR.{1}, $gbR.{2}, $gbR.{3}, player.age + 15min]"/>
+            </do_if>
+            <do_else>
+              <run_actions ref="Set_area" result="$gbWhy">
+                <param name="ship" value="$gbS"/>
+                <param name="to" value="$gbR.{2}"/>
+              </run_actions>
+              <do_if value="$gbWhy == ''">
+                <show_notification text="$gbS.knownname + ' (' + $gbS.idcode + ') is back at work in ' + $gbR.{2}.knownname"/>
+                <raise_lua_event name="'AIChat.reroute_done'" param="'key=|ok=2|ship=' + $gbS.idcode + '|from=' + $gbR.{3}.knownname + '|to=' + $gbR.{2}.knownname + '|why='"/>
+                <remove_value name="md.aic_reroute.State.$Away.{$gbS}"/>
+              </do_if>
+              <do_else>
+                <set_value name="md.aic_reroute.State.$Away.{$gbS}" exact="[$gbR.{1}, $gbR.{2}, $gbR.{3}, player.age + 15min]"/>
+              </do_else>
+              <debug_text text="'AIC REROUTE ' + $gbS.idcode + ' back to ' + $gbR.{2}.knownname + (if $gbWhy == '' then ' done' else (' waits - ' + $gbWhy))" filter="general"/>
+            </do_else>
+          </do_elseif>
+        </do_for_each>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

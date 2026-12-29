@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_ui_router" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <cues>
+    <cue name="Router">
+      <actions>
+        <set_value name="$p" exact="table[]"/>
+        <set_value name="$k" exact="''"/>
+        <set_value name="$hasRaw" exact="false"/>
+        <set_value name="$raw" exact="null"/>
+        <debug_text text="'AIC UI ROUTER ready'" filter="general"/>
+      </actions>
+      <cues>
+        <cue name="Reset" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_game_started/>
+              <event_game_loaded/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="md.aic_ui_router.Router.$p" exact="table[]"/>
+            <set_value name="md.aic_ui_router.Router.$k" exact="''"/>
+            <set_value name="md.aic_ui_router.Router.$hasRaw" exact="false"/>
+            <set_value name="md.aic_ui_router.Router.$raw" exact="null"/>
+          </actions>
+        </cue>
+        <cue name="Rk" instantiate="true" namespace="this">
+          <conditions>
+            <event_ui_triggered screen="'aic_rk'"/>
+          </conditions>
+          <actions>
+            <do_if value="not md.aic_ui_router.Router.$p?">
+              <set_value name="md.aic_ui_router.Router.$p" exact="table[]"/>
+            </do_if>
+            <set_value name="md.aic_ui_router.Router.$k" exact="if event.param2? then '' + event.param2 else ''"/>
+          </actions>
+        </cue>
+        <cue name="Rs" instantiate="true" namespace="this">
+          <conditions>
+            <event_ui_triggered screen="'aic_rs'"/>
+          </conditions>
+          <actions>
+            <do_if value="not md.aic_ui_router.Router.$p?">
+              <set_value name="md.aic_ui_router.Router.$p" exact="table[]"/>
+            </do_if>
+            <do_if value="md.aic_ui_router.Router.$k? and md.aic_ui_router.Router.$k != ''">
+              <set_value name="md.aic_ui_router.Router.$p.{'$' + md.aic_ui_router.Router.$k}" exact="if event.param2? then '' + event.param2 else ''"/>
+              <set_value name="md.aic_ui_router.Router.$k" exact="''"/>
+            </do_if>
+            <do_else>
+              <set_value name="md.aic_ui_router.Router.$raw" exact="if event.param2? then '' + event.param2 else ''"/>
+              <set_value name="md.aic_ui_router.Router.$hasRaw" exact="true"/>
+            </do_else>
+          </actions>
+        </cue>
+        <cue name="Rn" instantiate="true" namespace="this">
+          <conditions>
+            <event_ui_triggered screen="'aic_rn'"/>
+          </conditions>
+          <actions>
+            <do_if value="not md.aic_ui_router.Router.$p?">
+              <set_value name="md.aic_ui_router.Router.$p" exact="table[]"/>
+            </do_if>
+            <do_if value="event.param2? and event.param2 != ''">
+              <set_value name="md.aic_ui_router.Router.$p.{'$' + event.param2}" exact="event.param3"/>
+            </do_if>
+            <do_else>
+              <set_value name="md.aic_ui_router.Router.$raw" exact="event.param3"/>
+              <set_value name="md.aic_ui_router.Router.$hasRaw" exact="true"/>
+            </do_else>
+          </actions>
+        </cue>
+        <cue name="Rb" instantiate="true" namespace="this">
+          <conditions>
+            <event_ui_triggered screen="'aic_rb'"/>
+          </conditions>
+          <actions>
+            <do_if value="not md.aic_ui_router.Router.$p?">
+              <set_value name="md.aic_ui_router.Router.$p" exact="table[]"/>
+            </do_if>
+            <do_if value="event.param2? and event.param2 != ''">
+              <set_value name="md.aic_ui_router.Router.$p.{'$' + event.param2}" exact="event.param3"/>
+            </do_if>
+            <do_else>
+              <set_value name="md.aic_ui_router.Router.$raw" exact="event.param3"/>
+              <set_value name="md.aic_ui_router.Router.$hasRaw" exact="true"/>
+            </do_else>
+          </actions>
+        </cue>
+        <cue name="Rgo" instantiate="true" namespace="this">
+          <conditions>
+            <event_ui_triggered screen="'aic_rgo'"/>
+          </conditions>
+          <actions>
+            <do_if value="md.aic_ui_router.Router.$hasRaw? and md.aic_ui_router.Router.$hasRaw">
+              <set_value name="$out" exact="md.aic_ui_router.Router.$raw"/>
+            </do_if>
+            <do_else>
+              <set_value name="$out" exact="if md.aic_ui_router.Router.$p? then md.aic_ui_router.Router.$p else table[]"/>
+            </do_else>
+            <set_value name="md.aic_ui_router.Router.$p" exact="table[]"/>
+            <set_value name="md.aic_ui_router.Router.$k" exact="''"/>
+            <set_value name="md.aic_ui_router.Router.$hasRaw" exact="false"/>
+            <set_value name="md.aic_ui_router.Router.$raw" exact="null"/>
+            <do_if value="event.param2? and event.param2 != '' and player.entity? and player.entity.exists">
+              <signal_objects object="player.entity" param="'aic_rt'" param2="event.param2" param3="$out"/>
+            </do_if>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

@@ -1,0 +1,1393 @@
+# -*- coding: utf-8 -*-
+"""One-off generator of tools_ru/ru_patch/patches.json for the AiLive RU localization patcher."""
+
+import json
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+OUT = os.path.join(HERE, 'ru_patch', 'patches.json')
+
+ORIG_BLOCK = """    do
+        local okF, full = pcall(function() return ht:getFullHeight() end)
+        if okF and type(full) == "number" and full > _useH then
+            local newH = math.min(full, math.max(_availH, _useH))
+            local ny = _transBottom - newH
+            if ny < _ceiling then ny = _ceiling end
+            ht.properties.maxVisibleHeight = newH
+            ht.properties.y = ny
+            if tt and tt.properties then tt.properties.y = ny - Helper.scaleY(26) end
+        end
+    end"""
+
+NEW_BLOCK = """    -- RU chat window fix: the table's own height is set to the content the engine measured
+    -- (never to the old rows x 19 estimate), so the dark plate hugs the text: no gap above the
+    -- choice block and no bar under a short reply. A transcript longer than the ceiling scrolls,
+    -- as before. A failed measurement falls back to the old estimate instead of freezing the layout.
+    do
+        local okF, full = pcall(function() return ht:getFullHeight() end)
+        local okT, tth = pcall(function() return tt:getFullHeight() end)
+        local _stdH = tonumber(Helper.standardButtonHeight) or 26
+        local _tth = (okT and type(tth) == "number" and tth > 0) and tth or Helper.scaleY(_stdH)
+        if _tth < Helper.scaleY(20) or _tth > Helper.scaleY(90) then _tth = Helper.scaleY(_stdH) end
+        local _contentH = (okF and type(full) == "number" and full > 0) and full or _useH
+        local newH = math.min(_contentH, _availH)
+        local ny = _transBottom - newH
+        if ny < _ceiling then ny = _ceiling end
+        ht.properties.maxVisibleHeight = newH
+        ht.properties.y = ny
+        tt.properties.y = ny - _tth
+    end"""
+
+ORIG_HT_BG = """local ht = frame:addTable(3, { tabOrder = menu._tab, x = px, y = ty, width = tw,
+                                   maxVisibleHeight = _useH,     -- #382b: overflow SCROLLS, not overflows
+                                   backgroundID = "solid",
+                                   backgroundColor = TOK.plate,
+                                   highlightMode = "off" })"""
+NEW_HT_BG = """local ht = frame:addTable(3, { tabOrder = menu._tab, x = px, y = ty, width = tw,
+                                   maxVisibleHeight = _useH,     -- #382b: overflow SCROLLS, not overflows
+                                   backgroundID = "solid",
+                                   backgroundColor = TOK.plate,
+                                   backgroundPadding = 0,        -- RU: no dark rim: the transcript plate is exactly its table
+                                   highlightMode = "off" })"""
+
+ORIG_TT_BG = """local tt = frame:addTable(6, { tabOrder = menu._tab, x = px,
+                                   y = ty - Helper.scaleY(26), width = tw,
+                                   backgroundID = "solid",
+                                   backgroundColor = TOK.plate,
+                                   highlightMode = "off" })"""
+NEW_TT_BG = """local tt = frame:addTable(6, { tabOrder = menu._tab, x = px,
+                                   y = ty - Helper.scaleY(26), width = tw,
+                                   backgroundID = "solid",
+                                   backgroundColor = TOK.plate,
+                                   backgroundPadding = 0,        -- RU: no dark rim: the header plate is exactly its table
+                                   highlightMode = "off" })"""
+
+ORIG_CT_BG = """local ct = frame:addTable(12, { tabOrder = menu._tab, x = px, y = _choiceY, width = tw,
+                                   backgroundID = "solid",
+                                   backgroundColor = TOK.plate,
+                                   highlightMode = "off" })"""
+NEW_CT_BG = """local ct = frame:addTable(12, { tabOrder = menu._tab, x = px, y = _choiceY, width = tw,
+                                   backgroundID = "solid",
+                                   backgroundColor = TOK.plate,
+                                   backgroundPadding = 0,        -- RU: no dark rim: the choices plate is exactly its table
+                                   highlightMode = "off" })"""
+
+ORIG_CHAN_ROW = """        local row = ht:addRow(false, {})"""
+
+NEW_CHAN_ROW = """        local row = ht:addRow(false, o.rowBg and { bgColor = o.rowBg } or {})   -- RU: optional dark plate behind a message (expanded channel)"""
+
+ORIG_COMM_DRAW = """            local okd, ed = pcall(A.ChanDraw, t, rv, { name = npcName, font = "Zekton Italic", gfs = font(8), fs = font(10), clean = ascii,
+                col = { you = TOK.you, them = TOK.npc, dir = { r = 175, g = 175, b = 215, a = 100 }, muted = TOK.label,"""
+
+NEW_COMM_DRAW = """            local okd, ed = pcall(A.ChanDraw, t, rv, { name = npcName, font = "Zekton Italic", gfs = font(8), fs = font(10), clean = ascii,
+                rowBg = TOK.plate,   -- RU: a dark plate behind every message of the expanded channel
+                col = { you = TOK.you, them = TOK.npc, dir = { r = 175, g = 175, b = 215, a = 100 }, muted = TOK.label,"""
+
+ORIG_COMM_FALLBACK = """        local you = (h.role == "user")
+        local r = t:addRow(false, {})"""
+
+NEW_COMM_FALLBACK = """        local you = (h.role == "user")
+        local r = t:addRow(false, { bgColor = TOK.plate })   -- RU: the same dark plate as the ChanDraw rows"""
+
+ORIG_HUB_RESET = r"""        it.set = function(v) if br and br.TuneSet then return br.TuneSet(key, v) end; return false end
+    else"""
+
+NEW_HUB_RESET = r"""        it.set = function(v) if br and br.TuneSet then return br.TuneSet(key, v) end; return false end
+        -- RU: the row's own default (aic_tune TuneDefault), for the DEFAULT button next to the edit box
+        it.reset = function() if br and br.TuneSet and br.TuneDefault then return br.TuneSet(key, br.TuneDefault(key)) end; return false end
+    else"""
+
+ORIG_HUB_TEXT = r"""                elseif it.kind == "text" then
+                    -- CLAUDE LOCAL-ADDR-1: type it, press Enter; a value the row does not take is said, and the old one kept
+                    hub.textNote = hub.textNote or {}
+                    cr[1]:createText(ascii(hub.textNote[it.id] or "Type it"), { color = TOK.accent, halign = "right", wordwrap = true })
+                    local curv = tostring(it.get() or "")
+                    cr[2]:setColSpan(2):createEditBox({ height = Helper.standardButtonHeight, defaultText = ascii(curv) })
+                    cr[2].handlers.onEditBoxDeactivated = function(_, typed, _, confirmed)
+                        if typed == nil or typed == curv then return end
+                        local okS, took = pcall(it.set, typed)
+                        hub.textNote[it.id] = (okS and took) and "Set" or "Not taken - kept the old one"
+                        hub.refresh()
+                    end"""
+
+NEW_HUB_TEXT = r"""                elseif it.kind == "text" then
+                    -- CLAUDE LOCAL-ADDR-1: type it, press Enter; a value the row does not take is said, and the old one kept
+                    -- RU: the value is the box's real text (not only a placeholder), so focusing it no longer wipes the
+                    -- setting; a DEFAULT button beside it puts the row's own default back (the language prompt, an address)
+                    hub.textNote = hub.textNote or {}
+                    cr[1]:createText(ascii(hub.textNote[it.id] or "Type it"), { color = TOK.accent, halign = "right", wordwrap = true })
+                    local curv = tostring(it.get() or "")
+                    local eb = cr[2]:setColSpan(2):createEditBox({ height = Helper.standardButtonHeight, defaultText = "Type it" })
+                    if curv ~= "" then eb:setText(ascii(curv), {}) end
+                    cr[2].handlers.onEditBoxDeactivated = function(_, typed, _, confirmed)
+                        if typed == nil or typed == curv then return end
+                        local okS, took = pcall(it.set, typed)
+                        hub.textNote[it.id] = (okS and took) and "Set" or "Not taken - kept the old one"
+                        hub.refresh()
+                    end
+                    cr[4]:createButton({ active = true }):setText("DEFAULT", { halign = "center" })
+                    cr[4].handlers.onClick = function()
+                        local okS, took = pcall(it.reset)
+                        hub.textNote[it.id] = (okS and took) and "Set" or "Not taken - kept the old one"
+                        hub.refresh()
+                    end"""
+
+ORIG_BOARD_TEXT = r"""        elseif it.kind == "text" then
+            -- CLAUDE LOCAL-ADDR-1 (live 673: the address and model rows drew no box on this board - the classic page had the branch,
+            -- this one did not): type it, press Enter; a value the row does not take is said, and the old one kept
+            hub.textNote = hub.textNote or {}
+            cr[1]:createText(asc(hub.textNote[it.id] or "Type it"), { color = C.cyan, fontsize = K.font(7), halign = "right", wordwrap = true })
+            local okV, cv = pcall(function() return it.get and it.get() end)
+            local curv = tostring((okV and cv) or "")
+            cr[2]:setColSpan(3):createEditBox({ height = Helper.standardButtonHeight, defaultText = asc(curv) })
+            cr[2].handlers.onEditBoxDeactivated = function(_, typed)
+                if typed == nil or typed == curv then return end
+                local okS, took = pcall(it.set, typed)
+                hub.textNote[it.id] = (okS and took) and "Set" or "Not taken - kept the old one"
+                hub.refresh()
+            end"""
+
+NEW_BOARD_TEXT = r"""        elseif it.kind == "text" then
+            -- CLAUDE LOCAL-ADDR-1 (live 673: the address and model rows drew no box on this board - the classic page had the branch,
+            -- this one did not): type it, press Enter; a value the row does not take is said, and the old one kept
+            -- RU: the value is the box's real text (not only a placeholder), so focusing it no longer wipes the setting;
+            -- a DEFAULT button beside it puts the row's own default back (the language prompt, an address)
+            hub.textNote = hub.textNote or {}
+            cr[1]:createText(asc(hub.textNote[it.id] or "Type it"), { color = C.cyan, fontsize = K.font(7), halign = "right", wordwrap = true })
+            local okV, cv = pcall(function() return it.get and it.get() end)
+            local curv = tostring((okV and cv) or "")
+            local eb = cr[2]:setColSpan(2):createEditBox({ height = Helper.standardButtonHeight, defaultText = "Type it" })
+            if curv ~= "" then eb:setText(asc(curv), {}) end
+            cr[2].handlers.onEditBoxDeactivated = function(_, typed)
+                if typed == nil or typed == curv then return end
+                local okS, took = pcall(it.set, typed)
+                hub.textNote[it.id] = (okS and took) and "Set" or "Not taken - kept the old one"
+                hub.refresh()
+            end
+            cr[4]:createButton({ active = true, bgColor = C.btn, highlightColor = C.head }):setText("DEFAULT", { halign = "center", fontsize = K.font(7) })
+            cr[4].handlers.onClick = act(function()
+                local okS, took = pcall(it.reset)
+                hub.textNote[it.id] = (okS and took) and "Set" or "Not taken - kept the old one"
+            end)"""
+
+ORIG_BOARD_SEARCH = r"""-- pure: the rows whose name, help, tab or group hold every word typed (any case), in list order, at most max (default 40)
+function A.SetBoardSearch(items, q, gfn, max)
+    local words = {}
+    for w in s(q):lower():gmatch("%S+") do words[#words + 1] = w end
+    if #words == 0 then return {} end
+    local out, cap = {}, tonumber(max) or 40
+    for _, it in ipairs(type(items) == "table" and items or {}) do
+        if type(it) == "table" then
+            local hay = (s(it.label) .. " " .. s(it.note) .. " " .. s(it.cat) .. " " .. s(groupOf(it, gfn))):lower()
+            local all = true
+            for _, w in ipairs(words) do if not hay:find(w, 1, true) then all = false break end end
+            if all then out[#out + 1] = it; if #out >= cap then break end end
+        end
+    end
+    return out
+end"""
+
+NEW_BOARD_SEARCH = r"""-- RU: string.lower may be locale-aware and is not safe for UTF-8 - fold ASCII and the Russian capitals by hand
+local function ruLower(x)
+    x = x:gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end)
+    x = x:gsub("\208([\144-\159])", function(c) return "\208" .. string.char(c:byte() + 32) end)   -- A-P
+    x = x:gsub("\208([\160-\175])", function(c) return "\209" .. string.char(c:byte() - 32) end)   -- R-YA
+    x = x:gsub("\208\129", "\209\145")   -- YO
+    return x
+end
+
+-- pure: the rows whose name, help, tab or group hold every word typed (any case), in list order, at most max (default 40)
+-- RU: a Russian word finds the row by the Russian text the screen shows (aic_ru.lua A.RuText), as well as by the English one
+function A.SetBoardSearch(items, q, gfn, max)
+    local words = {}
+    for w in ruLower(s(q)):gmatch("%S+") do words[#words + 1] = w end
+    if #words == 0 then return {} end
+    local out, cap = {}, tonumber(max) or 40
+    local tr = A.RuText or A.RuTranslate
+    local function ru(x)
+        if type(tr) ~= "function" then return x end
+        local ok, r = pcall(tr, x)
+        return (ok and type(r) == "string") and r or x
+    end
+    for _, it in ipairs(type(items) == "table" and items or {}) do
+        if type(it) == "table" then
+            local label, note, cat, grp = s(it.label), s(it.note), s(it.cat), s(groupOf(it, gfn))
+            local hay = ruLower(label .. " " .. note .. " " .. cat .. " " .. grp .. " " ..
+                               ru(label) .. " " .. ru(note) .. " " .. ru(cat) .. " " .. ru(grp))
+            local all = true
+            for _, w in ipairs(words) do if not hay:find(w, 1, true) then all = false break end end
+            if all then out[#out + 1] = it; if #out >= cap then break end end
+        end
+    end
+    return out
+end"""
+
+ORIG_UIX_GOV = r"""function AI_Influence.GovernorCommand(text)
+    local t = tostring(text or "")
+    local low = t:lower()
+    if not low:find("governor", 1, true) then return nil end
+    for _, k in ipairs({ "dismiss", "relieve", "revoke", "no longer governor", "step down", "stand down" }) do
+        if low:find(k, 1, true) then return { kind = "dismiss" } end
+    end
+    local appoint = false
+    for _, k in ipairs({ "appoint", "make you", "you are now", "you're now", "name you" }) do
+        if low:find(k, 1, true) then appoint = true break end
+    end
+    if not appoint then return nil end
+    local s = t:match("[Gg]overnor of%s+(.-)[%.;:!]") or t:match("[Gg]overnor of%s+(.+)$") or ""
+    local sectors = {}
+    for part in (s:gsub("%s+and%s+", ","):gsub(",%s*", ",") .. ","):gmatch("([^,]+),") do
+        part = part:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^the%s+", "")
+        if part ~= "" and #sectors < math.max(1, math.min(3, tonumber(AI_Influence.GOV_SECTORS) or 2)) then sectors[#sectors + 1] = part end   -- SETTINGS: sectors per governor
+    end
+    return { kind = "appoint", sectors = sectors, text = t:sub(1, 600) }
+end"""
+
+NEW_UIX_GOV = r"""do
+-- RU: the same appointment / dismissal read from Russian words ("назначаю тебя губернатором Бездны",
+-- "увольняю с должности губернатора"). The model never appoints anyone - this deterministic reader is the
+-- only path - so it has to hear Russian as well as English. A case form of a sector name ("Бездны") is
+-- matched to the real sector name the game shows ("Бездна").
+local function ruLowerGov(s)
+    s = tostring(s or "")
+    s = s:gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end)
+    s = s:gsub("\208([\144-\159])", function(c) return "\208" .. string.char(c:byte() + 32) end)   -- A-P
+    s = s:gsub("\208([\160-\175])", function(c) return "\209" .. string.char(c:byte() - 32) end)   -- R-YA
+    s = s:gsub("\208\129", "\209\145")   -- YO
+    return s
+end
+local function ruGovSector(name)
+    local low = ruLowerGov(name)
+    if low == "" then return nil end
+    local ok, res = pcall(function()
+        if not (GetClusters and GetSectors and GetComponentData) then return nil end
+        local best
+        for _, cl in ipairs(GetClusters(true) or {}) do
+            for _, secObj in ipairs(GetSectors(cl) or {}) do
+                local nm = GetComponentData(secObj, "name")
+                if nm and nm ~= "" then
+                    local nlow = ruLowerGov(nm)
+                    if low:find(nlow, 1, true) then return nm end
+                    local stem = (AI_Influence.UClip and AI_Influence.UClip(nlow, 5)) or nlow
+                    if #stem >= 8 and low:find(stem, 1, true) then best = best or nm end
+                end
+            end
+        end
+        return best
+    end)
+    return ok and res or nil
+end
+local function ruGovernorCommand(t)
+    local low = ruLowerGov(t)
+    if not low:find("убернатор", 1, true) then return nil end   -- "губернатор" / "Губернатор" and every case form
+    for _, k in ipairs({ "увольня", "уволить", "снимаю", "снять с должности", "освобожда", "освободить",
+                         "отстраня", "отстранить", "отзываю", "отозвать", "больше не губернатор", "не будешь губернатор",
+                         "разжаловать", "лишаю должности", "сложи полномочия", "сдай полномочия" }) do
+        if low:find(k, 1, true) then return { kind = "dismiss" } end
+    end
+    -- A question or a talk ABOUT governors is not an order: "Кого назначить губернатором?", "Может, назначить...?",
+    -- "Я хочу назначить тебя губернатором", "Ты будешь губернатором?", "Обсудим, кто станет губернатором".
+    if t:find("?", 1, true) then return nil end
+    local words = " " .. low:gsub("[^A-Za-z\128-\255]+", " ") .. " "
+    for _, k in ipairs({ "как насчет", "как насчёт", "что если", "а что если", "стоит ли", "может быть",
+                         "назначить ли", "кого назначить", "кто будет", "кто станет", "хотелось бы", "хотел бы",
+                         "хотела бы", "можно ли", "нужно ли", "надо ли", "пора назначить", "предлагаю назначить",
+                         "давай назначим", "давайте назначим" }) do
+        if low:find(k, 1, true) then return nil end
+    end
+    for _, k in ipairs({ "может", "возможно", "наверное", "пожалуй", "хочу", "хочется", "хочешь", "хотите",
+                         "желаешь", "желаете", "хотел", "хотела", "хотелось", "стоит", "следует", "нужно", "надо",
+                         "кого", "кто", "кому", "кем", "обсудим", "обсудить", "поговорим", "поговорить", "подумаем",
+                         "подумать", "рассмотрим", "предлагаю", "предложить", "если", "станет", "стал", "стала",
+                         "будет", "сможешь", "можете", "мог", "могла", "можно", "ли", "бы", "давай", "давайте",
+                         "вопрос", "вопросы" }) do
+        if words:find(" " .. k .. " ", 1, true) then return nil end
+    end
+    local appoint = false
+    for _, k in ipairs({ "назначаю", "назначь", "назначил", "назначила", "назначу", "назначим",
+                         "делаю тебя", "делаю вас", "объявляю тебя", "объявляю вас", "ставлю тебя", "ставлю вас",
+                         "нарекаю тебя", "нарекаю вас", "будешь губернатор", "станешь губернатор",
+                         "прими должность", "принимай должность", "прими назначение", "принимай назначение",
+                         "примешь должность", "принять должность", "примешь назначение", "принять назначение",
+                         "назначени", "на роль губернатора", "на должность губернатора" }) do
+        if low:find(k, 1, true) then appoint = true break end
+    end
+    if not appoint then return nil end
+    local p = low:find("убернатор", 1, true)
+    local rest = t:sub(p + #"убернатор")
+    rest = rest:gsub("^[^%s%p]*", ""):gsub("^%s+", "")
+    rest = rest:match("^([^%.;:!]+)") or ""
+    local sectors = {}
+    for raw in (rest:gsub("%s+и%s+", ","):gsub(",%s*", ",") .. ","):gmatch("([^,]+),") do
+        local part = raw:gsub("^%s+", ""):gsub("%s+$", "")
+        if part ~= "" and #sectors < math.max(1, math.min(3, tonumber(AI_Influence.GOV_SECTORS) or 2)) then
+            sectors[#sectors + 1] = ruGovSector(part) or part
+        end
+    end
+    return { kind = "appoint", sectors = sectors, text = t:sub(1, 600) }
+end
+    AI_Influence._RuGovernorCommand = ruGovernorCommand
+end
+
+function AI_Influence.GovernorCommand(text)
+    local t = tostring(text or "")
+    local low = t:lower()
+    if not low:find("governor", 1, true) then
+        local okR, ru = pcall(AI_Influence._RuGovernorCommand, t)
+        if okR and ru then return ru end
+        return nil
+    end
+    for _, k in ipairs({ "dismiss", "relieve", "revoke", "no longer governor", "step down", "stand down" }) do
+        if low:find(k, 1, true) then return { kind = "dismiss" } end
+    end
+    local appoint = false
+    for _, k in ipairs({ "appoint", "make you", "you are now", "you're now", "name you" }) do
+        if low:find(k, 1, true) then appoint = true break end
+    end
+    if not appoint then return nil end
+    local s = t:match("[Gg]overnor of%s+(.-)[%.;:!]") or t:match("[Gg]overnor of%s+(.+)$") or ""
+    local sectors = {}
+    for part in (s:gsub("%s+and%s+", ","):gsub(",%s*", ",") .. ","):gmatch("([^,]+),") do
+        part = part:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^%sthe%s+", "")
+        if part ~= "" and #sectors < math.max(1, math.min(3, tonumber(AI_Influence.GOV_SECTORS) or 2)) then sectors[#sectors + 1] = part end   -- SETTINGS: sectors per governor
+    end
+    return { kind = "appoint", sectors = sectors, text = t:sub(1, 600) }
+end
+"""
+
+
+ORIG_UIX_GOV_PREV = r"""-- RU: the same appointment / dismissal read from Russian words ("назначаю тебя губернатором Бездны",
+-- "увольняю с должности губернатора"). The model never appoints anyone - this deterministic reader is the
+-- only path - so it has to hear Russian as well as English. A case form of a sector name ("Бездны") is
+-- matched to the real sector name the game shows ("Бездна").
+local function ruLowerGov(s)
+    s = tostring(s or "")
+    s = s:gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end)
+    s = s:gsub("\208([\144-\159])", function(c) return "\208" .. string.char(c:byte() + 32) end)   -- A-P
+    s = s:gsub("\208([\160-\175])", function(c) return "\209" .. string.char(c:byte() - 32) end)   -- R-YA
+    s = s:gsub("\208\129", "\209\145")   -- YO
+    return s
+end
+local function ruGovSector(name)
+    local low = ruLowerGov(name)
+    if low == "" then return nil end
+    local ok, res = pcall(function()
+        if not (GetClusters and GetSectors and GetComponentData) then return nil end
+        local best
+        for _, cl in ipairs(GetClusters(true) or {}) do
+            for _, secObj in ipairs(GetSectors(cl) or {}) do
+                local nm = GetComponentData(secObj, "name")
+                if nm and nm ~= "" then
+                    local nlow = ruLowerGov(nm)
+                    if low:find(nlow, 1, true) then return nm end
+                    local stem = (AI_Influence.UClip and AI_Influence.UClip(nlow, 5)) or nlow
+                    if #stem >= 8 and low:find(stem, 1, true) then best = best or nm end
+                end
+            end
+        end
+        return best
+    end)
+    return ok and res or nil
+end
+local function ruGovernorCommand(t)
+    local low = ruLowerGov(t)
+    if not low:find("убернатор", 1, true) then return nil end   -- "губернатор" / "Губернатор" and every case form
+    for _, k in ipairs({ "увольня", "уволить", "снимаю", "снять с должности", "освобожда", "освободить",
+                         "отстраня", "отстранить", "отзываю", "отозвать", "больше не губернатор", "не будешь губернатор",
+                         "разжаловать", "лишаю должности", "сложи полномочия", "сдай полномочия" }) do
+        if low:find(k, 1, true) then return { kind = "dismiss" } end
+    end
+    local appoint = false
+    for _, k in ipairs({ "назнача", "назначь", "назначить", "назначу", "назначил", "назначила",
+                         "делаю тебя", "объявляю тебя", "ставлю тебя", "нарекаю тебя", "будешь губернатор",
+                         "прими должность", "принимай должность", "примешь должность", "принять должность",
+                         "принять данную должность", "принять эту должность" }) do
+        if low:find(k, 1, true) then appoint = true break end
+    end
+    if not appoint then return nil end
+    local p = low:find("убернатор", 1, true)
+    local rest = t:sub(p + #"убернатор")
+    rest = rest:gsub("^[^%s%p]*", ""):gsub("^%s+", "")
+    rest = rest:match("^([^%.;:!]+)") or ""
+    local sectors = {}
+    for raw in (rest:gsub("%s+и%s+", ","):gsub(",%s*", ",") .. ","):gmatch("([^,]+),") do
+        local part = raw:gsub("^%s+", ""):gsub("%s+$", "")
+        if part ~= "" and #sectors < math.max(1, math.min(3, tonumber(AI_Influence.GOV_SECTORS) or 2)) then
+            sectors[#sectors + 1] = ruGovSector(part) or part
+        end
+    end
+    return { kind = "appoint", sectors = sectors, text = t:sub(1, 600) }
+end
+
+function AI_Influence.GovernorCommand(text)
+    local t = tostring(text or "")
+    local low = t:lower()
+    if not low:find("governor", 1, true) then
+        local okR, ru = pcall(ruGovernorCommand, t)
+        if okR and ru then return ru end
+        return nil
+    end
+    for _, k in ipairs({ "dismiss", "relieve", "revoke", "no longer governor", "step down", "stand down" }) do
+        if low:find(k, 1, true) then return { kind = "dismiss" } end
+    end
+    local appoint = false
+    for _, k in ipairs({ "appoint", "make you", "you are now", "you're now", "name you" }) do
+        if low:find(k, 1, true) then appoint = true break end
+    end
+    if not appoint then return nil end
+    local s = t:match("[Gg]overnor of%s+(.-)[%.;:!]") or t:match("[Gg]overnor of%s+(.+)$") or ""
+    local sectors = {}
+    for part in (s:gsub("%s+and%s+", ","):gsub(",%s*", ",") .. ","):gmatch("([^,]+),") do
+        part = part:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^%sthe%s+", "")
+        if part ~= "" and #sectors < math.max(1, math.min(3, tonumber(AI_Influence.GOV_SECTORS) or 2)) then sectors[#sectors + 1] = part end   -- SETTINGS: sectors per governor
+    end
+    return { kind = "appoint", sectors = sectors, text = t:sub(1, 600) }
+end"""
+
+ORIG_UIX_DIAG_IO = r"""-- RU: a small file log for the Russian patches (the game's debug.log is not always written).
+-- The X4 sandbox exposes no C library through ffi (only the game's own exports), so the log goes
+-- through the game's own io library (lua51_64.dll, as aic_journal.lua does) into the save folder.
+-- Every failure is swallowed: the log is a diagnostic, never a feature.
+local ruDiagLib, ruDiagTried = nil, false
+local function ruDiagIo()
+    if ruDiagTried then return ruDiagLib end
+    ruDiagTried = true
+    if type(io) == "table" and type(io.open) == "function" then ruDiagLib = io; return io end
+    if type(package) == "table" and type(package.loadlib) == "function" then
+        for _, pn in ipairs({ "lua51_64.dll", ".\\lua51_64.dll" }) do
+            local okL, f = pcall(package.loadlib, pn, "luaopen_io")
+            if okL and type(f) == "function" then
+                local okO, lib = pcall(f)
+                if okO and type(lib) == "table" and type(lib.open) == "function" then ruDiagLib = lib; return lib end
+            end
+        end
+    end
+    return nil
+end
+local function ruDiagPath()
+    local okP, f = pcall(function() return ffi.string(ffi.C.GetSaveFolderPath()) end)
+    if okP and f and f ~= "" then return (tostring(f):gsub("[/\\]+$", "")) .. "/aic_ru_diag.txt" end
+    return "aic_ru_diag.txt"
+end
+local function ruDiag(msg)
+    pcall(function()
+        local lib = ruDiagIo()
+        if not lib then return end
+        local fh = lib.open(ruDiagPath(), "ab")
+        if not fh then return end
+        fh:write(tostring(msg) .. string.char(10))
+        fh:close()
+    end)
+end
+pcall(ffi.cdef, "const char* GetSaveFolderPath(void);")   -- a game export (aic_journal.lua declares the same)
+AI_Influence.RuDiag = ruDiag
+ruDiag("LOAD aic_uix.lua loaded rev=" .. tostring(LOAD_REVISION))
+"""
+
+ORIG_UIX_DIAG_OLD = r"""-- RU: a small file log for the Russian patches (the game's debug.log is not always written). Writes
+-- aic_ru_diag.txt next to the game executable; every failure is swallowed.
+ffi.cdef [[
+    void* fopen(const char* name, const char* mode);
+    int fwrite(const void* data, int size, int count, void* stream);
+    int fclose(void* stream);
+]]
+local function ruDiag(msg)
+    pcall(function()
+        local f = ffi.C.fopen("aic_ru_diag.txt", "a")
+        if f ~= nil then
+            local str = tostring(msg) .. string.char(10)
+            ffi.C.fwrite(str, 1, #str, f)
+            ffi.C.fclose(f)
+        end
+    end)
+end
+AI_Influence.RuDiag = ruDiag
+"""
+
+ORIG_UIX_DIAG = r"""ffi.cdef [[
+    void AddPlayerLogEntry(const char* category, const char* title, const char* text);
+    int64_t GetCurrentUTCDataTime(void);
+]]
+"""
+
+NEW_UIX_DIAG_BODY = r"""-- RU: a small file log for the Russian patches (the game's debug.log is not always written).
+-- The X4 sandbox exposes no C library through ffi (only the game's own exports), so the log goes
+-- through the game's own io library (lua51_64.dll, as aic_journal.lua does) into the save folder.
+-- Wrapped in a do-block: LuaJIT allows only 200 top-level locals in a chunk and this file is at the limit.
+-- Every failure is swallowed: the log is a diagnostic, never a feature.
+do
+    local lib, tried = nil, false
+    local function ruDiagIo()
+        if tried then return lib end
+        tried = true
+        if type(io) == "table" and type(io.open) == "function" then lib = io; return io end
+        if type(package) == "table" and type(package.loadlib) == "function" then
+            for _, pn in ipairs({ "lua51_64.dll", ".\\lua51_64.dll" }) do
+                local okL, f = pcall(package.loadlib, pn, "luaopen_io")
+                if okL and type(f) == "function" then
+                    local okO, l = pcall(f)
+                    if okO and type(l) == "table" and type(l.open) == "function" then lib = l; return l end
+                end
+            end
+        end
+        return nil
+    end
+    local function ruDiagPath()
+        local okP, f = pcall(function() return ffi.string(ffi.C.GetSaveFolderPath()) end)
+        if okP and f and f ~= "" then return (tostring(f):gsub("[/\\]+$", "")) .. "/aic_ru_diag.txt" end
+        return "aic_ru_diag.txt"
+    end
+    pcall(ffi.cdef, "const char* GetSaveFolderPath(void);")   -- a game export (aic_journal.lua declares the same)
+    AI_Influence.RuDiag = function(msg)
+        pcall(function()
+            local l = ruDiagIo()
+            if not l then return end
+            local fh = l.open(ruDiagPath(), "ab")
+            if not fh then return end
+            fh:write(tostring(msg) .. string.char(10))
+            fh:close()
+        end)
+    end
+end
+AI_Influence.RuDiag("LOAD aic_uix.lua loaded rev=" .. tostring(LOAD_REVISION))
+"""
+NEW_UIX_DIAG = ORIG_UIX_DIAG + NEW_UIX_DIAG_BODY
+
+ORIG_UIX_OPEN = r"""        local initial = context["initial"] or context["$initial"]
+        termMenu._pendingInitial = (initial ~= nil and initial ~= "") and initial or nil
+        termMenu._openRequested = true"""
+
+ORIG_UIX_OPEN_RUDIAG = r"""        local initial = context["initial"] or context["$initial"]
+        termMenu._pendingInitial = (initial ~= nil and initial ~= "") and initial or nil
+        -- RU: the compact chat has just been opened. Opening it over the expanded channel (design 1c) makes
+        -- the engine close that channel and the native conversation return to its first section; MD raises
+        -- AIChat.close at once and the chat vanished the moment it appeared (the wheel was left on "Back",
+        -- Escape stopped working). The AIChat.close handler spares a chat this fresh for a few seconds.
+        termMenu._ruOpenedAt = (GetCurTime and GetCurTime()) or 0
+        ruDiag("open: requested (expandedActive=" .. tostring((rawget(_G, "AIC_Comm_Menu") or {}).active) .. ")")
+        termMenu._openRequested = true"""
+
+OLD_UIX_OPEN = r"""        local initial = context["initial"] or context["$initial"]
+        termMenu._pendingInitial = (initial ~= nil and initial ~= "") and initial or nil
+        -- RU: the compact chat has just been opened. Opening it over the expanded channel (design 1c) makes
+        -- the engine close that channel and the native conversation return to its first section; MD raises
+        -- AIChat.close at once and the chat vanished the moment it appeared (the wheel was left on "Back",
+        -- Escape stopped working). The AIChat.close handler spares a chat this fresh for a few seconds.
+        termMenu._ruOpenedAt = (GetCurTime and GetCurTime()) or 0
+        AI_Influence.RuDiag("open: requested (expandedActive=" .. tostring((rawget(_G, "AIC_Comm_Menu") or {}).active) .. ")")
+        termMenu._openRequested = true"""
+
+NEW_UIX_OPEN = r"""        local initial = context["initial"] or context["$initial"]
+        termMenu._pendingInitial = (initial ~= nil and initial ~= "") and initial or nil
+        -- RU: the compact chat has just been opened. Opening it over the expanded channel (design 1c) makes
+        -- the engine close that channel and the native conversation return to its first section; MD raises
+        -- AIChat.close at once and the chat vanished the moment it appeared (the wheel was left on "Back",
+        -- Escape stopped working). The AIChat.close handler spares a chat this fresh for a few seconds.
+        termMenu._ruOpenedAt = (GetCurTime and GetCurTime()) or 0
+        AI_Influence._ruForceClose = nil
+        AI_Influence.RuDiag("open: requested (expandedActive=" .. tostring((rawget(_G, "AIC_Comm_Menu") or {}).active) .. ")")
+        termMenu._openRequested = true"""
+
+ORIG_UIX_OPEN_V1 = r"""        local initial = context["initial"] or context["$initial"]
+        termMenu._pendingInitial = (initial ~= nil and initial ~= "") and initial or nil
+        -- RU: "Speak to AI" picked while the expanded channel (design 1c) is still open: close that channel
+        -- QUIETLY first (a hand-off, no ReturnFromMenu). Otherwise the engine closes it through
+        -- comm.onCloseElement -> closeMenuAndReturn -> the native conversation returns to its first section
+        -- -> MD raises AIChat.close -> the compact chat just opened is closed at once, the wheel is left on
+        -- "Back" and Escape stops working.
+        local cmC = rawget(_G, "AIC_Comm_Menu")
+        if cmC and cmC.active and cmC.handOff then pcall(cmC.handOff) end
+        termMenu._openRequested = true"""
+
+ORIG_UIX_OPEN_V2 = r"""        local initial = context["initial"] or context["$initial"]
+        termMenu._pendingInitial = (initial ~= nil and initial ~= "") and initial or nil
+        -- RU: "Speak to AI" picked while the expanded channel (design 1c) is still open: close that channel
+        -- QUIETLY (a hand-off, no ReturnFromMenu) and ask MD to reopen the chat on the NEXT frame, the same
+        -- way the hub/sheet hand-off does (AI_Influence.LeaveConvSurface). Opening the compact chat in this
+        -- very call fails: the engine is still closing the expanded menu, so the compact one never shows.
+        -- (Closing it through closeMenuAndReturn returned the native conversation to its first section, MD
+        -- raised AIChat.close and the compact chat was closed at once, the wheel left on "Back".)
+        local cmC = rawget(_G, "AIC_Comm_Menu")
+        if cmC and cmC.active and cmC.handOff then
+            pcall(cmC.handOff)
+            termMenu._ruPendingOpen = (GetCurTime and GetCurTime()) or 0
+            termMenu._ruSavedInitial = termMenu._pendingInitial
+            local ev = rawget(_G, "AddUITriggeredEvent")
+            if ev then pcall(ev, "ai_influence", "reopen_chat", {}) end
+            return
+        end
+        termMenu._ruPendingOpen = nil
+        if termMenu._ruSavedInitial and termMenu._pendingInitial == nil then termMenu._pendingInitial = termMenu._ruSavedInitial end
+        termMenu._ruSavedInitial = nil
+        termMenu._openRequested = true"""
+
+ORIG_UIX_CLOSE = r"""    RegisterEvent("AIChat.close", function()
+        local m = rawget(_G, "X4_Terminal_Menu")
+        local _ih = false; if AI_Influence.InspectConvEnded then"""
+
+ORIG_UIX_CLOSE_RUDIAG = r"""    RegisterEvent("AIChat.close", function()
+        local m = rawget(_G, "X4_Terminal_Menu")
+        -- RU: a chat that has only just been opened is NOT closed by a stale conversation return. The
+        -- expanded channel closing over "Speak to AI" makes the native conversation return to its first
+        -- section (or cancel) and MD raises AIChat.close in the same breath: the compact chat vanished
+        -- at once, the wheel stayed on "Back" and Escape stopped working. Let the fresh chat stand.
+        if m and m.active and m._ruOpenedAt then
+            local _ruT = (GetCurTime and GetCurTime()) or 0
+            if _ruT - m._ruOpenedAt < 3 then
+                ruDiag("close ignored: chat opened " .. string.format("%.2f", _ruT - m._ruOpenedAt) .. " s ago")
+                AI_Influence._convTop = nil
+                return
+            end
+        end
+        ruDiag("close: normal (openedAgo=" .. tostring(m and m._ruOpenedAt and ((GetCurTime and GetCurTime()) or 0) - m._ruOpenedAt or -1) .. ")")
+        local _ih = false; if AI_Influence.InspectConvEnded then"""
+
+OLD_UIX_CLOSE = r"""    RegisterEvent("AIChat.close", function()
+        local m = rawget(_G, "X4_Terminal_Menu")
+        -- RU: a chat that has only just been opened is NOT closed by a stale conversation return. The
+        -- expanded channel closing over "Speak to AI" makes the native conversation return to its first
+        -- section (or cancel) and MD raises AIChat.close in the same breath: the compact chat vanished
+        -- at once, the wheel stayed on "Back" and Escape stopped working. Let the fresh chat stand.
+        if m and m.active and m._ruOpenedAt then
+            local _ruT = (GetCurTime and GetCurTime()) or 0
+            if _ruT - m._ruOpenedAt < 3 then
+                AI_Influence.RuDiag("close ignored: chat opened " .. string.format("%.2f", _ruT - m._ruOpenedAt) .. " s ago")
+                AI_Influence._convTop = nil
+                return
+            end
+        end
+        AI_Influence.RuDiag("close: normal (openedAgo=" .. tostring(m and m._ruOpenedAt and ((GetCurTime and GetCurTime()) or 0) - m._ruOpenedAt or -1) .. ")")
+        local _ih = false; if AI_Influence.InspectConvEnded then"""
+
+NEW_UIX_CLOSE = r"""    RegisterEvent("AIChat.close", function()
+        local m = rawget(_G, "X4_Terminal_Menu")
+        -- RU: a chat that has only just been opened is NOT closed by a stale conversation return. The
+        -- expanded channel closing over "Speak to AI" makes the native conversation return to its first
+        -- section (or cancel) and MD raises AIChat.close in the same breath: the compact chat vanished
+        -- at once, the wheel stayed on "Back" and Escape stopped working. Let the fresh chat stand.
+        if m and m.active and m._ruOpenedAt then
+            local _ruT = (GetCurTime and GetCurTime()) or 0
+            -- RU: the player's own Back/END ends the chat at any age (_ruForceClose, set by EndConversationFromBack)
+            if not AI_Influence._ruForceClose and _ruT - m._ruOpenedAt < 3 then
+                AI_Influence.RuDiag("close ignored: chat opened " .. string.format("%.2f", _ruT - m._ruOpenedAt) .. " s ago")
+                AI_Influence._convTop = nil
+                return
+            end
+        end
+        AI_Influence._ruForceClose = nil
+        AI_Influence.RuDiag("close: normal (openedAgo=" .. tostring(m and m._ruOpenedAt and ((GetCurTime and GetCurTime()) or 0) - m._ruOpenedAt or -1) .. ")")
+        local _ih = false; if AI_Influence.InspectConvEnded then"""
+
+UIX_CLOSE_OLD_LINE = '        if m and m.active and m.closeMenu and not _ih then pcall(m.closeMenu) end' + chr(10)
+
+UIX_CLOSE_NEW = """        -- RU: Back in the native action wheel raises AIChat.close after the conversation has already stepped back;
+        -- closeMenu() (closeMenuAndReturn / closeMenuAndCancel) could leave the ENGINE menu on screen when the
+        -- overlay frame was already detached, so the chat never closed. Close the overlay(s) quietly in the
+        -- engine - no return, no auto menu, no sound.
+        if not _ih then
+            local ruInspect = (m and m.active and AI_Influence.InspectClose and AI_Influence.InspectClose(m, "esc"))
+            if not ruInspect then
+                local function ruQuietClose(mn)
+                    if not (mn and mn.active) then return end
+                    if AI_Influence.P2SttCancel then pcall(AI_Influence.P2SttCancel) end
+                    local H = rawget(_G, "Helper")
+                    if H and H.closeMenu then pcall(H.closeMenu, mn, nil, false, false) end
+                    if mn.cleanup then pcall(mn.cleanup) end
+                end
+                ruQuietClose(m)
+                ruQuietClose(rawget(_G, "AIC_Comm_Menu"))
+            end
+        end
+"""
+
+MD_RETURN_ANCHOR = """        <!-- #228d: Back to the top level = the player LEFT the speak flow; close the overlay. This
+             deliberately does NOT fire on conversation start - raising close there ran the Lua
+             close path while the NATIVE conversation menu was opening (Ken's stuck wheel). -->
+"""
+
+MD_RETURN_INS = """        <!-- RU: Back in the action wheel returns to the top section - cancel the native conversation so Back
+             ends the whole dialogue with the NPC instead of stepping the wheel one action back. -->
+        <do_if value="md.ai_influence_conversation.State.$devNoConv != 1 and md.ai_influence_conversation.State.$current_npc? and md.ai_influence_conversation.State.$current_npc.exists">
+          <cancel_conversation actor="md.ai_influence_conversation.State.$current_npc" force="true"/>
+        </do_if>
+"""
+
+NEW_UIX_CLOSE2 = r"""    RegisterEvent("AIChat.close", function()
+        local m = rawget(_G, "X4_Terminal_Menu")
+        -- RU: a chat that has only just been opened is NOT closed by a stale conversation return. The
+        -- expanded channel closing over "Speak to AI" makes the native conversation return to its first
+        -- section (or cancel) and MD raises AIChat.close in the same breath: the compact chat vanished
+        -- at once, the wheel stayed on "Back" and Escape stopped working. Let the fresh chat stand.
+        if m and m.active and m._ruOpenedAt then
+            local _ruT = (GetCurTime and GetCurTime()) or 0
+            local _ruDt = _ruT - m._ruOpenedAt
+            -- RU: the player's own Back/END ends the chat at any age (_ruForceClose, set by
+            -- EndConversationFromBack). Only the expanded-channel hand-off is ignored (it returns in 0.05 s,
+            -- measured in the diag log); a chat opened with no expanded channel is spared a split second.
+            if not AI_Influence._ruForceClose and ((m._ruExpandedAtOpen and _ruDt < 1) or _ruDt < 0.15) then
+                AI_Influence.RuDiag("close ignored: chat opened " .. string.format("%.2f", _ruDt) .. " s ago")
+                AI_Influence._convTop = nil
+                return
+            end
+        end
+        AI_Influence._ruForceClose = nil
+        AI_Influence.RuDiag("close: normal (openedAgo=" .. tostring(m and m._ruOpenedAt and ((GetCurTime and GetCurTime()) or 0) - m._ruOpenedAt or -1) .. ")")
+        local _ih = false; if AI_Influence.InspectConvEnded then"""
+
+NEW_UIX_OPEN2 = r"""        local initial = context["initial"] or context["$initial"]
+        termMenu._pendingInitial = (initial ~= nil and initial ~= "") and initial or nil
+        -- RU: the compact chat has just been opened. Opening it over the expanded channel (design 1c) makes
+        -- the engine close that channel and the native conversation return to its first section; MD raises
+        -- AIChat.close at once and the chat vanished the moment it appeared (the wheel was left on "Back",
+        -- Escape stopped working). The AIChat.close handler spares a chat this fresh for a few seconds.
+        termMenu._ruOpenedAt = (GetCurTime and GetCurTime()) or 0
+        AI_Influence._ruForceClose = nil
+        -- RU: was the expanded channel still open when the chat was asked to open? Only that hand-off makes
+        -- the engine return to the top section without the player pressing Back (see AIChat.close and MD
+        -- On_returned_top). The return is stamped in MD so On_returned_top does not cancel the conversation.
+        termMenu._ruExpandedAtOpen = (rawget(_G, "AIC_Comm_Menu") or {}).active and true or false
+        if termMenu._ruExpandedAtOpen then
+            local ruEv = rawget(_G, "AddUITriggeredEvent")
+            if ruEv then pcall(ruEv, "ai_influence", "chat_open_exp", {}) end
+        end
+        AI_Influence.RuDiag("open: requested (expandedActive=" .. tostring(termMenu._ruExpandedAtOpen) .. ")")
+        termMenu._openRequested = true"""
+
+MD_RETURN_INS2 = """        <!-- RU: Back in the action wheel returns to the top section - cancel the native conversation so Back
+             ends the whole dialogue with the NPC. EXCEPT a return right after the chat was asked to open over
+             the expanded channel: that is the engine closing the channel, NOT the player's Back - keep it. -->
+        <do_if value="not (@md.ai_influence_conversation.State.$ruChatOpenExpAt and player.age - @md.ai_influence_conversation.State.$ruChatOpenExpAt lt 1s)">
+          <do_if value="md.ai_influence_conversation.State.$devNoConv != 1 and md.ai_influence_conversation.State.$current_npc? and md.ai_influence_conversation.State.$current_npc.exists">
+            <cancel_conversation actor="md.ai_influence_conversation.State.$current_npc" force="true"/>
+          </do_if>
+        </do_if>
+"""
+
+MD_CUE_EXP = """    <!-- RU: the compact chat was asked to open over the expanded channel (design 1c): the engine closes that
+         channel and the native conversation returns to its first section at once - that return is not the
+         player's Back, so On_returned_top keeps the conversation (and the chat) for a second. -->
+    <cue name="RU_chat_open_exp" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'chat_open_exp'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'chat_open_exp'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="md.ai_influence_conversation.State.$ruChatOpenExpAt" exact="player.age"/>
+      </actions>
+    </cue>
+"""
+
+
+ORIG_UIX_FALLBACK = r"""            if H and H.closeMenu then pcall(H.closeMenu, m, "close", false, false) end
+            if OpenMenu then pcall(OpenMenu, m.name, nil, nil, true) end
+        end
+    end
+"""
+
+
+
+ORIG_RCOMM_LOG = r"""local function log(msg)
+    if DebugError then DebugError("[AICHAT][RCOMM] " .. tostring(msg)) end
+end"""
+
+NEW_RCOMM_LOG = r"""local function log(msg)
+    if DebugError then DebugError("[AICHAT][RCOMM] " .. tostring(msg)) end
+    -- RU: the same line goes to the Russian diagnostic file (aic_ru_diag.txt), see AI_Influence.RuDiag
+    if AI_Influence and AI_Influence.RuDiag then pcall(AI_Influence.RuDiag, "RCOMM " .. tostring(msg)) end
+end"""
+
+ORIG_COMM_BACK = r"""function comm.onCloseElement()
+    if comm._handoff then comm._handoff = nil; comm.handOff(); return end
+    if AI_Influence.InspectClose and AI_Influence.InspectClose(comm, "esc") then return end   -- #896 C1 a backstop (M3 keeps a stop out of this channel; the officer's chat only)
+    comm.close(AI_Influence._convTop == true)
+end
+"""
+
+OLD_COMM_BACK = r"""function comm.onCloseElement()
+    if comm._handoff then comm._handoff = nil; comm.handOff(); return end
+    if AI_Influence.InspectClose and AI_Influence.InspectClose(comm, "esc") then return end   -- #896 C1 a backstop (M3 keeps a stop out of this channel; the officer's chat only)
+    -- RU: Back in the expanded channel ends the conversation with the NPC, the same way END does.
+    -- Returning to the native wheel here mixed the wheel and the chat up (a compact chat picked from
+    -- that wheel kept the wheel on screen and vanished a few seconds later).
+    local ev = rawget(_G, "AddUITriggeredEvent")
+    if ev then pcall(ev, "ai_influence", "conv_end", {}) end
+    comm.close(true)
+end
+"""
+
+NEW_COMM_BACK = r"""function comm.onCloseElement(dueToClose)
+    if comm._handoff then comm._handoff = nil; comm.handOff(); return end
+    if AI_Influence.InspectClose and AI_Influence.InspectClose(comm, "esc") then return end   -- #896 C1 a backstop (M3 keeps a stop out of this channel; the officer's chat only)
+    -- RU: Back/Escape in the expanded channel ends the conversation with the NPC, the same way END does:
+    -- MD cancels the native conversation and this menu closes in the engine with no return and no auto
+    -- menu. Returning to the wheel here (closeMenuAndReturn) stepped the conversation one action back and
+    -- left the chat and the wheel mixed up.
+    if dueToClose == "back" or dueToClose == "close" or dueToClose == nil then
+        if AI_Influence.EndConversationFromBack then
+            AI_Influence.EndConversationFromBack(comm)
+        else
+            local ev = rawget(_G, "AddUITriggeredEvent")
+            if ev then pcall(ev, "ai_influence", "conv_end", {}) end
+            local H = rawget(_G, "Helper")
+            if H and H.closeMenu then pcall(H.closeMenu, comm, nil, false, false) end
+        end
+        comm.cleanup()
+        return
+    end
+    -- the engine closed us because another menu opened over us: close quietly, keep the conversation
+    comm.handOff()
+end
+"""
+
+ORIG_MENU_BACK = r"""function menu.onCloseElement()
+    local p2 = rawget(_G, "AI_Influence")
+    if p2 and p2.P2SttCancel then pcall(p2.P2SttCancel) end
+    if menu._handoff then
+        menu._handoff = nil
+        log("onCloseElement: hand-off to another surface - conversation kept")
+        -- #508f the engine asked us to close and we never did, so it kept this menu "open": the next "Speak
+        -- to AI" logged "OpenMenu returned OK" and drew nothing (found in game after chat -> FLEET -> CLOSE).
+        -- Close it in the ENGINE with no close reason: per vanilla helper.lua that runs no CancelConversation
+        -- and no sound, so the conversation underneath is kept, which is what a hand-off means.
+        refreshHelper()
+        if Helper and Helper.closeMenu then pcall(Helper.closeMenu, menu, nil, false, false) end
+        menu.frame = nil
+        menu.active = false
+        menu.typing = false
+        return
+    end
+    menu.closeMenu()
+end
+"""
+
+OLD_MENU_BACK = r"""function menu.onCloseElement()
+    local p2 = rawget(_G, "AI_Influence")
+    if p2 and p2.P2SttCancel then pcall(p2.P2SttCancel) end
+    if menu._handoff then
+        menu._handoff = nil
+        log("onCloseElement: hand-off to another surface - conversation kept")
+        -- #508f the engine asked us to close and we never did, so it kept this menu "open": the next "Speak
+        -- to AI" logged "OpenMenu returned OK" and drew nothing (found in game after chat -> FLEET -> CLOSE).
+        -- Close it in the ENGINE with no close reason: per vanilla helper.lua that runs no CancelConversation
+        -- and no sound, so the conversation underneath is kept, which is what a hand-off means.
+        refreshHelper()
+        if Helper and Helper.closeMenu then pcall(Helper.closeMenu, menu, nil, false, false) end
+        menu.frame = nil
+        menu.active = false
+        menu.typing = false
+        return
+    end
+    -- RU: Back in the compact chat closes only this window and returns to the action wheel (a chat opened
+    -- below the conversation's top level). END still ends the whole conversation with the NPC.
+    refreshHelper()
+    if AI_Influence.InspectClose and AI_Influence.InspectClose(menu, "esc") then return end
+    if menu.active and menu.frame and Helper then
+        AI_Influence.CloseConvMenu(menu)
+    end
+    menu.cleanup()
+end
+"""
+
+NEW_MENU_BACK = r"""-- RU: Back/Escape ends the WHOLE conversation with the NPC (the player's rule: Back cancels the dialogue
+-- and closes the chat). closeMenuAndReturn only stepped the conversation one action back - the wheel came
+-- back under a half-closed chat and everything after that misbehaved. So: ask MD to cancel the native
+-- conversation, close this menu in the engine with NO return and NO auto menu, and let the close pass the
+-- fresh-chat guard in the AIChat.close handler (it spares a chat opened less than 3 s ago).
+function AI_Influence.EndConversationFromBack(m)
+    AI_Influence._ruForceClose = true
+    local ev = rawget(_G, "AddUITriggeredEvent")
+    if ev then pcall(ev, "ai_influence", "conv_end", {}) end
+    local H = rawget(_G, "Helper")
+    if H and H.closeMenu then pcall(H.closeMenu, m, nil, false, false) end
+    local uc = rawget(_G, "UnsuspendConversation")
+    if uc then pcall(uc) end
+    local cc = rawget(_G, "CancelConversation")
+    if cc then pcall(cc) end
+    if AI_Influence.RuDiag then pcall(AI_Influence.RuDiag, "back: conversation ended (menu=" .. tostring(m and m.name) .. ")") end
+end
+
+function menu.onCloseElement(dueToClose)
+    local p2 = rawget(_G, "AI_Influence")
+    if p2 and p2.P2SttCancel then pcall(p2.P2SttCancel) end
+    if menu._handoff then
+        menu._handoff = nil
+        log("onCloseElement: hand-off to another surface - conversation kept")
+        -- #508f the engine asked us to close and we never did, so it kept this menu "open": the next "Speak
+        -- to AI" logged "OpenMenu returned OK" and drew nothing (found in game after chat -> FLEET -> CLOSE).
+        -- Close it in the ENGINE with no close reason: per vanilla helper.lua that runs no CancelConversation
+        -- and no sound, so the conversation underneath is kept, which is what a hand-off means.
+        refreshHelper()
+        if Helper and Helper.closeMenu then pcall(Helper.closeMenu, menu, nil, false, false) end
+        menu.frame = nil
+        menu.active = false
+        menu.typing = false
+        return
+    end
+    -- RU: Back/Escape in the compact chat ends the whole conversation with the NPC (like END).
+    if dueToClose == "back" or dueToClose == "close" or dueToClose == nil then
+        if AI_Influence.EndConversationFromBack then AI_Influence.EndConversationFromBack(menu) end
+        menu.cleanup()
+        return
+    end
+    menu.closeMenu()
+end
+"""
+
+DATA = {
+    "schema": 1,
+    "name": "AiLive Russian localization (RU)",
+    "version": "1.0",
+    "files": [
+        {"id": "ru_dict", "src": "files/aic_ru_dict.lua",
+         "dst": "ui/addons/ai_influence_chat/aic_ru_dict.lua",
+         "description": "Russian interface dictionary (generated)"},
+        {"id": "ru_hook", "src": "files/aic_ru.lua",
+         "dst": "ui/addons/ai_influence_chat/aic_ru.lua",
+         "description": "Widget hook that shows the dictionary text"},
+        {"id": "langprompt", "src": "files/aic_langprompt.lua",
+         "dst": "ui/addons/ai_influence_chat/aic_langprompt.lua",
+         "description": "Language prompt for the neural network (SETTINGS > OTHER > PROMPTS)"},
+    ],
+    "patches": [
+        {
+            "id": "ui_xml_langprompt",
+            "file": "ui.xml",
+            "kind": "insert_before",
+            "anchor": '    <file name="ui/addons/ai_influence_chat/aic_tune.lua" />',
+            "content": '    <!-- RU localization: the language prompt is a setting of its own (SETTINGS > OTHER > PROMPTS) -->\n'
+                       '    <file name="ui/addons/ai_influence_chat/aic_langprompt.lua" />\n',
+            "marker": "aic_langprompt.lua",
+            "required": True,
+            "description": "ui.xml: load the language prompt module before aic_tune.lua",
+        },
+        {
+            "id": "ui_xml_ru",
+            "file": "ui.xml",
+            "kind": "insert_before",
+            "anchor": "  </environment>",
+            "content": '    <!-- RU localization: dictionary first, then the widget hook that shows its Russian text -->\n'
+                       '    <file name="ui/addons/ai_influence_chat/aic_ru_dict.lua" />\n'
+                       '    <file name="ui/addons/ai_influence_chat/aic_ru.lua" />\n',
+            "marker": "aic_ru_dict.lua",
+            "required": True,
+            "description": "ui.xml: load the dictionary, then the widget hook",
+        },
+        {
+            "id": "hub_other_tab",
+            "file": "ui/addons/ai_influence_chat/aic_hub.lua",
+            "kind": "regex_replace",
+            "pattern": r'(OTHER\s*=\s*\{[^\n}]*?)(\s*\})([^\n]*)',
+            "repl": r'\1, "PROMPTS"\2\3   -- + RU PROMPTS',
+            "require_contains": '"LAWS"',
+            "skip_if_contains": '"PROMPTS"',
+            "marker": "PROMPTS",
+            "required": True,
+            "description": "aic_hub.lua: add the PROMPTS tab to SETTINGS > OTHER",
+        },
+        {
+            "id": "hub_langprompt_setting",
+            "file": "ui/addons/ai_influence_chat/aic_hub.lua",
+            "kind": "insert_before",
+            "anchor": '    { "o_backend", "OTHER", "CONNECTION", "choice", "Conversation service",',
+            "content": '    -- RU localization: the prompt that asks the neural network to answer in Russian (aic_langprompt.lua)\n'
+                       '    { "o_langPrompt", "OTHER", "PROMPTS", "text", "Neural network language prompt",\n'
+                       '      "This instruction is added to the system message of every request to the neural network and asks it to write its answers"\n'
+                       '      .. " in Russian. JSON keys, ids, enum values and command words stay exactly as the prompt gives them. Clear the line and"\n'
+                       '      .. " press Enter to turn it off. Type it and press Enter." },\n',
+            "marker": "o_langPrompt",
+            "required": True,
+            "description": "aic_hub.lua: register the language prompt setting on the PROMPTS tab",
+        },
+        {
+            "id": "tune_langprompt",
+            "file": "ui/addons/ai_influence_chat/aic_tune.lua",
+            "kind": "insert_after",
+            "anchor": '      put = function(v) return A.LocalSetModel(v) end, reads = { "aic_local.lua", "model = A.LOCAL.model" } },   -- CLAUDE LOCAL-ADDR-1',
+            "content": '\n    -- RU localization: the language instruction added to the system message of every request (aic_langprompt.lua)\n'
+                       '    { key = "o_langPrompt", kind = "text", path = "LANG_PROMPT.text", need = "LangPromptSet",\n'
+                       '      clean = function(v) return A.LangPromptClean and A.LangPromptClean(v) end,\n'
+                       '      put = function(v) return A.LangPromptSet(v) end, reads = { "aic_langprompt.lua", "A.LANG_PROMPT.text" } },',
+            "marker": "o_langPrompt",
+            "required": True,
+            "description": "aic_tune.lua: make the language prompt a saved setting",
+        },
+        {
+            "id": "uix_langprompt",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "insert_before",
+            "anchor": '    -- CLAUDE AGENT-WAYS LOCAL-1 (Codex please review): a server on this PC gets the strict turn order its template demands (aic_local.lua)',
+            "content": '    -- RU localization: the language prompt (SETTINGS > OTHER > PROMPTS) rides the system message of every request\n'
+                       '    if AI_Influence.LangPromptApply then body.messages = AI_Influence.LangPromptApply(body.messages) end\n',
+            "marker": "LangPromptApply",
+            "required": True,
+            "description": "aic_uix.lua: attach the language prompt to every request",
+        },
+        {
+            "id": "settings_search_ru",
+            "file": "ui/addons/ai_influence_chat/aic_settings_board.lua",
+            "kind": "replace",
+            "anchor": ORIG_BOARD_SEARCH,
+            "content": NEW_BOARD_SEARCH,
+            "marker": "RU: a Russian word finds the row by the Russian text the screen shows",
+            "required": False,
+            "description": "aic_settings_board.lua: settings search also matches Russian words",
+        },
+        {
+            "id": "hub_text_reset",
+            "file": "ui/addons/ai_influence_chat/aic_hub.lua",
+            "kind": "replace",
+            "anchor": ORIG_HUB_RESET,
+            "content": NEW_HUB_RESET,
+            "marker": "it.reset = function() if br and br.TuneSet and br.TuneDefault",
+            "required": False,
+            "description": "aic_hub.lua: a text setting knows its own default",
+        },
+        {
+            "id": "hub_text_button",
+            "file": "ui/addons/ai_influence_chat/aic_hub.lua",
+            "kind": "replace",
+            "anchor": ORIG_HUB_TEXT,
+            "content": NEW_HUB_TEXT,
+            "marker": "a DEFAULT button beside it puts the row's own default back",
+            "required": False,
+            "description": "aic_hub.lua: text setting shows its value and a DEFAULT button (classic settings)",
+        },
+        {
+            "id": "board_text_button",
+            "file": "ui/addons/ai_influence_chat/aic_settings_boardui.lua",
+            "kind": "replace",
+            "anchor": ORIG_BOARD_TEXT,
+            "content": NEW_BOARD_TEXT,
+            "marker": "a DEFAULT button beside it puts the row's own default back",
+            "required": False,
+            "description": "aic_settings_boardui.lua: text setting shows its value and a DEFAULT button (settings board)",
+        },
+        {
+            "id": "uix_gov_ru",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_GOV + "\n\n",
+            "content": NEW_UIX_GOV + "\n",
+            "marker": "A question or a talk ABOUT governors is not an order",
+            "required": False,
+            "description": "aic_uix.lua: the governor appointment/dismissal reader also hears Russian words",
+        },
+        {
+            "id": "uix_gov_ru_update",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_GOV_PREV,
+            "content": NEW_UIX_GOV,
+            "marker": "A question or a talk ABOUT governors is not an order",
+            "required": False,
+            "description": "aic_uix.lua: updates an earlier Russian governor reader (before the question/discussion guard)",
+        },
+        {
+            "id": "uix_ru_diag",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_DIAG,
+            "content": NEW_UIX_DIAG,
+            "marker": "a small file log for the Russian patches",
+            "required": False,
+            "description": "aic_uix.lua: ruDiag - a small file log (aic_ru_diag.txt) for the Russian patches",
+        },
+        {
+            "id": "uix_ru_diag_update",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_DIAG_OLD,
+            "content": NEW_UIX_DIAG_BODY,
+            "marker": "through the game's own io library",
+            "required": False,
+            "description": "aic_uix.lua: updates the diagnostic log (it used ffi fopen, which the X4 sandbox does not expose; now io via lua51_64.dll, in the save folder)",
+        },
+        {
+            "id": "uix_ru_diag_do",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_DIAG_IO,
+            "content": NEW_UIX_DIAG_BODY,
+            "marker": "Wrapped in a do-block",
+            "required": False,
+            "description": "aic_uix.lua: wraps the diagnostic log in a do-block (LuaJIT allows only 200 top-level locals; aic_uix.lua is at the limit)",
+        },
+        {
+            "id": "rcomm_diag",
+            "file": "ui/addons/ai_influence_chat/aic_remotecomm.lua",
+            "kind": "replace",
+            "anchor": ORIG_RCOMM_LOG,
+            "content": NEW_RCOMM_LOG,
+            "marker": "the same line goes to the Russian diagnostic file",
+            "required": False,
+            "description": "aic_remotecomm.lua: remote comm-link log also goes to aic_ru_diag.txt (why the map offers no Hail)",
+        },
+        {
+            "id": "uix_close_grace",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_CLOSE,
+            "content": NEW_UIX_CLOSE,
+            "marker": "a chat that has only just been opened is NOT closed by a stale conversation return",
+            "required": False,
+            "description": "aic_uix.lua: a just-opened chat is not closed by the stale conversation return that the expanded channel raises",
+        },
+        {
+            "id": "uix_close_grace_diag",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_CLOSE_RUDIAG,
+            "content": NEW_UIX_CLOSE,
+            "marker": "AI_Influence.RuDiag(\"close ignored",
+            "required": False,
+            "description": "aic_uix.lua: the close grace calls AI_Influence.RuDiag (ruDiag is local to its do-block; the global call crashed the AIChat.close handler)",
+        },
+        {
+            "id": "uix_open_mark",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_OPEN,
+            "content": NEW_UIX_OPEN,
+            "marker": "AIChat.close handler spares a chat this fresh",
+            "required": False,
+            "description": "aic_uix.lua: marks the moment the compact chat opens (the close grace reads it)",
+        },
+        {
+            "id": "uix_open_mark_diag",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_OPEN_RUDIAG,
+            "content": NEW_UIX_OPEN,
+            "marker": "AI_Influence.RuDiag(\"open: requested",
+            "required": False,
+            "description": "aic_uix.lua: the open mark calls AI_Influence.RuDiag (ruDiag is local to its do-block; the global call crashed the AIChat.open handler)",
+        },
+        {
+            "id": "uix_open_mark_from_v2",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_OPEN_V2,
+            "content": NEW_UIX_OPEN,
+            "marker": "AIChat.close handler spares a chat this fresh",
+            "required": False,
+            "description": "aic_uix.lua: replaces the hand-off reopen with the open mark (earlier Russian copy)",
+        },
+        {
+            "id": "uix_open_mark_from_v1",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_OPEN_V1,
+            "content": NEW_UIX_OPEN,
+            "marker": "AIChat.close handler spares a chat this fresh",
+            "required": False,
+            "description": "aic_uix.lua: replaces the first hand-off with the open mark (older Russian copy)",
+        },
+        {
+            "id": "chan_row_bg",
+            "file": "ui/addons/ai_influence_chat/aic_chan.lua",
+            "kind": "replace",
+            "anchor": ORIG_CHAN_ROW,
+            "content": NEW_CHAN_ROW,
+            "marker": "RU: optional dark plate behind a message (expanded channel)",
+            "required": False,
+            "group": "chat-fix",
+            "description": "aic_chan.lua: ChanDraw can paint a dark plate behind a message row",
+        },
+        {
+            "id": "comm_draw_bg",
+            "file": "ui/addons/ai_influence_chat/aic_comm.lua",
+            "kind": "replace",
+            "anchor": ORIG_COMM_DRAW,
+            "content": NEW_COMM_DRAW,
+            "marker": "RU: a dark plate behind every message of the expanded channel",
+            "required": False,
+            "group": "chat-fix",
+            "description": "aic_comm.lua: the expanded channel passes the dark plate to ChanDraw",
+        },
+        {
+            "id": "comm_fallback_bg",
+            "file": "ui/addons/ai_influence_chat/aic_comm.lua",
+            "kind": "replace",
+            "anchor": ORIG_COMM_FALLBACK,
+            "content": NEW_COMM_FALLBACK,
+            "marker": "RU: the same dark plate as the ChanDraw rows",
+            "required": False,
+            "group": "chat-fix",
+            "description": "aic_comm.lua: the fallback transcript rows get the same dark plate",
+        },
+        {
+            "id": "menu_chat_ht_bgpad",
+            "file": "ui/addons/ai_influence_chat/aic_menu.lua",
+            "kind": "replace",
+            "anchor": ORIG_HT_BG,
+            "content": NEW_HT_BG,
+            "marker": "no dark rim: the transcript plate is exactly its table",
+            "required": False,
+            "group": "chat-fix",
+            "description": "aic_menu.lua: transcript table has no dark rim around its rows",
+        },
+        {
+            "id": "menu_chat_tt_bgpad",
+            "file": "ui/addons/ai_influence_chat/aic_menu.lua",
+            "kind": "replace",
+            "anchor": ORIG_TT_BG,
+            "content": NEW_TT_BG,
+            "marker": "no dark rim: the header plate is exactly its table",
+            "required": False,
+            "group": "chat-fix",
+            "description": "aic_menu.lua: header table has no dark rim around its row",
+        },
+        {
+            "id": "menu_chat_ct_bgpad",
+            "file": "ui/addons/ai_influence_chat/aic_menu.lua",
+            "kind": "replace",
+            "anchor": ORIG_CT_BG,
+            "content": NEW_CT_BG,
+            "marker": "no dark rim: the choices plate is exactly its table",
+            "required": False,
+            "group": "chat-fix",
+            "description": "aic_menu.lua: choice block table has no dark rim over the transcript",
+        },
+        {
+            "id": "menu_chat_fix",
+            "file": "ui/addons/ai_influence_chat/aic_menu.lua",
+            "kind": "replace",
+            "anchor": ORIG_BLOCK,
+            "content": NEW_BLOCK,
+            "marker": "local _contentH",
+            "required": False,
+            "group": "chat-fix",
+            "description": "aic_menu.lua: chat window height from the built table (no gap, no black bars)",
+        },
+        {
+            "id": "comm_back_ends",
+            "file": "ui/addons/ai_influence_chat/aic_comm.lua",
+            "kind": "replace",
+            "anchor": ORIG_COMM_BACK,
+            "content": NEW_COMM_BACK,
+            "marker": "Back/Escape in the expanded channel ends the conversation with the NPC",
+            "required": False,
+            "description": "aic_comm.lua: Back in the expanded channel ends the conversation with the NPC (like END) instead of returning to the native wheel",
+        },
+        {
+            "id": "menu_back_ends",
+            "file": "ui/addons/ai_influence_chat/aic_menu.lua",
+            "kind": "replace",
+            "anchor": ORIG_MENU_BACK,
+            "content": NEW_MENU_BACK,
+            "marker": "Back/Escape ends the WHOLE conversation with the NPC",
+            "required": False,
+            "description": "aic_menu.lua: Back/Escape in the compact chat ends the whole conversation with the NPC (no return to the wheel, no auto menu)",
+        },
+        {
+            "id": "menu_back_ends_v2",
+            "file": "ui/addons/ai_influence_chat/aic_menu.lua",
+            "kind": "replace",
+            "anchor": OLD_MENU_BACK,
+            "content": NEW_MENU_BACK,
+            "marker": "Back/Escape ends the WHOLE conversation with the NPC",
+            "required": False,
+            "description": "aic_menu.lua: updates an earlier Russian copy (the old 'back returns to the wheel' patch) to the Back-ends-conversation fix",
+        },
+        {
+            "id": "comm_back_ends_v2",
+            "file": "ui/addons/ai_influence_chat/aic_comm.lua",
+            "kind": "replace",
+            "anchor": OLD_COMM_BACK,
+            "content": NEW_COMM_BACK,
+            "marker": "Back/Escape in the expanded channel ends the conversation with the NPC",
+            "required": False,
+            "description": "aic_comm.lua: updates an earlier Russian copy to the Back-ends-conversation fix (no ReturnFromMenu, no auto menu)",
+        },
+        {
+            "id": "uix_close_force",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": OLD_UIX_CLOSE,
+            "content": NEW_UIX_CLOSE,
+            "marker": "the player's own Back/END ends the chat at any age",
+            "required": False,
+            "description": "aic_uix.lua: the close grace lets the player's own Back/END through at any age (_ruForceClose)",
+        },
+        {
+            "id": "uix_open_force_reset",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": OLD_UIX_OPEN,
+            "content": NEW_UIX_OPEN,
+            "marker": "termMenu._ruOpenedAt = (GetCurTime and GetCurTime()) or 0\n        AI_Influence._ruForceClose = nil",
+            "required": False,
+            "description": "aic_uix.lua: clears the force-close flag when the compact chat opens",
+        },
+        {
+            "id": "uix_close_quiet",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": UIX_CLOSE_OLD_LINE,
+            "content": UIX_CLOSE_NEW,
+            "marker": "ruQuietClose",
+            "required": False,
+            "description": "aic_uix.lua: AIChat.close closes the overlay(s) quietly in the engine (Back in the native action wheel really closes the chat)",
+        },
+        {
+            "id": "md_back_cancels",
+            "file": "md/ai_influence_conversation.xml",
+            "kind": "insert_after",
+            "anchor": MD_RETURN_ANCHOR,
+            "content": MD_RETURN_INS,
+            "marker": "RU: Back in the action wheel returns to the top section",
+            "required": False,
+            "description": "md: Back in the native action wheel cancels the conversation (ends the whole dialogue with the NPC)",
+        },
+        {
+            "id": "uix_close_grace_exp",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": NEW_UIX_CLOSE,
+            "content": NEW_UIX_CLOSE2,
+            "marker": "m._ruExpandedAtOpen and _ruDt < 1",
+            "required": False,
+            "description": "aic_uix.lua: the close grace no longer swallows a real Back - only the expanded-channel hand-off return is ignored",
+        },
+        {
+            "id": "uix_open_exp_flag",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": NEW_UIX_OPEN,
+            "content": NEW_UIX_OPEN2,
+            "marker": "termMenu._ruExpandedAtOpen",
+            "required": False,
+            "description": "aic_uix.lua: remember whether the expanded channel was open at the chat open and tell MD",
+        },
+        {
+            "id": "md_back_cancels_v2",
+            "file": "md/ai_influence_conversation.xml",
+            "kind": "replace",
+            "anchor": MD_RETURN_INS,
+            "content": MD_RETURN_INS2,
+            "marker": "EXCEPT a return right after the chat was asked to open over",
+            "required": False,
+            "description": "md: the expanded-channel hand-off return keeps the conversation; a real Back still cancels it",
+        },
+        {
+            "id": "md_chat_open_exp_stamp",
+            "file": "md/ai_influence_conversation.xml",
+            "kind": "insert_before",
+            "anchor": '    <cue name="On_returned_top" instantiate="true" namespace="this">',
+            "content": MD_CUE_EXP,
+            "marker": "RU_chat_open_exp",
+            "required": False,
+            "description": "md: stamp the moment the chat was asked to open over the expanded channel",
+        },
+    ],
+}
+
+os.makedirs(os.path.dirname(OUT), exist_ok=True)
+with open(OUT, 'w', encoding='utf-8') as f:
+    json.dump(DATA, f, ensure_ascii=False, indent=2)
+    f.write('\n')
+
+print('wrote', OUT, 'patches:', len(DATA['patches']))

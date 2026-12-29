@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AiLive #695 (Research Gate: "the vanilla player-event catalogue - nine moments to react to"). Every one of vanilla's
+     interactive player-ship moments (inspected, contraband found, lockbox, abandoned ship, out of ammo, docked to trade,
+     ...) is raised through this one script, with the moment's name as ConversationParam. Before vanilla shows its
+     notification, tell AiLive's MD which of the player's NPCs it is and what happened, so the captain can speak up
+     without the player opening anything. Additive: vanilla's own behaviour is untouched. -->
+<diff>
+  <add sel="/aiscript/attention/actions" pos="prepend">
+    <do_if value="this.isclass.npc and this.owner == faction.player and $ConversationParam and (typeof $ConversationParam == datatype.string)">
+      <signal_objects object="player.galaxy" param="'aic_moment'" param2="table[$npc = this, $event = $ConversationParam]"/>
+    </do_if>
+    <!-- #695b a foreign NPC addressing the player's own ship: a pirate's "drop your cargo", a patrol that found illegal cargo -->
+    <do_elseif value="this.isclass.npc and this.owner and this.owner != faction.player and ($ConversationParam == 'g_playership_plundered' or $ConversationParam == 'g_playership_illegalcargo' or $ConversationParam == 'g_playership_illegalinventory')">
+      <signal_objects object="player.galaxy" param="'aic_encounter'" param2="table[$npc = this, $event = $ConversationParam]"/>
+    </do_elseif>
+  </add>
+</diff>

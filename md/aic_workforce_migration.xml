@@ -1,0 +1,493 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_workforce_migration" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- SPEC-WORKFORCE-MIGRATION-1 S1: conserved same-race workforce migration across sectors driven by
+       real food/medical supply, safety (patrols vs hostiles/war), active contagion, housing headroom,
+       and governor policy. Pattern-1 1-sector/sec spread; 0 vanilla diffs. -->
+  <cues>
+    <cue name="State" namespace="this">
+      <actions>
+        <!-- Mode: 1 = PLAYER SECTORS ONLY (default), 2 = ALL SECTORS, 0 = OFF -->
+        <set_value name="$Mode" exact="1"/>
+        <set_value name="$Policies" exact="table[]"/>
+        <set_value name="$Sectors" exact="table[]"/>
+        <set_value name="$StationOut" exact="table[]"/>
+        <set_value name="$Queue" exact="[]"/>
+        <set_value name="$PassBusy" exact="0"/>
+        <set_value name="$PassSince" exact="0s"/>
+        <set_value name="$LastTick" exact="0s"/>
+        <set_value name="$Gen" exact="0"/>
+        <set_value name="$Dt" exact="60"/>
+        <debug_text text="'AIC WORKFORCE ready (mode=' + $Mode + ')'" filter="general"/>
+      </actions>
+      <cues>
+        <cue name="Workforce_cfg" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'workforce_cfg'"/>
+          </conditions>
+          <actions>
+            <set_value name="$wm" exact="if event.param3? and event.param3.$mode? then event.param3.$mode else 1"/>
+            <do_if value="$wm lt 0"><set_value name="$wm" exact="0"/></do_if>
+            <do_if value="$wm gt 2"><set_value name="$wm" exact="2"/></do_if>
+            <set_value name="$Mode" exact="$wm"/>
+            <do_if value="$Mode == 0">
+              <set_value name="$Queue" exact="[]"/>
+              <set_value name="$PassBusy" exact="0"/>
+              <debug_text text="'AIC WORKFORCE paused - mode OFF'" filter="general"/>
+            </do_if>
+            <do_else>
+              <debug_text text="'AIC WORKFORCE configured mode=' + $Mode" filter="general"/>
+              <signal_cue cue="Workforce_pass_start"/>
+            </do_else>
+            <remove_value name="$wm"/>
+          </actions>
+        </cue>
+
+        <cue name="Workforce_policy" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'workforce_policy'"/>
+          </conditions>
+          <actions>
+            <do_if value="not $Policies?"><set_value name="$Policies" exact="table[]"/></do_if>
+            <set_value name="$pSec" exact="if event.param3? and event.param3.$sec? then '' + event.param3.$sec else ''"/>
+            <set_value name="$pMac" exact="if event.param3? and event.param3.$macro? then '' + event.param3.$macro else ''"/>
+            <set_value name="$pId" exact="if event.param3? and event.param3.$policy? then '' + event.param3.$policy else 'balanced'"/>
+            <set_value name="$pBon" exact="if event.param3? and event.param3.$bonus? then (event.param3.$bonus)i else 0"/>
+            <set_value name="$pBon" exact="[[-16, $pBon].max, 12].min"/>
+            <set_value name="$pRec" exact="table[$id = $pId, $bonus = $pBon]"/>
+            <do_if value="$pMac != ''">
+              <set_value name="$Policies.{'m:' + $pMac}" exact="$pRec"/>
+            </do_if>
+            <do_if value="$pSec != ''">
+              <set_value name="$Policies.{'n:' + $pSec}" exact="$pRec"/>
+            </do_if>
+            <debug_text text="'AIC WORKFORCE policy sec=' + $pSec + ' policy=' + $pId + ' bonus=' + $pBon" filter="general"/>
+            <remove_value name="$pSec"/>
+            <remove_value name="$pMac"/>
+            <remove_value name="$pId"/>
+            <remove_value name="$pBon"/>
+            <remove_value name="$pRec"/>
+          </actions>
+        </cue>
+
+        <cue name="Workforce_tick" instantiate="true" checkinterval="5min" checktime="player.age + 277s">
+          <conditions>
+            <check_value value="not $Mode? or $Mode gt 0"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$census == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <signal_cue cue="Workforce_pass_start"/>
+          </actions>
+        </cue>
+
+        <cue name="Workforce_on_load" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_game_started/>
+              <event_game_loaded/>
+            </check_any>
+          </conditions>
+          <delay exact="223s"/>
+          <actions>
+            <set_value name="$PassBusy" exact="0"/>
+            <set_value name="$Queue" exact="[]"/>
+            <do_if value="not $Mode? or $Mode gt 0">
+              <signal_cue cue="Workforce_pass_start"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Workforce_sync" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'workforce_sync'"/>
+          </conditions>
+          <actions>
+            <do_if value="not $Mode? or $Mode gt 0">
+              <signal_cue cue="Workforce_pass_start"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Workforce_pass_start" instantiate="true">
+          <conditions>
+            <event_cue_signalled/>
+            <check_value value="(not $Mode? or $Mode gt 0) and (not $PassBusy? or $PassBusy == 0 or not $PassSince? or player.age gt $PassSince + 300s)"/>
+          </conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfGroups.$census == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil">
+              <debug_text text="'AIC PERF BISECT[census] deferred Workforce_pass_start until ' + (md.ai_influence_chat.Chat_boot.$perfGroupUntil / 1s)i" filter="general"/>
+              <signal_cue cue="Workforce_bisect_wait" check="false"/>
+            </do_if>
+            <do_else>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfCounts.$Workforce_start" exact="(if md.ai_influence_chat.Chat_boot.$perfCounts.$Workforce_start? then md.ai_influence_chat.Chat_boot.$perfCounts.$Workforce_start else 0) + 1"/>
+            </do_if>
+            <do_if value="not $Mode?"><set_value name="$Mode" exact="1"/></do_if>
+            <do_if value="not $Policies?"><set_value name="$Policies" exact="table[]"/></do_if>
+            <do_if value="not $Sectors?"><set_value name="$Sectors" exact="table[]"/></do_if>
+            <do_if value="not $StationOut?"><set_value name="$StationOut" exact="table[]"/></do_if>
+
+            <!-- Clamp elapsed delta <= 120s so SETA/reloads never trigger a burst wave -->
+            <set_value name="$rawDt" exact="if $LastTick? and $LastTick gt 0s then (player.age - $LastTick) else 60s"/>
+            <set_value name="$Dt" exact="[[($rawDt / 1s)i, 1].max, 120].min"/>
+            <set_value name="$LastTick" exact="player.age"/>
+
+            <set_value name="$q" exact="[]"/>
+            <do_if value="$Mode == 1">
+              <set_value name="$pSecsTemp" exact="[]"/>
+              <find_sector name="$pAllSecs" space="player.galaxy" multiple="true"/>
+              <do_for_each name="$s" in="$pAllSecs">
+                <do_if value="$s.exists and @$s.owner == faction.player">
+                  <do_if value="$q.indexof.{$s} == 0"><append_to_list name="$q" exact="$s"/></do_if>
+                  <do_if value="$pSecsTemp.indexof.{$s} == 0"><append_to_list name="$pSecsTemp" exact="$s"/></do_if>
+                </do_if>
+              </do_for_each>
+              <find_station name="$pSts" space="player.galaxy" owner="faction.player" checkoperational="true" multiple="true"/>
+              <do_for_each name="$ps" in="$pSts">
+                <do_if value="$ps.exists and $ps.sector? and $ps.sector.exists">
+                  <set_value name="$pSec" exact="$ps.sector"/>
+                  <do_if value="$q.indexof.{$pSec} == 0"><append_to_list name="$q" exact="$pSec"/></do_if>
+                  <do_if value="$pSecsTemp.indexof.{$pSec} == 0"><append_to_list name="$pSecsTemp" exact="$pSec"/></do_if>
+                </do_if>
+              </do_for_each>
+              <!-- Read-only appeal neighbours (1-jump) around player sectors/holdings -->
+              <do_for_each name="$ps" in="$pSecsTemp">
+                <find_gate name="$nGs" space="$ps" active="true" multiple="true"/>
+                <do_for_each name="$ng" in="$nGs">
+                  <do_if value="@$ng.exit.sector.exists">
+                    <set_value name="$ns" exact="$ng.exit.sector"/>
+                    <do_if value="$q.indexof.{$ns} == 0"><append_to_list name="$q" exact="$ns"/></do_if>
+                  </do_if>
+                </do_for_each>
+              </do_for_each>
+              <remove_value name="$pSecsTemp"/>
+              <remove_value name="$pAllSecs"/>
+              <remove_value name="$pSts"/>
+              <remove_value name="$pSec"/>
+              <remove_value name="$nGs"/>
+              <remove_value name="$ns"/>
+            </do_if>
+            <do_else>
+              <find_sector name="$allSecs" space="player.galaxy" multiple="true"/>
+              <do_for_each name="$s" in="$allSecs">
+                <do_if value="$s.exists and $s.owner? and ($s.owner == faction.player or ($s.owner != faction.xenon and $s.owner != faction.khaak and $s.owner != faction.ownerless))">
+                  <find_station name="$sChk" space="$s" checkoperational="true" multiple="false"/>
+                  <do_if value="$sChk? and $sChk.exists">
+                    <append_to_list name="$q" exact="$s"/>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+              <remove_value name="$allSecs"/>
+              <remove_value name="$sChk"/>
+            </do_else>
+
+            <set_value name="$Queue" exact="$q"/>
+            <set_value name="$Gen" exact="(if $Gen? then $Gen else 0) + 1"/>
+            <remove_value name="$rawDt"/>
+            <remove_value name="$q"/>
+
+            <do_if value="$Queue.count gt 0">
+              <set_value name="$PassBusy" exact="1"/>
+              <set_value name="$PassSince" exact="player.age"/>
+              <signal_cue cue="Workforce_step"/>
+            </do_if>
+            <do_else>
+              <set_value name="$PassBusy" exact="0"/>
+            </do_else>
+            </do_else>
+          </actions>
+        </cue>
+
+        <!-- Pattern-1 spread: process one sector per second -->
+        <cue name="Workforce_step" instantiate="true">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <delay exact="1s"/>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfCounts.$Workforce_step" exact="(if md.ai_influence_chat.Chat_boot.$perfCounts.$Workforce_step? then md.ai_influence_chat.Chat_boot.$perfCounts.$Workforce_step else 0) + 1"/>
+            </do_if>
+            <do_if value="$Mode? and $Mode == 0">
+              <set_value name="$Queue" exact="[]"/>
+              <set_value name="$PassBusy" exact="0"/>
+            </do_if>
+            <do_elseif value="$Queue? and $Queue.count gt 0">
+              <set_value name="$sec" exact="$Queue.{1}"/>
+              <remove_from_list name="$Queue" exact="$sec"/>
+              <do_if value="$sec and $sec.exists">
+                <set_value name="$secOwner" exact="if $sec.owner? then $sec.owner else faction.ownerless"/>
+                <set_value name="$secOwnId" exact="if $secOwner.id? then $secOwner.id else 'ownerless'"/>
+                <set_value name="$secKnown" exact="if $sec.isknown or $secOwner == faction.player then 1 else 0"/>
+                <set_value name="$secMac" exact="if $sec.macro? and $sec.macro.id? then '' + $sec.macro.id else ''"/>
+
+                <!-- 1. Measure habitats and workforce supply (food/medical via race.workforce.resources.list) -->
+                <find_station name="$secSts" space="$sec" checkoperational="true" multiple="true"/>
+                <set_value name="$totalWf" exact="0"/>
+                <set_value name="$totalCap" exact="0"/>
+                <set_value name="$freeCap" exact="0"/>
+                <set_value name="$supSum" exact="0"/>
+                <set_value name="$supCnt" exact="0"/>
+                <do_for_each name="$st" in="$secSts">
+                  <set_value name="$hSt" exact="$st"/>
+                  <do_if value="$hSt.isclass.station">
+                    <set_value name="$stCap" exact="if $hSt.workforce.capacity? then $hSt.workforce.capacity else 0"/>
+                    <set_value name="$stAmt" exact="if $hSt.workforce.amount? then $hSt.workforce.amount else 0"/>
+                    <do_if value="$stCap gt 0">
+                      <set_value name="$totalCap" exact="$totalCap + $stCap"/>
+                      <set_value name="$totalWf" exact="$totalWf + $stAmt"/>
+                      <set_value name="$freeCap" exact="$freeCap + ([$stCap - $stAmt, 0].max)"/>
+                      <set_value name="$hRaces" exact="if $hSt.workforce.races? then $hSt.workforce.races else []"/>
+                      <do_for_each name="$hr" in="$hRaces">
+                        <!-- FIX MD-PSEUDO-1: race.workforce.resources is a pseudo wareamountlist (scriptproperties.xml); testing bare .resources? throws PropertyIterator::NextKey() in X4. Use .count / .list directly like vanilla gm_largesupply.xml. -->
+                        <set_value name="$reqWares" exact="if $hr.workforce.resources.count gt 0 then $hr.workforce.resources.list else []"/>
+                        <do_for_each name="$rw" in="$reqWares">
+                          <set_value name="$have" exact="if @$hSt.cargo.{$rw}.count then $hSt.cargo.{$rw}.count else 0"/>
+                          <set_value name="$tgt" exact="if @$hSt.cargo.{$rw}.target then $hSt.cargo.{$rw}.target else 0"/>
+                          <do_if value="$tgt gt 0">
+                            <set_value name="$wPct" exact="[[(($have * 100) / $tgt)i, 0].max, 100].min"/>
+                          </do_if>
+                          <do_else>
+                            <set_value name="$wPct" exact="if $have gt 0 then 100 else 0"/>
+                          </do_else>
+                          <set_value name="$supSum" exact="$supSum + $wPct"/>
+                          <set_value name="$supCnt" exact="$supCnt + 1"/>
+                        </do_for_each>
+                      </do_for_each>
+                    </do_if>
+                  </do_if>
+                </do_for_each>
+                <set_value name="$supScore" exact="if $supCnt gt 0 then (($supSum / $supCnt)i) else 50"/>
+
+                <!-- 2. Measure sector security (patrols vs hostile ships) -->
+                <find_ship name="$secShips" space="$sec" class="[class.ship_s, class.ship_m, class.ship_l, class.ship_xl]" checkoperational="true" masstraffic="false" multiple="true"/>
+                <set_value name="$patrols" exact="0"/>
+                <set_value name="$hostiles" exact="0"/>
+                <set_value name="$refOwner" exact="if $secOwner != faction.ownerless then $secOwner else faction.player"/>
+                <do_for_each name="$sh" in="$secShips">
+                  <do_if value="$sh.owner? and ($sh.primarypurpose? and ($sh.primarypurpose == purpose.fight or $sh.primarypurpose == purpose.auxiliary))">
+                    <do_if value="$sh.owner == $refOwner or $sh.owner.relationto.{$refOwner} ge 0.1">
+                      <set_value name="$patrols" exact="$patrols + 1"/>
+                    </do_if>
+                    <do_elseif value="$sh.owner != faction.ownerless and $sh.owner.relationto.{$refOwner} le -0.1">
+                      <set_value name="$hostiles" exact="$hostiles + 1"/>
+                    </do_elseif>
+                  </do_if>
+                </do_for_each>
+
+                <!-- 3. Active war pressure (SPEC-WAR-LEDGER-1) & outbreak check -->
+                <set_value name="$inWar" exact="0"/>
+                <do_if value="$hostiles gt 0 or (md.aic_war_ledger.War_ledger.$AtWar? and md.aic_war_ledger.War_ledger.$AtWar.indexof.{$secOwnId} gt 0)">
+                  <set_value name="$inWar" exact="1"/>
+                </do_if>
+                <set_value name="$plague" exact="0"/>
+                <do_if value="md.ai_influence_chat.Plague.$Sites?">
+                  <do_for_each name="$pSite" in="md.ai_influence_chat.Plague.$Sites">
+                    <do_if value="@$pSite.$st.sector == $sec and ($pSite.$ph == 'outbreak' or $pSite.$ph == 'peak')">
+                      <set_value name="$plague" exact="1"/>
+                      <break/>
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+
+                <!-- 4. Governor policy bonus -->
+                <set_value name="$polRec" exact="null"/>
+                <do_if value="$Policies?">
+                  <do_if value="$secMac != '' and $Policies.{'m:' + $secMac}?">
+                    <set_value name="$polRec" exact="$Policies.{'m:' + $secMac}"/>
+                  </do_if>
+                  <do_elseif value="$Policies.{'n:' + $sec.knownname}?">
+                    <set_value name="$polRec" exact="$Policies.{'n:' + $sec.knownname}"/>
+                  </do_elseif>
+                </do_if>
+                <set_value name="$polId" exact="if $polRec and $polRec.$id? then $polRec.$id else 'balanced'"/>
+                <set_value name="$polBonus" exact="if $polRec and $polRec.$bonus? then $polRec.$bonus else 0"/>
+
+                <!-- 5. Deterministic appeal score (0..100) -->
+                <set_value name="$supAdj" exact="((($supScore - 50) * 40) / 100)i"/>
+                <set_value name="$patAdj" exact="[[($patrols * 3), 12].min, 0].max"/>
+                <set_value name="$hostPen" exact="[[($hostiles * 5) + (if $inWar == 1 then 6 else 0), 25].min, 0].max"/>
+                <set_value name="$safeAdj" exact="$patAdj - $hostPen"/>
+                <set_value name="$freePct" exact="if $totalCap gt 0 then ((($freeCap * 100) / $totalCap)i) else 0"/>
+                <set_value name="$housAdj" exact="[[($freePct / 10)i, 10].min, 0].max"/>
+                <set_value name="$plagPen" exact="if $plague == 1 then 15 else 0"/>
+                <set_value name="$appeal" exact="[[50 + $supAdj + $safeAdj + $polBonus + $housAdj - $plagPen, 0].max, 100].min"/>
+
+                <set_value name="$nowSec" exact="(player.age / 1s)i"/>
+                <set_value name="$Sectors.{$sec}" exact="table[$appeal = $appeal, $supply = $supScore, $safety = $safeAdj, $patrols = $patrols, $hostiles = $hostiles, $war = $inWar, $plague = $plague, $freeCap = $freeCap, $totalWf = $totalWf, $totalCap = $totalCap, $owner = $secOwnId, $known = $secKnown, $pol = $polId, $polBonus = $polBonus, $at = $nowSec]"/>
+
+                <raise_lua_event name="'AIChat.workforce_sector'" param="'sec=' + $sec.knownname + '|macro=' + $secMac + '|owner=' + $secOwnId + '|known=' + $secKnown + '|appeal=' + $appeal + '|sup=' + $supScore + '|safe=' + $safeAdj + '|pat=' + $patrols + '|host=' + $hostiles + '|war=' + $inWar + '|plague=' + $plague + '|free=' + $freeCap + '|wf=' + $totalWf + '|cap=' + $totalCap + '|pol=' + $polId + '|t=' + $nowSec"/>
+
+                <!-- 6. Conserved migration attempt from this sector -->
+                <do_if value="$Mode gt 0 and $totalWf gt 50 and $secSts.count gt 0">
+                  <set_value name="$candSecs" exact="[]"/>
+                  <find_gate name="$mGates" space="$sec" active="true" multiple="true"/>
+                  <do_for_each name="$mg" in="$mGates">
+                    <do_if value="@$mg.exit.sector.exists and $mg.exit.sector != $sec">
+                      <set_value name="$cs1" exact="$mg.exit.sector"/>
+                      <do_if value="$candSecs.indexof.{$cs1} == 0"><append_to_list name="$candSecs" exact="$cs1"/></do_if>
+                    </do_if>
+                  </do_for_each>
+                  <!-- In Mode 1 (player sectors), allow 2-jump neighbour check if no 1-jump neighbour offers a better home -->
+                  <do_if value="$Mode == 1">
+                    <set_value name="$oneJump" exact="$candSecs.clone"/>
+                    <do_for_each name="$s1" in="$oneJump">
+                      <find_gate name="$mGates2" space="$s1" active="true" multiple="true"/>
+                      <do_for_each name="$mg2" in="$mGates2">
+                        <do_if value="@$mg2.exit.sector.exists and $mg2.exit.sector != $sec">
+                          <set_value name="$cs2" exact="$mg2.exit.sector"/>
+                          <do_if value="$candSecs.indexof.{$cs2} == 0"><append_to_list name="$candSecs" exact="$cs2"/></do_if>
+                        </do_if>
+                      </do_for_each>
+                    </do_for_each>
+                    <remove_value name="$oneJump"/>
+                    <remove_value name="$mGates2"/>
+                    <remove_value name="$cs2"/>
+                  </do_if>
+
+                  <set_value name="$dstSec" exact="null"/>
+                  <set_value name="$bestAppeal" exact="$appeal + 9"/>
+                  <set_value name="$dstPolBonus" exact="0"/>
+                  <do_for_each name="$cSec" in="$candSecs">
+                    <do_if value="$Sectors.{$cSec}?">
+                      <set_value name="$cSnap" exact="$Sectors.{$cSec}"/>
+                      <do_if value="$cSnap.$appeal gt $bestAppeal and $cSnap.$freeCap ge 1">
+                        <find_station name="$cChk" space="$cSec" checkoperational="true" multiple="true"/>
+                        <set_value name="$cHasValidDst" exact="0"/>
+                        <do_for_each name="$cd" in="$cChk">
+                          <do_if value="$cd.workforce.capacity? and $cd.workforce.capacity gt 0">
+                            <do_if value="$Mode == 1">
+                              <do_if value="$cd.owner == faction.player"><set_value name="$cHasValidDst" exact="1"/><break/></do_if>
+                            </do_if>
+                            <do_else>
+                              <do_if value="$cd.owner != faction.xenon and $cd.owner != faction.khaak and $cd.owner != faction.ownerless"><set_value name="$cHasValidDst" exact="1"/><break/></do_if>
+                            </do_else>
+                          </do_if>
+                        </do_for_each>
+                        <do_if value="$cHasValidDst == 1">
+                          <set_value name="$dstSec" exact="$cSec"/>
+                          <set_value name="$bestAppeal" exact="$cSnap.$appeal"/>
+                          <set_value name="$dstPolBonus" exact="if $cSnap.$polBonus? then $cSnap.$polBonus else 0"/>
+                        </do_if>
+                      </do_if>
+                    </do_if>
+                  </do_for_each>
+
+                  <do_if value="$dstSec != null and $Sectors.{$dstSec}?">
+                    <set_value name="$dstSnap" exact="$Sectors.{$dstSec}"/>
+                    <set_value name="$gap" exact="$dstSnap.$appeal - $appeal"/>
+                    <find_station name="$dstSts" space="$dstSec" checkoperational="true" multiple="true"/>
+                    <do_if value="$gap ge 10 and $dstSts.count gt 0">
+                      <do_for_each name="$srcSt" in="$secSts">
+                        <set_value name="$sSt" exact="$srcSt"/>
+                        <set_value name="$sEligible" exact="0"/>
+                        <do_if value="$sSt.isclass.station and $sSt.workforce.amount? and $sSt.workforce.amount gt 50">
+                          <do_if value="$Mode == 1">
+                            <do_if value="$sSt.owner == faction.player"><set_value name="$sEligible" exact="1"/></do_if>
+                          </do_if>
+                          <do_elseif value="$sSt.owner != faction.xenon and $sSt.owner != faction.khaak and $sSt.owner != faction.ownerless">
+                            <set_value name="$sEligible" exact="1"/>
+                          </do_elseif>
+                        </do_if>
+                        <do_if value="$sEligible == 1">
+                          <!-- Rolling 1h outflow cap <= 2%/hour + >50 station population floor -->
+                          <set_value name="$sAmt0" exact="$sSt.workforce.amount"/>
+                          <set_value name="$maxHr" exact="(($sAmt0 * 2) / 100)i"/>
+                          <do_if value="not $StationOut.{$sSt}? or $nowSec ge $StationOut.{$sSt}.$since + 3600">
+                            <set_value name="$StationOut.{$sSt}" exact="table[$since = $nowSec, $out = 0]"/>
+                          </do_if>
+                          <set_value name="$usedHr" exact="$StationOut.{$sSt}.$out"/>
+                          <set_value name="$remHr" exact="$maxHr - $usedHr"/>
+                          <set_value name="$aboveFloor" exact="$sAmt0 - 50"/>
+                          <do_if value="$remHr ge 1 and $aboveFloor ge 1">
+                            <set_value name="$want" exact="[[(($gap * $Dt) / 1200)i, 1].max, [4, $remHr].min].min"/>
+                            <set_value name="$movedSt" exact="0"/>
+                            <do_for_each name="$dstSt" in="$dstSts">
+                              <set_value name="$dSt" exact="$dstSt"/>
+                              <do_if value="$dSt.isclass.station and $dSt != $sSt and $dSt.workforce.capacity? and $dSt.workforce.capacity gt 0">
+                                <set_value name="$dEligible" exact="0"/>
+                                <do_if value="$Mode == 1">
+                                  <do_if value="$dSt.owner == faction.player"><set_value name="$dEligible" exact="1"/></do_if>
+                                </do_if>
+                                <do_elseif value="$dSt.owner != faction.xenon and $dSt.owner != faction.khaak and $dSt.owner != faction.ownerless and ($sSt.owner == $dSt.owner or $sSt.owner.relationto.{$dSt.owner} gt -0.1)">
+                                  <set_value name="$dEligible" exact="1"/>
+                                </do_elseif>
+                                <do_if value="$dEligible == 1">
+                                  <set_value name="$sRaces" exact="if $sSt.workforce.races? then $sSt.workforce.races else []"/>
+                                  <do_for_each name="$r" in="$sRaces">
+                                    <set_value name="$srcBefore" exact="if $sSt.workforce.{$r}.amount? then $sSt.workforce.{$r}.amount else 0"/>
+                                    <set_value name="$dstCap" exact="if $dSt.workforce.{$r}.capacity? then $dSt.workforce.{$r}.capacity else 0"/>
+                                    <set_value name="$dstBefore" exact="if $dSt.workforce.{$r}.amount? then $dSt.workforce.{$r}.amount else 0"/>
+                                    <set_value name="$dstFree" exact="[$dstCap - $dstBefore, 0].max"/>
+                                    <set_value name="$move" exact="[[$want, $srcBefore].min, [$dstFree, $aboveFloor].min].min"/>
+                                    <do_if value="$move ge 1">
+                                      <remove_workforce object="$sSt" race="$r" exact="$move"/>
+                                      <set_value name="$srcAfter" exact="if $sSt.workforce.{$r}.amount? then $sSt.workforce.{$r}.amount else 0"/>
+                                      <set_value name="$removed" exact="[$srcBefore - $srcAfter, 0].max"/>
+                                      <do_if value="$removed gt 0">
+                                        <add_workforce object="$dSt" race="$r" exact="$removed"/>
+                                        <set_value name="$dstAfter" exact="if $dSt.workforce.{$r}.amount? then $dSt.workforce.{$r}.amount else 0"/>
+                                        <set_value name="$added" exact="[$dstAfter - $dstBefore, 0].max"/>
+                                        <do_if value="$added lt $removed">
+                                          <set_value name="$shortfall" exact="$removed - $added"/>
+                                          <add_workforce object="$sSt" race="$r" exact="$shortfall"/>
+                                          <debug_text text="'AIC WORKFORCE rollback src=' + $sSt.idcode + ' dst=' + $dSt.idcode + ' race=' + $r + ' removed=' + $removed + ' added=' + $added + ' restored=' + $shortfall" filter="general"/>
+                                        </do_if>
+                                        <do_if value="$added gt 0">
+                                          <set_value name="$StationOut.{$sSt}.$out" exact="$StationOut.{$sSt}.$out + $added"/>
+                                          <set_value name="$cause" exact="if ($hostiles gt 0 or $inWar == 1) then 'war' else (if $plague == 1 then 'plague' else (if $supScore lt 40 then 'supply' else (if ($polBonus lt 0 or $dstPolBonus gt 0) then 'policy' else 'opportunity')))"/>
+                                          <set_value name="$soId" exact="if $sSt.owner.id? then $sSt.owner.id else 'ownerless'"/>
+                                          <set_value name="$doId" exact="if $dSt.owner.id? then $dSt.owner.id else 'ownerless'"/>
+                                          <set_value name="$rId" exact="if $r.id? then '' + $r.id else '' + $r"/>
+                                          <raise_lua_event name="'AIChat.workforce_event'" param="'op=move|src=' + $sec.knownname + '|dst=' + $dstSec.knownname + '|sowner=' + $soId + '|downer=' + $doId + '|sknown=' + $secKnown + '|dknown=' + $dstSnap.$known + '|race=' + $rId + '|n=' + $added + '|sapp=' + $appeal + '|dapp=' + $dstSnap.$appeal + '|cause=' + $cause + '|t=' + $nowSec"/>
+                                          <debug_text text="'AIC WORKFORCE moved ' + $added + ' ' + $rId + ' ' + $sSt.idcode + ' (' + $sec.knownname + ') -> ' + $dSt.idcode + ' (' + $dstSec.knownname + ') cause=' + $cause" filter="general"/>
+                                          <set_value name="$movedSt" exact="1"/>
+                                          <break/>
+                                        </do_if>
+                                      </do_if>
+                                    </do_if>
+                                  </do_for_each>
+                                  <do_if value="$movedSt == 1"><break/></do_if>
+                                </do_if>
+                              </do_if>
+                            </do_for_each>
+                          </do_if>
+                        </do_if>
+                      </do_for_each>
+                    </do_if>
+                  </do_if>
+                </do_if>
+              </do_if>
+
+              <do_if value="$Queue.count gt 0">
+                <signal_cue cue="static"/>
+              </do_if>
+              <do_else>
+                <set_value name="$PassBusy" exact="0"/>
+              </do_else>
+            </do_elseif>
+            <do_else>
+              <set_value name="$PassBusy" exact="0"/>
+            </do_else>
+          </actions>
+        </cue>
+
+        <cue name="Workforce_bisect_wait">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <cues>
+            <cue name="Workforce_bisect_fire" checkinterval="15s">
+              <conditions>
+                <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$census == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+              </conditions>
+              <actions>
+                <reset_cue cue="Workforce_bisect_wait"/>
+                <signal_cue cue="Workforce_pass_start" check="false"/>
+              </actions>
+            </cue>
+          </cues>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

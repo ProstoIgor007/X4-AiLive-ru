@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<diff>
+  <add sel="//append_to_list[@name='$list_objectsscanned'][@exact='$localtarget']" pos="after">
+    <!-- GEMINI SPEC-BLUEPRINT-THEFT-1: additive scan hook; inert when AiLive industrial espionage is OFF -->
+    <do_if value="@player.entity.$aicBlueprintOn == 1 and $localtarget.exists and $localtarget.isoperational and this.ship.exists and (this.ship.isplayerowned or $localtarget.isplayerowned)">
+      <signal_objects object="player.entity" param="'aic_recon_scan'" param2="[this.ship, $localtarget, (if $localtarget.scannedlevel? then $localtarget.scannedlevel else 1)]"/>
+    </do_if>
+  </add>
+  <!-- CLAUDE AGENT-WAYS #192 (deploy 1060 refused: DIFF_OPERATION_INVALID / XSD pos enum): no pos - an add without pos appends as the
+       last child (pos allows before|after|prepend only). Last child is right: this block only computes $isvalid; selection is the next do_if. -->
+  <add sel="//do_if[@value='$isvalid and $police']">
+    <!-- GEMINI SPEC-SAFE-PASSAGE-PACTS-1 (#192): additive customs pre-clearance guard; inert when OFF and never alters vanilla scan flags -->
+    <do_if value="$isvalid and global.$aicSafePass? and $locobject.isclass.ship and $locobject.owner and not this.mayattack.{$locobject}">
+      <set_value name="$aicSpAuth" exact="if this.zone.policefaction then this.zone.policefaction else this.trueowner"/>
+      <set_value name="$aicSpHolder" exact="$locobject.owner.id"/>
+      <do_if value="$aicSpAuth and $aicSpAuth != $locobject.owner and global.$aicSafePass.{'$' + $aicSpAuth.id}?">
+        <set_value name="$aicSpTab" exact="global.$aicSafePass.{'$' + $aicSpAuth.id}"/>
+        <do_if value="not ($aicSpTab.{'$b_' + $aicSpHolder}? and player.age lt $aicSpTab.{'$b_' + $aicSpHolder})">
+          <set_value name="$aicSpSec" exact="if this.sector and this.sector.macro then '__' + this.sector.macro.id else ''"/>
+          <set_value name="$aicSpPurp" exact="$locobject.primarypurpose == purpose.trade or $locobject.primarypurpose == purpose.mine"/>
+          <set_value name="$aicSpHit" exact="false"/>
+          <do_if value="$aicSpTab.{'$cs_' + $aicSpHolder + '__' + $locobject.idcode}? and player.age lt $aicSpTab.{'$cs_' + $aicSpHolder + '__' + $locobject.idcode}">
+            <set_value name="$aicSpHit" exact="true"/>
+          </do_if>
+          <do_elseif value="$aicSpSec != '' and $aicSpTab.{'$cs_' + $aicSpHolder + '__' + $locobject.idcode + $aicSpSec}? and player.age lt $aicSpTab.{'$cs_' + $aicSpHolder + '__' + $locobject.idcode + $aicSpSec}">
+            <set_value name="$aicSpHit" exact="true"/>
+          </do_elseif>
+          <do_elseif value="$aicSpPurp and $aicSpTab.{'$cf_' + $aicSpHolder}? and player.age lt $aicSpTab.{'$cf_' + $aicSpHolder}">
+            <set_value name="$aicSpHit" exact="true"/>
+          </do_elseif>
+          <do_elseif value="$aicSpPurp and $aicSpSec != '' and $aicSpTab.{'$cf_' + $aicSpHolder + $aicSpSec}? and player.age lt $aicSpTab.{'$cf_' + $aicSpHolder + $aicSpSec}">
+            <set_value name="$aicSpHit" exact="true"/>
+          </do_elseif>
+          <do_if value="$aicSpHit">
+            <set_value name="$isvalid" exact="false"/>
+            <set_value name="$cleared.{$locobject}" exact="player.age"/>
+            <debug_text text="'AIC SAFEPASS police skip ' + $locobject.idcode + ' (' + $aicSpHolder + ') by ' + @this.assignedcontrolled.idcode + ' (' + $aicSpAuth.id + ')'" filter="general"/>
+          </do_if>
+          <remove_value name="$aicSpSec"/>
+          <remove_value name="$aicSpPurp"/>
+          <remove_value name="$aicSpHit"/>
+        </do_if>
+        <remove_value name="$aicSpTab"/>
+      </do_if>
+      <remove_value name="$aicSpAuth"/>
+      <remove_value name="$aicSpHolder"/>
+    </do_if>
+  </add>
+</diff>

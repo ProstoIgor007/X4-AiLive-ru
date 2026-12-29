@@ -1,0 +1,301 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="AIC_Officer_Calls" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- CODEX F7: saved custody for original reports, using the vanilla incoming monitor and existing inbox/range owner. -->
+  <cues>
+    <cue name="State" namespace="this">
+      <actions>
+        <do_if value="not this.$queue?"><set_value name="this.$queue" exact="table[]"/></do_if>
+        <do_if value="not this.$seen?"><set_value name="this.$seen" exact="table[]"/></do_if>
+        <do_if value="not this.$seq?"><set_value name="this.$seq" exact="0"/></do_if>
+        <set_value name="this.$epoch" exact="''"/><set_value name="this.$enabled" exact="false"/><set_value name="this.$ready" exact="false"/>
+        <set_value name="this.$active" exact="null"/><set_value name="this.$revision" exact="0"/>
+        <set_value name="this.$wait" exact="240"/>
+        <set_value name="this.$gap" exact="120"/>
+        <do_if value="not this.$lastCall?"><set_value name="this.$lastCall" exact="-1s"/></do_if>
+      </actions>
+      <cues>
+        <cue name="Tick" namespace="this">
+          <conditions>
+            <check_any>
+              <event_cue_signalled/>
+              <event_game_loaded/>
+            </check_any>
+          </conditions>
+          <delay exact="1s"/>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfOn == 1">
+              <debug_text text="'AIC PERF CUE Officer_calls.Tick fired'" filter="general"/>
+            </do_if>
+            <run_actions ref="md.AIC_Officer_Calls.Call_pump"/>
+            <reset_cue cue="Tick"/>
+            <do_if value="(State.$queue? and State.$queue.keys.count gt 0) or State.$active">
+              <signal_cue cue="Tick_rearm"/>
+            </do_if>
+          </actions>
+        </cue>
+        <cue name="Tick_rearm" instantiate="true" namespace="this">
+          <conditions><event_cue_signalled/></conditions>
+          <actions>
+            <reset_cue cue="Tick"/>
+            <signal_cue cue="Tick" check="false"/>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+    <library name="Call_emit" purpose="run_actions">
+      <params><param name="entry"/><param name="op"/><param name="revision" default="0"/></params>
+      <actions>
+        <raise_lua_event name="'AIChat.officer_call_state'" param="'op=' + $op + '|epoch=' + State.$epoch + '|revision=' + $revision + '|id=' + $entry.$id + '|seed=' + $entry.$seed + '|status=' + $entry.$status + '|sequence=' + $entry.$seq + '|wait=' + $entry.$wait + '|started=' + $entry.$started + '|wire=' + $entry.$wire"/>
+      </actions>
+    </library>
+    <library name="Call_snapshot" purpose="run_actions">
+      <actions>
+        <set_value name="State.$revision" operation="add"/>
+        <raise_lua_event name="'AIChat.officer_call_state'" param="'op=begin|epoch=' + State.$epoch + '|revision=' + State.$revision"/>
+        <do_for_each name="$key" in="State.$queue.keys.list">
+          <run_actions ref="md.AIC_Officer_Calls.Call_emit"><param name="entry" value="State.$queue.{$key}"/><param name="op" value="'item'"/><param name="revision" value="State.$revision"/></run_actions>
+        </do_for_each>
+        <raise_lua_event name="'AIChat.officer_call_state'" param="'op=end|epoch=' + State.$epoch + '|revision=' + State.$revision"/>
+      </actions>
+    </library>
+    <library name="Call_actor" purpose="run_actions">
+      <params><param name="entry"/></params>
+      <actions>
+        <set_value name="$ship" exact="null"/>
+        <set_value name="$actor" exact="null"/>
+        <do_if value="$entry.$holdOnly? and $entry.$holdOnly">
+          <do_if value="$entry.$consultShip? and $entry.$consultShip and $entry.$consultShip.exists and $entry.$consultShip.idcode? and $entry.$consultShip.idcode == $entry.$cmdid and $entry.$consultShip.owner == faction.player">
+            <run_actions ref="md.ai_influence_conversation.Courier_consult_actor" result="$consultActor"><param name="ship" value="$entry.$consultShip"/></run_actions>
+            <do_if value="$consultActor and $consultActor == $entry.$consultActor and ('' + $consultActor.seed) == $entry.$seed">
+              <set_value name="$ship" exact="$entry.$consultShip"/>
+              <set_value name="$actor" exact="$consultActor"/>
+            </do_if>
+          </do_if>
+        </do_if>
+        <do_else>
+          <do_if value="$entry.$cmdid != '' and md.ai_influence_combat.State.$CmdrObj? and md.ai_influence_combat.State.$CmdrObj.{'$c' + $entry.$cmdid}?">
+            <set_value name="$ship" exact="md.ai_influence_combat.State.$CmdrObj.{'$c' + $entry.$cmdid}"/>
+          </do_if>
+          <do_if value="$ship and (not $ship.exists or not $ship.idcode? or $ship.idcode != $entry.$cmdid or $ship.owner != faction.player or not $ship.pilot or ('' + $ship.pilot.seed) != $entry.$seed)"><set_value name="$ship" exact="null"/></do_if>
+          <do_if value="not $ship">
+            <find_ship name="$ships" space="player.galaxy" owner="faction.player" multiple="true" recursive="true"/>
+            <do_for_each name="$candidate" in="$ships">
+              <do_if value="not $ship and $candidate.exists and $candidate.idcode? and $candidate.idcode == $entry.$cmdid and $candidate.pilot and ('' + $candidate.pilot.seed) == $entry.$seed"><set_value name="$ship" exact="$candidate"/></do_if>
+            </do_for_each>
+          </do_if>
+          <do_if value="$ship and $ship.pilot"><set_value name="$actor" exact="$ship.pilot"/></do_if>
+        </do_else>
+        <set_value name="$inRange" exact="false"/>
+        <do_if value="$ship and $ship.exists"><run_actions ref="md.ai_influence_galaxynews.In_comms_range" result="$inRange"><param name="obj" value="$ship"/></run_actions></do_if>
+        <return value="if $ship and $actor and $inRange then $actor else null"/>
+      </actions>
+    </library>
+    <library name="Call_finish" purpose="run_actions">
+      <params><param name="entry"/><param name="reason"/></params>
+      <actions>
+        <!-- Transfer custody synchronously before removal; Lua event submission is never an inbox receipt. -->
+        <set_value name="$admission" exact="'answered'"/>
+        <do_if value="$reason != 'answered'">
+          <do_if value="$entry.$holdOnly? and $entry.$holdOnly">
+            <run_actions ref="md.ai_influence_conversation.Courier_consult_actor" result="$consultActor"><param name="ship" value="$entry.$consultShip"/></run_actions>
+            <do_if value="not $consultActor or $consultActor != $entry.$consultActor or ('' + $consultActor.seed) != $entry.$seed">
+              <set_value name="$admission" exact="'lost'"/>
+            </do_if>
+          </do_if>
+          <do_if value="$admission != 'lost'">
+            <run_actions ref="md.ai_influence_galaxynews.Comms_admit" result="$admission">
+              <param name="comm" value="table[$title = $entry.$title, $body = $entry.$body, $sender = $entry.$sender, $priority = (if $entry.$urgent then 'high' else 'low'), $cmdid = $entry.$cmdid, $prioritykey = $entry.$prioritykey, $priorityseed = $entry.$seed, $holdOnly = ($entry.$holdOnly? and $entry.$holdOnly)]"/>
+            </run_actions>
+          </do_if>
+        </do_if>
+        <do_if value="$admission != ''">
+          <!-- CODEX DEC122: only an actually ringing original starts the saved quiet interval. -->
+          <do_if value="$entry.$started gt 0"><set_value name="State.$lastCall" exact="player.age"/></do_if>
+          <do_if value="$entry.$cut"><stop_cutscene cutscene="$entry.$cut"/></do_if>
+          <do_if value="$reason == 'answered' and $entry.$prioritykey != ''"><run_actions ref="md.aic_order_priority.Priority_ack"><param name="cmdid" value="$entry.$cmdid"/><param name="seed" value="$entry.$seed"/><param name="key" value="$entry.$prioritykey"/></run_actions></do_if>
+          <do_if value="State.$active == $entry"><set_value name="State.$active" exact="null"/></do_if>
+          <remove_value name="State.$queue.{'$' + $entry.$id}"/>
+          <raise_lua_event name="'AIChat.officer_call_state'" param="'op=done|epoch=' + State.$epoch + '|id=' + $entry.$id + '|seed=' + $entry.$seed"/>
+          <debug_text text="'AIC CALL settled id=' + $entry.$id + ' seed=' + $entry.$seed + ' reason=' + $reason + ' custody=' + $admission" filter="general"/>
+        </do_if>
+      </actions>
+    </library>
+    <library name="Call_pump" purpose="run_actions">
+      <actions>
+        <!-- CODEX DEC122: an already-running saved State may predate the new quiet-interval fields. -->
+        <do_if value="not State.$gap?"><set_value name="State.$gap" exact="120"/></do_if>
+        <do_if value="not State.$lastCall?"><set_value name="State.$lastCall" exact="-1s"/></do_if>
+        <do_if value="State.$queue? and State.$epoch? and State.$epoch != '' and State.$ready">
+          <do_for_each name="$drainKey" in="State.$queue.keys.list"><do_if value="State.$queue.{$drainKey}.$status == 'draining'"><run_actions ref="md.AIC_Officer_Calls.Call_finish"><param name="entry" value="State.$queue.{$drainKey}"/><param name="reason" value="'retained admission retry'"/></run_actions></do_if></do_for_each>
+          <do_if value="not State.$enabled">
+            <do_for_each name="$key" in="State.$queue.keys.list"><run_actions ref="md.AIC_Officer_Calls.Call_finish"><param name="entry" value="State.$queue.{$key}"/><param name="reason" value="'message mode'"/></run_actions></do_for_each>
+          </do_if>
+          <do_elseif value="State.$active">
+            <set_value name="$entry" exact="State.$active"/>
+            <run_actions ref="md.AIC_Officer_Calls.Call_actor" result="$actor"><param name="entry" value="$entry"/></run_actions>
+            <do_if value="not $actor or ($entry.$status == 'ringing' and player.age ge $entry.$started + $entry.$wait) or ($entry.$status == 'opening' and player.age ge $entry.$opening + 15s)">
+              <run_actions ref="md.AIC_Officer_Calls.Call_finish"><param name="entry" value="$entry"/><param name="reason" value="if not $actor then 'actor unavailable or out of range' else 'unanswered'"/></run_actions>
+            </do_if>
+            <do_elseif value="player.isinconversation and ($entry.$status == 'offered' or $entry.$status == 'ringing')">
+              <do_if value="$entry.$status == 'ringing' and $entry.$started gt 0"><set_value name="State.$lastCall" exact="player.age"/></do_if>
+              <do_if value="$entry.$cut"><stop_cutscene cutscene="$entry.$cut"/></do_if>
+              <set_value name="$entry.$cut" exact="null"/><set_value name="$entry.$status" exact="'queued'"/><set_value name="State.$active" exact="null"/>
+            </do_elseif>
+          </do_elseif>
+          <do_elseif value="not player.isinconversation and (State.$lastCall lt 0s or player.age ge State.$lastCall + State.$gap * 1s)">
+            <set_value name="$entry" exact="null"/>
+            <do_for_each name="$key" in="State.$queue.keys.list">
+              <set_value name="$candidate" exact="State.$queue.{$key}"/>
+              <do_if value="$candidate.$status == 'queued' and (not $entry or ($candidate.$urgent and not $entry.$urgent) or ($candidate.$urgent == $entry.$urgent and $candidate.$seq lt $entry.$seq))"><set_value name="$entry" exact="$candidate"/></do_if>
+            </do_for_each>
+            <do_if value="$entry">
+              <run_actions ref="md.AIC_Officer_Calls.Call_actor" result="$actor"><param name="entry" value="$entry"/></run_actions>
+              <do_if value="not $actor"><run_actions ref="md.AIC_Officer_Calls.Call_finish"><param name="entry" value="$entry"/><param name="reason" value="'actor unavailable or out of range'"/></run_actions></do_if>
+              <do_else>
+                <!-- A still-waiting call uses the current choice; an offered/ringing call keeps its captured wait. -->
+                <set_value name="$entry.$wait" exact="State.$wait"/>
+                <set_value name="$entry.$started" exact="0"/> <!-- a resumed original has not begun this ring yet. -->
+                <set_value name="State.$active" exact="$entry"/><set_value name="$entry.$status" exact="'offered'"/>
+                <play_cutscene result="$entry.$cut" key="if $actor.room.iswalkable and $actor.facecutscene then $actor.facecutscene else 'ShowPilot'" targetmonitor="true" timeout="$entry.$wait * 1s" caption="$entry.$sender">
+                  <interaction text="''" param="$actor" param2="$entry.$id"/><param name="npcref" object="$actor"/>
+                </play_cutscene>
+                <do_if value="not $entry.$cut"><run_actions ref="md.AIC_Officer_Calls.Call_finish"><param name="entry" value="$entry"/><param name="reason" value="'monitor unavailable'"/></run_actions></do_if>
+              </do_else>
+            </do_if>
+          </do_elseif>
+        </do_if>
+      </actions>
+    </library>
+    <cue name="Sync" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'call_sync'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'call_sync'"/></check_any></conditions>
+      <actions>
+        <do_if value="event.param3? and event.param3.$epoch? and event.param3.$epoch != '' and State.$queue?">
+          <do_if value="State.$epoch != event.param3.$epoch">
+            <do_for_each name="$key" in="State.$queue.keys.list"><set_value name="State.$queue.{$key}.$status" exact="'draining'"/><run_actions ref="md.AIC_Officer_Calls.Call_finish"><param name="entry" value="State.$queue.{$key}"/><param name="reason" value="'interface reloaded'"/></run_actions></do_for_each>
+            <set_value name="State.$epoch" exact="event.param3.$epoch"/><set_value name="State.$enabled" exact="false"/><set_value name="State.$ready" exact="false"/><set_value name="State.$seen" exact="table[]"/><set_value name="State.$revision" exact="0"/>
+          </do_if>
+          <raise_lua_event name="'AIChat.officer_call_state'" param="'op=sync|epoch=' + State.$epoch"/>
+          <run_actions ref="md.AIC_Officer_Calls.Call_snapshot"/>
+          <do_if value="(State.$queue? and State.$queue.keys.count gt 0) or State.$active">
+            <signal_cue cue="md.AIC_Officer_Calls.Tick" check="false"/>
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <cue name="Submit" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'officer_call'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'officer_call'"/></check_any></conditions>
+      <actions>
+        <set_value name="$p" exact="event.param3"/>
+        <do_if value="$p? and $p.$epoch? and $p.$epoch == State.$epoch and $p.$id? and $p.$id != '' and $p.$seed? and $p.$seed != '' and $p.$body? and $p.$body != '' and $p.$wire? and $p.$cmdid?">
+          <set_value name="$key" exact="'$' + $p.$id"/>
+          <do_if value="not State.$seen.{$key}?">
+            <set_value name="$allow" exact="not $p.$consult?"/>
+            <set_value name="$report" exact="null"/>
+            <do_if value="$p.$consult? and $p.$consult == $p.$id and $p.$sender? and $p.$title? and $p.$prioritykey? and $p.$prioritykey == '' and not ($p.$urgent? and $p.$urgent)">
+              <run_actions ref="md.ai_influence_conversation.Courier_consult_report" result="$report"><param name="id" value="$p.$id"/></run_actions>
+              <set_value name="$allow" exact="$report and $report.$seed == $p.$seed and $report.$cmdid == $p.$cmdid and $report.$body == $p.$body and $report.$sender == $p.$sender and $report.$title == $p.$title"/>
+            </do_if>
+            <do_if value="$allow">
+              <set_value name="State.$seq" operation="add"/>
+              <set_value name="State.$queue.{$key}" exact="table[$id = $p.$id, $seed = $p.$seed, $cmdid = $p.$cmdid, $body = $p.$body, $title = $p.$title, $sender = $p.$sender, $urgent = $p.$urgent, $wait = (if $p.$wait == 120 or $p.$wait == 240 or $p.$wait == 480 then $p.$wait else 240), $wire = $p.$wire, $prioritykey = $p.$prioritykey, $holdOnly = ($report != null), $consultShip = (if $report then $report.$ship else null), $consultActor = (if $report then $report.$actor else null), $status = 'queued', $seq = State.$seq, $started = 0, $opening = 0, $cut = null]"/>
+              <set_value name="State.$seen.{$key}" exact="$p.$seed"/>
+              <do_if value="$report">
+                <remove_value name="md.ai_influence_chat.Cards.$courierConsults.{$key}"/>
+              </do_if>
+            </do_if>
+          </do_if>
+          <do_if value="State.$queue.{$key}? and State.$queue.{$key}.$seed == $p.$seed">
+            <run_actions ref="md.AIC_Officer_Calls.Call_emit"><param name="entry" value="State.$queue.{$key}"/><param name="op" value="'admitted'"/></run_actions>
+            <signal_cue cue="md.AIC_Officer_Calls.Tick" check="false"/>
+          </do_if>
+          <do_elseif value="State.$seen.{$key}? and State.$seen.{$key} == $p.$seed"><raise_lua_event name="'AIChat.officer_call_state'" param="'op=done|epoch=' + State.$epoch + '|id=' + $p.$id + '|seed=' + $p.$seed"/></do_elseif>
+          <do_elseif value="$p.$consult?"><raise_lua_event name="'AIChat.officer_call_state'" param="'op=rejected|epoch=' + State.$epoch + '|id=' + $p.$id + '|seed=' + $p.$seed"/></do_elseif>
+        </do_if>
+      </actions>
+    </cue>
+    <cue name="Poll" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'call_poll'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'call_poll'"/></check_any></conditions>
+      <actions>
+        <do_if value="event.param3? and event.param3.$epoch? and event.param3.$epoch == State.$epoch">
+          <set_value name="State.$enabled" exact="event.param3.$enabled == true"/>
+          <do_if value="event.param3.$ready?"><set_value name="State.$ready" exact="event.param3.$ready == true"/></do_if>
+          <do_if value="event.param3.$wait? and (event.param3.$wait == 120 or event.param3.$wait == 240 or event.param3.$wait == 480)"><set_value name="State.$wait" exact="event.param3.$wait"/></do_if>
+          <do_if value="event.param3.$gap? and (event.param3.$gap == 0 or event.param3.$gap == 60 or event.param3.$gap == 120 or event.param3.$gap == 240)"><set_value name="State.$gap" exact="event.param3.$gap"/></do_if>
+          <run_actions ref="md.AIC_Officer_Calls.Call_pump"/><run_actions ref="md.AIC_Officer_Calls.Call_snapshot"/>
+          <do_if value="(State.$queue? and State.$queue.keys.count gt 0) or State.$active">
+            <signal_cue cue="md.AIC_Officer_Calls.Tick" check="false"/>
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <cue name="Ring_started" instantiate="true" namespace="this">
+      <conditions><event_cutscene_started/></conditions>
+      <actions>
+        <do_if value="State.$active and State.$active.$status == 'offered' and State.$active.$cut == event.param2">
+          <set_value name="State.$active.$status" exact="'ringing'"/><set_value name="State.$active.$started" exact="player.age"/>
+          <run_actions ref="md.AIC_Officer_Calls.Call_snapshot"/>
+          <debug_text text="'AIC CALL ringing id=' + State.$active.$id + ' seed=' + State.$active.$seed + ' wait=' + State.$active.$wait" filter="general"/>
+          <signal_cue cue="md.AIC_Officer_Calls.Tick" check="false"/>
+        </do_if>
+      </actions>
+    </cue>
+    <library name="Call_answer" purpose="run_actions">
+      <params><param name="id"/><param name="seed"/></params>
+      <actions>
+        <set_value name="$entry" exact="State.$active"/>
+        <do_if value="$entry and $entry.$id == $id and $entry.$seed == $seed and $entry.$status == 'ringing' and not player.isinconversation">
+          <run_actions ref="md.AIC_Officer_Calls.Call_actor" result="$actor"><param name="entry" value="$entry"/></run_actions>
+          <do_if value="$actor">
+            <do_if value="$entry.$cut"><stop_cutscene cutscene="$entry.$cut"/></do_if>
+            <set_value name="$entry.$cut" exact="null"/><set_value name="$entry.$status" exact="'opening'"/><set_value name="$entry.$opening" exact="player.age"/>
+            <signal_cue cue="md.AIC_Officer_Calls.Tick" check="false"/>
+            <start_conversation actor="$actor" conversation="aic_officer_call" convparam="$entry.$id" type="unqueued" priority="50"/>
+          </do_if>
+          <do_else><run_actions ref="md.AIC_Officer_Calls.Call_finish"><param name="entry" value="$entry"/><param name="reason" value="'actor unavailable on answer'"/></run_actions></do_else>
+        </do_if>
+      </actions>
+    </library>
+    <cue name="Answer" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'call_answer'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'call_answer'"/></check_any></conditions>
+      <actions><do_if value="event.param3? and event.param3.$id? and event.param3.$seed?"><run_actions ref="md.AIC_Officer_Calls.Call_answer"><param name="id" value="event.param3.$id"/><param name="seed" value="event.param3.$seed"/></run_actions></do_if></actions>
+    </cue>
+    <cue name="Interaction" instantiate="true" namespace="this">
+      <conditions><event_player_interaction/></conditions>
+      <actions>
+        <do_if value="State.$active and State.$active.$id == event.param2 and State.$active.$cut == event.param3 and event.param? and event.param.exists and ('' + event.param.seed) == State.$active.$seed">
+          <run_actions ref="md.AIC_Officer_Calls.Call_answer"><param name="id" value="State.$active.$id"/><param name="seed" value="State.$active.$seed"/></run_actions>
+        </do_if>
+      </actions>
+    </cue>
+    <cue name="Decline" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'call_decline'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'call_decline'"/></check_any></conditions>
+      <actions><do_if value="event.param3? and event.param3.$id? and event.param3.$seed? and State.$active and State.$active.$id == event.param3.$id and State.$active.$seed == event.param3.$seed and State.$active.$status == 'ringing'"><run_actions ref="md.AIC_Officer_Calls.Call_finish"><param name="entry" value="State.$active"/><param name="reason" value="'declined'"/></run_actions><run_actions ref="md.AIC_Officer_Calls.Call_snapshot"/><do_if value="(State.$queue? and State.$queue.keys.count gt 0) or State.$active"><signal_cue cue="md.AIC_Officer_Calls.Tick" check="false"/></do_if></do_if></actions>
+    </cue>
+    <library name="Call_opened" purpose="run_actions">
+      <params><param name="id"/><param name="actor"/></params>
+      <actions>
+        <set_value name="$entry" exact="State.$active"/>
+        <do_if value="$entry and $entry.$id == $id and $entry.$status == 'opening' and $actor and $actor.exists and ('' + $actor.seed) == $entry.$seed"><set_value name="$entry.$conversation" exact="player.conversation"/><return value="$entry"/></do_if>
+        <return value="null"/>
+      </actions>
+    </library>
+    <cue name="Received" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'call_received'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'call_received'"/></check_any></conditions>
+      <actions>
+        <set_value name="$entry" exact="State.$active"/>
+        <do_if value="event.param3? and event.param3.$id? and event.param3.$seed? and $entry and $entry.$id == event.param3.$id and $entry.$seed == event.param3.$seed and $entry.$status == 'opening' and $entry.$conversation? and player.conversation == $entry.$conversation and player.isinconversation and player.conversationactor and ('' + player.conversationactor.seed) == $entry.$seed">
+          <run_actions ref="md.AIC_Officer_Calls.Call_finish"><param name="entry" value="$entry"/><param name="reason" value="'answered'"/></run_actions><run_actions ref="md.AIC_Officer_Calls.Call_snapshot"/>
+          <do_if value="(State.$queue? and State.$queue.keys.count gt 0) or State.$active"><signal_cue cue="md.AIC_Officer_Calls.Tick" check="false"/></do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <cue name="Loaded" instantiate="true" namespace="this">
+      <conditions><event_game_loaded/></conditions>
+      <actions>
+        <!-- Scene ids belong to the old world; never stop a potentially reused new-world id. Originals stay saved. -->
+        <do_if value="State.$queue?"><do_for_each name="$key" in="State.$queue.keys.list"><set_value name="State.$queue.{$key}.$cut" exact="null"/><set_value name="State.$queue.{$key}.$status" exact="'draining'"/></do_for_each></do_if>
+        <set_value name="State.$active" exact="null"/><set_value name="State.$epoch" exact="''"/><set_value name="State.$enabled" exact="false"/><set_value name="State.$ready" exact="false"/>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

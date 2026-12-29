@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AiLive #896 SPEC-896 S1: "Talk to the officer" beside vanilla's Cooperate and Refuse when a patrol has found contraband on the
+     ship the commander flies (InteractiveEventContinued, the g_playership_illegalcargo / g_playership_illegalinventory block).
+     The section has no g_ prefix, so vanilla's SectionHandler never sees it (conversations.xml:304-308); md/aic_inspect.xml's Talk cue
+     answers it. The choice is hidden until that file has registered (player.entity.$aicInspReady, set by it at start and on every
+     load) and when SETTINGS > ECONOMIC > INSPECTIONS > "Talk your way through inspections" is OFF (Toggles.$insp; missing = ON).
+     top_right is used by neither vanilla nor gs_qol_show_on_map (right, bottom_right). Additive: nothing of vanilla's is touched. -->
+<diff>
+  <add sel="/mdscript/cues/cue[@name='InteractiveEventContinued']/actions/do_elseif[contains(@value,'g_playership_illegalcargo')]">
+    <do_if value="@player.entity.$aicInspReady and (not md.ai_influence_backend.Toggles.$insp? or md.ai_influence_backend.Toggles.$insp != 0) and player.occupiedship and event.object.owner != faction.player">
+      <add_player_choice text="'Talk to the officer'" section="aic_inspect_talk" position="top_right" choiceparam="event.param2" comment="AiLive #896"/>
+    </do_if>
+  </add>
+</diff>

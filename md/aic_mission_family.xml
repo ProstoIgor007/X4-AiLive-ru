@@ -1,0 +1,706 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdscript name="aic_mission_family" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- CODEX DEC77: optional metadata on the existing Mandate owner, not a second mission store.
+       IDs survive plan-review generations. Ancestors are copied only from a verified parent decision.
+       A revoked family stops planning; mode 2 additionally cancels exact still-owned operational handles. -->
+  <cues>
+    <library name="Family_identity" purpose="run_actions">
+      <params><param name="key"/><param name="ship"/></params>
+      <actions>
+        <do_if value="not $ship or $ship.owner != faction.player or not $ship.idcode? or $key != '$p' + $ship.idcode or not ((md.ai_influence_chat.Cards.$plans? and md.ai_influence_chat.Cards.$plans.{$key}?) or (md.ai_influence_chat.Cards.$opChains? and md.ai_influence_chat.Cards.$opChains.{$key}?)) or not md.ai_influence_chat.Cards.$mandates? or not md.ai_influence_chat.Cards.$mandates.{$key}? or md.ai_influence_chat.Cards.$mandates.{$key}.$state != 'active'"><return value="''"/></do_if>
+        <set_value name="$fiM" exact="md.ai_influence_chat.Cards.$mandates.{$key}"/>
+        <do_if value="$fiM.$ship? and $fiM.$ship != $ship"><return value="''"/></do_if>
+        <do_if value="not $fiM.$mid? or $fiM.$mid == ''">
+          <set_value name="md.ai_influence_chat.Cards.$missionSeq" exact="(if md.ai_influence_chat.Cards.$missionSeq? then md.ai_influence_chat.Cards.$missionSeq else 0) + 1"/>
+          <set_value name="md.ai_influence_chat.Cards.$mandates.{$key}.$mid" exact="'m' + md.ai_influence_chat.Cards.$missionSeq"/>
+          <set_value name="md.ai_influence_chat.Cards.$mandates.{$key}.$parents" exact="[]"/>
+          <set_value name="md.ai_influence_chat.Cards.$mandates.{$key}.$ship" exact="$ship"/>
+          <set_value name="md.ai_influence_chat.Cards.$mandates.{$key}.$seed" exact="if $ship.pilot then '' + $ship.pilot.seed else ''"/>
+        </do_if>
+        <return value="md.ai_influence_chat.Cards.$mandates.{$key}.$mid"/>
+      </actions>
+    </library>
+    <library name="Family_issue" purpose="run_actions">
+      <params><param name="key"/><param name="ship"/><param name="parent" default="''"/><param name="parentkey" default="''"/></params>
+      <actions>
+        <run_actions ref="Family_identity" result="$fiId"><param name="key" value="$key"/><param name="ship" value="$ship"/></run_actions>
+        <do_if value="$fiId == ''"><return/></do_if>
+        <do_if value="$parent != '' and $parentkey != '' and $parentkey != $key and md.ai_influence_chat.Cards.$mandates.{$parentkey}?">
+          <set_value name="$fiP" exact="md.ai_influence_chat.Cards.$mandates.{$parentkey}"/>
+          <do_if value="$fiP.$state == 'active' and $fiP.$mid? and $fiP.$mid == $parent and $fiP.$ship? and $fiP.$ship and $fiP.$ship.exists and $fiP.$ship.idcode == md.ai_influence_chat.Cards.$mandates.{$key}.$from">
+            <set_value name="md.ai_influence_chat.Cards.$mandates.{$key}.$parent" exact="$parent"/>
+            <append_to_list name="md.ai_influence_chat.Cards.$mandates.{$key}.$parents" exact="$parent"/>
+            <do_if value="$fiP.$parents?">
+              <do_for_each name="$fiA" in="$fiP.$parents">
+                <do_if value="$fiA != $fiId and md.ai_influence_chat.Cards.$mandates.{$key}.$parents.indexof.{$fiA} == 0"><append_to_list name="md.ai_influence_chat.Cards.$mandates.{$key}.$parents" exact="$fiA"/></do_if>
+              </do_for_each>
+            </do_if>
+          </do_if>
+        </do_if>
+        <debug_text text="'AIC MISSION ID ' + $key + ' mid=' + $fiId + ' parent=' + (if md.ai_influence_chat.Cards.$mandates.{$key}.$parent? then md.ai_influence_chat.Cards.$mandates.{$key}.$parent else '')" filter="general"/>
+      </actions>
+    </library>
+    <!-- CODEX DEC98: bind flat intent only to actors in the validated native roster.
+         Writing metadata creates no order, objective result or additional mission. -->
+    <library name="Family_plan_record" purpose="run_actions">
+      <params><param name="key"/><param name="ship"/><param name="roster"/><param name="p"/><param name="intent" default="[]"/></params>
+      <actions>
+        <do_if value="not $p.$opv? or $p.$opv != 1 or not $ship or $ship.owner != faction.player or not md.ai_influence_chat.Cards.$mandates? or not md.ai_influence_chat.Cards.$mandates.{$key}?"><return/></do_if>
+        <set_value name="$pgM" exact="md.ai_influence_chat.Cards.$mandates.{$key}"/>
+        <do_if value="$pgM.$state != 'active' or not $pgM.$mid? or $pgM.$mid == '' or not $pgM.$ship? or $pgM.$ship != $ship"><return/></do_if>
+        <set_value name="$pgN" exact="if $p.$opn? then $p.$opn else 0"/>
+        <do_if value="$pgN lt 1 or $pgN gt 8 or $pgN != ($pgN)i"><set_value name="$pgN" exact="0"/></do_if>
+        <set_value name="$pgNew" exact="table[$v=1, $phase=1, $count=$pgN, $phases=[]]"/>
+        <set_value name="$pgCounts" exact="[]"/>
+        <do_all exact="$pgN">
+          <append_to_list name="$pgNew.$phases" exact="table[$goals=[]]"/>
+          <append_to_list name="$pgCounts" exact="0"/>
+        </do_all>
+        <set_value name="$pgBad" exact="($p.$opbad? and $p.$opbad == 1) or not $p.$opgc? or $p.$opgc != $intent.count or $intent.count gt 64"/>
+        <do_if value="not $pgBad">
+          <do_for_each name="$pgGoal" in="$intent">
+            <do_if value="not $pgGoal.$phase? or $pgGoal.$phase lt 1 or $pgGoal.$phase gt $pgN or $pgGoal.$phase != ($pgGoal.$phase)i"><set_value name="$pgBad" exact="true"/></do_if>
+            <do_else><set_value name="$pgCounts.{$pgGoal.$phase}" operation="add"/></do_else>
+          </do_for_each>
+          <do_for_each name="$pgCount" in="$pgCounts">
+            <do_if value="$pgCount lt 1 or $pgCount gt 8"><set_value name="$pgBad" exact="true"/></do_if>
+          </do_for_each>
+        </do_if>
+        <do_if value="not $pgBad">
+          <do_for_each name="$pgGoal" in="$intent">
+            <set_value name="$pgWho" exact="$pgGoal.$who"/>
+            <set_value name="$pgActor" exact="null"/>
+            <do_for_each name="$pgS" in="$roster">
+              <do_if value="$pgActor == null and $pgS and $pgS.exists and $pgS.owner == faction.player and $pgS.pilot and (($pgWho == 'self' and $pgS == $ship) or ($pgS.idcode? and $pgS.idcode == $pgWho))"><set_value name="$pgActor" exact="$pgS"/></do_if>
+            </do_for_each>
+            <set_value name="$pgDuration" exact="if $pgGoal.$minutes ge 5 and $pgGoal.$minutes le 120 and $pgGoal.$minutes == ($pgGoal.$minutes)i then $pgGoal.$minutes * 60s else 0s"/>
+            <set_value name="$pgBound" exact="table[$kind=$pgGoal.$kind, $ship=$pgActor, $seed=(if $pgActor and $pgActor.pilot then '' + $pgActor.pilot.seed else ''), $sector=$pgGoal.$sector, $task=$pgGoal.$task, $verb=$pgGoal.$verb, $draft=$pgGoal.$draft, $duration=$pgDuration]"/>
+            <do_if value="$pgGoal.$kind == 'escort_ready' and $pgGoal.$transport? and $pgGoal.$transport != ''">
+              <set_value name="$pgMatches" exact="0"/>
+              <do_for_each name="$pgS" in="$roster">
+                <do_if value="$pgS and $pgS.exists and $pgS.owner == faction.player and $pgS.pilot and $pgS != $pgActor and $pgS.idcode? and $pgS.idcode == $pgGoal.$transport">
+                  <set_value name="$pgMatches" operation="add"/>
+                  <set_value name="$pgBound.$transport" exact="$pgS"/>
+                  <set_value name="$pgBound.$transportSeed" exact="'' + $pgS.pilot.seed"/>
+                </do_if>
+              </do_for_each>
+              <do_if value="$pgMatches != 1"><set_value name="$pgBound.$transport" exact="null"/></do_if>
+            </do_if>
+            <do_elseif value="$pgGoal.$kind == 'relay_delivered'">
+              <set_value name="$pgBound.$courier" exact="null"/>
+              <set_value name="$pgBound.$instruction" exact="$pgGoal.$instruction"/>
+              <do_if value="$pgGoal.$courier == 'comms'"><set_value name="$pgBound.$courierId" exact="'comms'"/></do_if>
+              <do_else>
+                <do_for_each name="$pgS" in="$roster">
+                  <do_if value="$pgS and $pgS.exists and $pgS.owner == faction.player and $pgS != $ship and $pgS != $pgActor and $pgS.pilot and $pgS.idcode? and $pgS.idcode == $pgGoal.$courier">
+                    <set_value name="$pgBound.$courier" exact="$pgS"/>
+                    <set_value name="$pgBound.$courierId" exact="$pgS.idcode"/>
+                    <set_value name="$pgBound.$courierSeed" exact="'' + $pgS.pilot.seed"/>
+                  </do_if>
+                </do_for_each>
+              </do_else>
+            </do_elseif>
+            <do_elseif value="$pgGoal.$kind == 'waypoint_elapsed' or $pgGoal.$kind == 'defense_elapsed'">
+              <set_value name="$pgBound.$target" exact="if $pgGoal.$waypointTarget? then $pgGoal.$waypointTarget else ''"/>
+            </do_elseif>
+            <do_elseif value="$pgGoal.$kind == 'convoy_arrived' and $pgGoal.$escortTask?">
+              <set_value name="$pgBound.$escortTask" exact="$pgGoal.$escortTask"/>
+            </do_elseif>
+            <append_to_list name="$pgNew.$phases.{$pgGoal.$phase}.$goals" exact="$pgBound"/>
+          </do_for_each>
+        </do_if>
+        <set_value name="md.ai_influence_chat.Cards.$mandates.{$key}.$op" exact="$pgNew"/>
+        <debug_text text="'AIC PHASE RECORD ' + $key + ' mid=' + $pgM.$mid + ' phases=' + $pgN + ' starts=1; objectives not yet assessed'" filter="general"/>
+      </actions>
+    </library>
+    <!-- CODEX DEC98 convoy: exact owned hulls and the original crews, observed at dispatch and at review. -->
+    <library name="Family_escort_pair" purpose="run_actions">
+      <params><param name="escort"/></params>
+      <actions>
+        <return value="$escort and $escort.$verb == 'escort' and $escort.$ship and $escort.$ship.exists and $escort.$ship.owner == faction.player and $escort.$ship.pilot and $escort.$seed == ('' + $escort.$ship.pilot.seed) and $escort.$transport? and $escort.$transport and $escort.$transport.exists and $escort.$transport.owner == faction.player and $escort.$transport.pilot and $escort.$transportSeed == ('' + $escort.$transport.pilot.seed)"/>
+      </actions>
+    </library>
+    <library name="Family_escort_cover" purpose="run_actions">
+      <params><param name="escort"/></params>
+      <actions>
+        <run_actions ref="Family_escort_pair" result="$coverPair"><param name="escort" value="$escort"/></run_actions>
+        <do_if value="not $coverPair"><return value="-1"/></do_if>
+        <do_if value="not $escort.$receipt?"><return value="0"/></do_if>
+        <do_if value="$escort.$receipt.$status != 'ACCEPTED' or not $escort.$escortOrder? or not $escort.$escortOrder or not $escort.$escortOrder.exists"><return value="-1"/></do_if>
+        <set_value name="$coverOrder" exact="$escort.$escortOrder"/>
+        <set_value name="$coverShip" exact="$escort.$ship"/>
+        <set_value name="$coverTransport" exact="$escort.$transport"/>
+        <do_if value="$coverOrder.object != $coverShip or $coverOrder.id != 'ProtectShip' or not $coverOrder.$target? or $coverOrder.$target != $coverTransport or not $coverOrder.$radius? or $coverOrder.$radius le 0m"><return value="-1"/></do_if>
+        <do_if value="$coverShip.order != $coverOrder or not $coverOrder.isrunning? or not $coverOrder.isrunning or not $coverShip.sector? or not $coverShip.sector or not $coverTransport.sector? or $coverShip.sector != $coverTransport.sector or $coverShip.distanceto.{$coverTransport} gt $coverOrder.$radius"><return value="0"/></do_if>
+        <return value="1"/>
+      </actions>
+    </library>
+    <library name="Family_convoy_escort" purpose="run_actions">
+      <params><param name="op"/><param name="goal"/></params>
+      <actions>
+        <do_if value="not $goal.$escortTask? or $goal.$escortTask == '' or $op.$phase lt 2 or $op.$phase gt 8"><return value="null"/></do_if>
+        <set_value name="$coverMatch" exact="null"/>
+        <do_all exact="$op.$phase - 1" counter="$coverPhase">
+          <do_if value="$op.$phases.{$coverPhase}.$goals?">
+            <do_for_each name="$coverGoal" in="$op.$phases.{$coverPhase}.$goals">
+              <do_if value="$coverGoal.$kind == 'escort_ready' and $coverGoal.$task == $goal.$escortTask">
+                <do_if value="$coverMatch or not $coverGoal.$transport? or $coverGoal.$transport != $goal.$ship or $coverGoal.$transportSeed != $goal.$seed"><return value="null"/></do_if>
+                <set_value name="$coverMatch" exact="$coverGoal"/>
+              </do_if>
+            </do_for_each>
+          </do_if>
+        </do_all>
+        <return value="$coverMatch"/>
+      </actions>
+    </library>
+    <!-- CODEX DEC98: optional typed phase metadata belongs to the existing mandate.
+         -1 UNKNOWN, 0 NOT MET, 1 MET. An exact terminal receipt can meet only its declared finish condition. -->
+    <library name="Family_phase_state" purpose="run_actions">
+      <params><param name="mission"/></params>
+      <actions>
+        <do_if value="not $mission or not $mission.$op? or not $mission.$op.$v? or $mission.$op.$v != 1"><return value="-1"/></do_if>
+        <set_value name="$pgOp" exact="$mission.$op"/>
+        <do_if value="not $pgOp.$phase? or not $pgOp.$count? or not $pgOp.$phases? or $pgOp.$count lt 1 or $pgOp.$count gt 8 or $pgOp.$phases.count != $pgOp.$count or $pgOp.$phase lt 1 or $pgOp.$phase gt $pgOp.$count or not $pgOp.$phases.{$pgOp.$phase}.$goals?"><return value="-1"/></do_if>
+        <set_value name="$pgGoals" exact="$pgOp.$phases.{$pgOp.$phase}.$goals"/>
+        <do_if value="$pgGoals.count lt 1 or $pgGoals.count gt 8"><return value="-1"/></do_if>
+        <set_value name="$pgUnknown" exact="0"/><set_value name="$pgUnmet" exact="0"/>
+        <do_for_each name="$pgG" in="$pgGoals">
+          <do_if value="not $pgG.$kind? or not $pgG.$ship? or not $pgG.$ship or not $pgG.$ship.exists or $pgG.$ship.owner != faction.player or not $pgG.$ship.pilot or not $pgG.$seed? or $pgG.$seed != ('' + $pgG.$ship.pilot.seed)">
+            <set_value name="$pgUnknown" exact="1"/>
+          </do_if>
+          <do_elseif value="$pgG.$kind == 'at_sector'">
+            <do_if value="not $pgG.$sector? or $pgG.$sector == '' or not $pgG.$ship.sector? or not $pgG.$ship.sector or not $pgG.$ship.sector.knownname?"><set_value name="$pgUnknown" exact="1"/></do_if>
+            <do_elseif value="$pgG.$ship.sector.knownname != $pgG.$sector"><set_value name="$pgUnmet" exact="1"/></do_elseif>
+          </do_elseif>
+          <do_elseif value="$pgG.$kind == 'escort_ready'">
+            <run_actions ref="Family_escort_cover" result="$pgCover"><param name="escort" value="$pgG"/></run_actions>
+            <do_if value="$pgCover == -1"><set_value name="$pgUnknown" exact="1"/></do_if>
+            <do_elseif value="$pgCover == 0"><set_value name="$pgUnmet" exact="1"/></do_elseif>
+          </do_elseif>
+          <do_elseif value="['order_finished', 'defense_elapsed', 'convoy_arrived', 'waypoint_elapsed', 'relay_delivered'].indexof.{$pgG.$kind} gt 0">
+            <do_if value="not $pgG.$task? or $pgG.$task == '' or not $pgG.$verb? or $pgG.$verb == ''"><set_value name="$pgUnknown" exact="1"/></do_if>
+            <do_elseif value="$pgG.$kind == 'defense_elapsed' and ($pgG.$verb != 'hold' or not $pgG.$duration? or $pgG.$duration le 0s or not $pgG.$sector? or $pgG.$sector == '' or not $pgG.$target?)"><set_value name="$pgUnknown" exact="1"/></do_elseif>
+            <do_elseif value="$pgG.$kind == 'waypoint_elapsed' and ($pgG.$verb != 'goto_sector' or not $pgG.$duration? or $pgG.$duration le 0s or not $pgG.$sector? or $pgG.$sector == '')"><set_value name="$pgUnknown" exact="1"/></do_elseif>
+            <do_elseif value="$pgG.$kind == 'relay_delivered' and (not $pgG.$courierId? or not $pgG.$instruction? or $pgG.$instruction == '' or $pgG.$verb != 'delegate')"><set_value name="$pgUnknown" exact="1"/></do_elseif>
+            <do_elseif value="not $pgG.$receipt?"><set_value name="$pgUnmet" exact="1"/></do_elseif>
+            <do_else>
+              <set_value name="$pgR" exact="$pgG.$receipt"/>
+              <do_if value="not $mission.$mid? or $pgR.$mid != $mission.$mid or $pgR.$phase != $pgOp.$phase or not $pgR.$task? or $pgR.$task != $pgG.$task or $pgR.$verb != $pgG.$verb or $pgR.$seed != $pgG.$seed or not $pgG.$ship.idcode? or $pgR.$actor != $pgG.$ship.idcode or $pgR.$status == 'UNKNOWN' or $pgR.$status == 'DETACHED'">
+                <set_value name="$pgUnknown" exact="1"/>
+              </do_if>
+              <do_elseif value="$pgG.$kind == 'relay_delivered'">
+                <do_if value="$pgR.$status != 'DELIVERED'"><set_value name="$pgUnmet" exact="1"/></do_if>
+                <do_elseif value="not $pgR.$resolved? or not $pgR.$child? or $pgR.$child == '' or not $pgR.$instruction? or $pgR.$instruction != $pgG.$instruction or not $pgR.$route? or ($pgR.$route != 'comms' and ($pgR.$route != 'courier' or $pgG.$courierId == 'comms' or not $pgR.$courier? or $pgR.$courier != $pgG.$courierId or not $pgR.$serial? or $pgR.$serial lt 1))"><set_value name="$pgUnknown" exact="1"/></do_elseif>
+              </do_elseif>
+              <do_elseif value="$pgR.$status != 'FINISHED' and $pgR.$status != 'COMPLETED'"><set_value name="$pgUnmet" exact="1"/></do_elseif>
+              <do_elseif value="not $pgR.$resolved?"><set_value name="$pgUnknown" exact="1"/></do_elseif>
+              <do_elseif value="$pgG.$kind == 'defense_elapsed' and (not $pgR.$defendedFor? or $pgR.$defendedFor lt $pgG.$duration or not $pgR.$defenseSector? or $pgR.$defenseSector != $pgG.$sector or not $pgR.$defenseTarget? or $pgR.$defenseTarget != $pgG.$target)"><set_value name="$pgUnknown" exact="1"/></do_elseif>
+              <do_elseif value="$pgG.$kind == 'waypoint_elapsed' and (not $pgR.$waitedFor? or $pgR.$waitedFor lt $pgG.$duration or not $pgR.$waypointSector? or $pgR.$waypointSector != $pgG.$sector)"><set_value name="$pgUnknown" exact="1"/></do_elseif>
+              <do_elseif value="$pgG.$kind == 'convoy_arrived'">
+                <run_actions ref="Family_convoy_escort" result="$pgEscort"><param name="op" value="$pgOp"/><param name="goal" value="$pgG"/></run_actions>
+                <run_actions ref="Family_escort_cover" result="$pgCover"><param name="escort" value="$pgEscort"/></run_actions>
+                <do_if value="$pgCover == -1 or not $pgG.$destination? or not $pgG.$destination or not $pgG.$ship.sector? or not $pgG.$ship.sector"><set_value name="$pgUnknown" exact="1"/></do_if>
+                <do_elseif value="$pgCover == 0 or not $pgR.$arrivedSector? or $pgR.$arrivedSector != $pgG.$sector or $pgG.$ship.sector != $pgG.$destination"><set_value name="$pgUnmet" exact="1"/></do_elseif>
+              </do_elseif>
+            </do_else>
+          </do_elseif>
+          <do_else><set_value name="$pgUnknown" exact="1"/></do_else>
+        </do_for_each>
+        <return value="if $pgUnmet == 1 then 0 else if $pgUnknown == 1 then -1 else 1"/>
+      </actions>
+    </library>
+    <library name="Family_phase_current" purpose="run_actions">
+      <params><param name="mission"/><param name="p"/></params>
+      <actions>
+        <do_if value="not $mission or not $mission.$op?"><return value="true"/></do_if>
+        <set_value name="$pgOp" exact="$mission.$op"/>
+        <do_if value="not $pgOp.$v? or $pgOp.$v != 1 or not $pgOp.$phase? or not $pgOp.$count? or $pgOp.$count lt 1 or $pgOp.$count gt 8 or $pgOp.$count != ($pgOp.$count)i or $pgOp.$phase != ($pgOp.$phase)i or not $pgOp.$phases? or $pgOp.$phases.count != $pgOp.$count or $pgOp.$phase lt 1 or $pgOp.$phase gt $pgOp.$count or not $p.$opphase? or $p.$opphase != $pgOp.$phase or not $p.$opnext?"><return value="false"/></do_if>
+        <!-- Same-phase adaptive orders do not pretend the objective is achieved. -->
+        <do_if value="$p.$opnext == $pgOp.$phase"><return value="not ($p.$done? and $p.$done == 1)"/></do_if>
+        <do_if value="not $p.$plantext? or $p.$plantext == ''"><return value="false"/></do_if>
+        <do_if value="$p.$opnext == 0">
+          <do_if value="$pgOp.$phase != $pgOp.$count or not $p.$done? or $p.$done != 1"><return value="false"/></do_if>
+        </do_if>
+        <do_elseif value="$p.$opnext != $pgOp.$phase + 1 or $p.$opnext gt $pgOp.$count or ($p.$done? and $p.$done == 1)"><return value="false"/></do_elseif>
+        <run_actions ref="Family_phase_state" result="$pgState"><param name="mission" value="$mission"/></run_actions>
+        <return value="$pgState == 1"/>
+      </actions>
+    </library>
+    <library name="Family_phase_apply" purpose="run_actions">
+      <params><param name="mission"/><param name="p"/></params>
+      <actions>
+        <!-- Called only inside the already identity/revision-validated native admission branch. -->
+        <run_actions ref="Family_phase_current" result="$pgCurrent"><param name="mission" value="$mission"/><param name="p" value="$p"/></run_actions>
+        <do_if value="not $pgCurrent"><return value="false"/></do_if>
+        <do_if value="$mission and $mission.$op? and $p.$opnext != $mission.$op.$phase">
+          <!-- Keep values read now, not object handles that may move, change pilot or disappear.
+               One row per advancing phase (at most eight). This is not a task receipt or merit. -->
+          <set_value name="$pgOld" exact="$mission.$op.$phase"/>
+          <set_value name="$pgFacts" exact="[]"/>
+          <do_for_each name="$pgG" in="$mission.$op.$phases.{$pgOld}.$goals">
+            <do_if value="$pgG.$kind == 'escort_ready'">
+              <append_to_list name="$pgFacts" exact="table[$kind=$pgG.$kind, $actor=$pgG.$ship.idcode, $seed=$pgG.$seed, $task=$pgG.$task, $verb=$pgG.$verb, $status='ESCORTING', $transport=$pgG.$transport.idcode, $transportSeed=$pgG.$transportSeed, $sector=(if $pgG.$ship.sector.knownname? then $pgG.$ship.sector.knownname else ''), $radius=$pgG.$escortOrder.$radius, $distance=$pgG.$ship.distanceto.{$pgG.$transport}]"/>
+            </do_if>
+            <do_elseif value="['order_finished', 'defense_elapsed', 'convoy_arrived', 'waypoint_elapsed', 'relay_delivered'].indexof.{$pgG.$kind} gt 0">
+              <set_value name="$pgR" exact="$pgG.$receipt"/>
+              <set_value name="$pgFact" exact="table[$kind=$pgG.$kind, $actor=$pgR.$actor, $seed=$pgR.$seed, $task=$pgR.$task, $verb=$pgR.$verb, $status=$pgR.$status, $acceptedRev=$pgR.$rev, $ended=$pgR.$resolved]"/>
+              <do_if value="$pgG.$kind == 'defense_elapsed'">
+                <set_value name="$pgFact.$defendedFor" exact="$pgR.$defendedFor"/>
+                <set_value name="$pgFact.$sector" exact="$pgR.$defenseSector"/>
+                <set_value name="$pgFact.$target" exact="$pgR.$defenseTarget"/>
+              </do_if>
+              <do_if value="$pgG.$kind == 'relay_delivered'">
+                <set_value name="$pgFact.$route" exact="$pgR.$route"/>
+                <set_value name="$pgFact.$child" exact="$pgR.$child"/>
+                <do_if value="$pgR.$courier?"><set_value name="$pgFact.$courier" exact="$pgR.$courier"/></do_if>
+              </do_if>
+              <do_elseif value="$pgG.$kind == 'waypoint_elapsed'">
+                <set_value name="$pgFact.$sector" exact="$pgR.$waypointSector"/>
+                <set_value name="$pgFact.$target" exact="$pgG.$target"/>
+                <set_value name="$pgFact.$waitedFor" exact="$pgR.$waitedFor"/>
+              </do_elseif>
+              <do_elseif value="$pgG.$kind == 'convoy_arrived'">
+                <run_actions ref="Family_convoy_escort" result="$pgEscort"><param name="op" value="$mission.$op"/><param name="goal" value="$pgG"/></run_actions>
+                <set_value name="$pgFact.$sector" exact="$pgG.$sector"/>
+                <set_value name="$pgFact.$escortTask" exact="$pgEscort.$task"/>
+                <set_value name="$pgFact.$escort" exact="$pgEscort.$ship.idcode"/>
+                <set_value name="$pgFact.$escortSeed" exact="$pgEscort.$seed"/>
+                <set_value name="$pgFact.$radius" exact="$pgEscort.$escortOrder.$radius"/>
+                <set_value name="$pgFact.$distance" exact="$pgEscort.$ship.distanceto.{$pgG.$ship}"/>
+              </do_elseif>
+              <append_to_list name="$pgFacts" exact="$pgFact"/>
+            </do_elseif>
+            <do_else>
+              <append_to_list name="$pgFacts" exact="table[$kind=$pgG.$kind, $actor=(if $pgG.$ship.idcode? then $pgG.$ship.idcode else ''), $seed='' + $pgG.$ship.pilot.seed, $sector=$pgG.$ship.sector.knownname]"/>
+            </do_else>
+          </do_for_each>
+          <do_if value="not $mission.$op.$observations?"><set_value name="$mission.$op.$observations" exact="[]"/></do_if>
+          <append_to_list name="$mission.$op.$observations" exact="table[$phase=$pgOld, $rev=$p.$prrev, $t=player.age, $facts=$pgFacts]"/>
+          <set_value name="$mission.$op.$phase" exact="$p.$opnext"/>
+        </do_if>
+        <return value="true"/>
+      </actions>
+    </library>
+    <!-- CODEX DEC98: the operation screen reads the existing native mandate. It never advances it. -->
+    <library name="Family_operation_picture" purpose="run_actions">
+      <params><param name="cmdid"/></params>
+      <actions>
+        <set_value name="$picKey" exact="'$p' + $cmdid"/>
+        <set_value name="$picPlan" exact="@md.ai_influence_chat.Cards.$plans.{$picKey}"/>
+        <set_value name="$picM" exact="@md.ai_influence_chat.Cards.$mandates.{$picKey}"/>
+        <do_if value="not $picM"><return value="if $picPlan then 'unavailable' else 'none'"/></do_if>
+        <do_if value="not $picM.$state?"><return value="'unavailable'"/></do_if>
+        <do_if value="$picM.$state != 'active' and $picM.$state != 'completed'"><return value="'none'"/></do_if>
+        <do_if value="not $picM.$mid? or not $picM.$ship? or not $picM.$ship or not $picM.$ship.exists or $picM.$ship.idcode != $cmdid or $picM.$ship.owner != faction.player or not $picM.$ship.pilot or not $picM.$seed? or $picM.$seed != ('' + $picM.$ship.pilot.seed)">
+          <return value="'unavailable'"/>
+        </do_if>
+        <set_value name="$picOp" exact="@$picM.$op"/>
+        <set_value name="$picChain" exact="if not $picOp and md.ai_influence_chat.Cards.$opChains? and md.ai_influence_chat.Cards.$opChains.{$picKey}? then md.ai_influence_chat.Cards.$opChains.{$picKey} else null"/>
+        <do_if value="$picChain and (not $picChain.$mid? or $picChain.$mid != $picM.$mid or not $picChain.$maxStage? or $picChain.$maxStage lt 1 or $picChain.$maxStage gt 8)">
+          <set_value name="$picChain" exact="null"/>
+        </do_if>
+        <do_if value="$picM.$state == 'completed' and md.ai_influence_chat.Cards.$mandateHist.{$picKey}?">
+          <do_for_each name="$picHistory" in="md.ai_influence_chat.Cards.$mandateHist.{$picKey}">
+            <do_if value="$picHistory.$mid? and $picHistory.$mid == $picM.$mid and $picHistory.$state == 'completed'"><set_value name="$picPlan" exact="$picHistory.$plan"/></do_if>
+          </do_for_each>
+        </do_if>
+        <set_value name="$picRev" exact="if md.ai_influence_chat.Cards.$planRev.{$picKey}? then md.ai_influence_chat.Cards.$planRev.{$picKey} else 0"/>
+        <run_actions ref="md.ai_influence_chat.Ncm_wire_name" result="$picName"><param name="name" value="if $picPlan then $picPlan else if $picChain and $picChain.$plan? then $picChain.$plan else ''"/></run_actions>
+        <set_value name="$picHeader" exact="$picM.$mid + '^' + $picRev + '^' + $picM.$state + '^' + $picName"/>
+        <do_if value="$picChain">
+          <set_value name="$picChainWire" exact="'typed^' + $picHeader + '^' + $picChain.$maxStage"/>
+          <do_all exact="$picChain.$maxStage" counter="$picCPhase">
+            <set_value name="$picCSteps" exact="[]"/>
+            <do_all exact="$picChain.$n" counter="$picCSi">
+              <set_value name="$picCSK" exact="'$s' + $picCSi"/>
+              <do_if value="$picChain.$steps.{$picCSK}? and $picChain.$steps.{$picCSK}.$stage == $picCPhase">
+                <append_to_list name="$picCSteps" exact="$picChain.$steps.{$picCSK}"/>
+              </do_if>
+            </do_all>
+            <do_if value="$picCSteps.count lt 1"><return value="'legacy^' + $picHeader"/></do_if>
+            <set_value name="$picCDone" exact="0"/>
+            <set_value name="$picCRun" exact="0"/>
+            <set_value name="$picCBad" exact="0"/>
+            <do_for_each name="$picCS" in="$picCSteps">
+              <do_if value="['FINISHED', 'COMPLETED'].indexof.{$picCS.$status} gt 0"><set_value name="$picCDone" operation="add"/></do_if>
+              <do_elseif value="['ACCEPTED', 'DISPATCHING'].indexof.{$picCS.$status} gt 0"><set_value name="$picCRun" operation="add"/></do_elseif>
+              <do_elseif value="['FAILED', 'CANCELLED', 'REPLACED'].indexof.{$picCS.$status} gt 0"><set_value name="$picCBad" operation="add"/></do_elseif>
+            </do_for_each>
+            <set_value name="$picCState" exact="if $picCDone == $picCSteps.count or $picM.$state == 'completed' then 'done' else if $picCRun gt 0 then 'active' else if $picCBad gt 0 then 'unconfirmed' else 'pending'"/>
+            <set_value name="$picCCap" exact="[$picCSteps.count, 8].min"/>
+            <set_value name="$picChainWire" exact="$picChainWire + '~p^' + $picCPhase + '^' + $picCState + '^' + $picCCap"/>
+            <do_all exact="$picCCap" counter="$picCI">
+              <set_value name="$picStepRec" exact="$picCSteps.{$picCI}"/>
+              <set_value name="$picCActor" exact="if $picStepRec.$shipId != '' then $picStepRec.$shipId else $picStepRec.$who"/>
+              <set_value name="$picCLabel" exact="if $picStepRec.$shipName != '' then $picStepRec.$shipName else $picCActor"/>
+              <set_value name="$picCTgt" exact="if $picStepRec.$target != '' then $picStepRec.$target else $picStepRec.$sector"/>
+              <run_actions ref="md.ai_influence_chat.Ncm_wire_name" result="$picCElem"><param name="name" value="$picCLabel"/></run_actions>
+              <run_actions ref="md.ai_influence_chat.Ncm_wire_name" result="$picCDest"><param name="name" value="$picCTgt"/></run_actions>
+              <set_value name="$picCKind" exact="if ['recon', 'goto_sector', 'search', 'explore'].indexof.{$picStepRec.$verb} gt 0 then 'at_sector' else if ['escort', 'guard'].indexof.{$picStepRec.$verb} gt 0 then 'escort_ready' else 'order_finished'"/>
+              <set_value name="$picCStat" exact="if $picCState == 'done' then 'done' else if $picStepRec.$status == 'HELD' or $picStepRec.$status == 'PENDING' then 'pending' else if $picStepRec.$status == 'DISPATCHING' then 'awaiting' else $picStepRec.$status"/>
+              <set_value name="$picCDur" exact="if $picStepRec.$mins? and $picStepRec.$mins gt 0 then ($picStepRec.$mins * 60)i else 0"/>
+              <set_value name="$picChainWire" exact="$picChainWire + '~s^' + $picCPhase + '^' + $picCActor + '^' + $picCElem + '^' + $picStepRec.$verb + '^' + $picCDest + '^' + $picCKind + '^' + $picCStat + '^' + $picCDur"/>
+            </do_all>
+          </do_all>
+          <return value="$picChainWire"/>
+        </do_if>
+        <do_if value="not $picOp or not $picOp.$v? or $picOp.$v != 1 or not $picOp.$count? or $picOp.$count lt 1 or $picOp.$count gt 8 or $picOp.$count != ($picOp.$count)i or not $picOp.$phases? or $picOp.$phases.count != $picOp.$count or not $picOp.$phase? or $picOp.$phase != ($picOp.$phase)i or $picOp.$phase lt 0 or $picOp.$phase gt $picOp.$count or (($picOp.$phase == 0) != ($picM.$state == 'completed'))">
+          <return value="'legacy^' + $picHeader"/>
+        </do_if>
+        <set_value name="$picWire" exact="'typed^' + $picHeader + '^' + $picOp.$count"/>
+        <do_all exact="$picOp.$count" counter="$picPhase">
+          <set_value name="$picGoals" exact="@$picOp.$phases.{$picPhase}.$goals"/>
+          <do_if value="not $picGoals or $picGoals.count lt 1 or $picGoals.count gt 8"><return value="'legacy^' + $picHeader"/></do_if>
+          <set_value name="$picObserved" exact="null"/>
+          <do_if value="$picOp.$observations? and $picOp.$observations.count le 8">
+            <do_for_each name="$picSeen" in="$picOp.$observations">
+              <do_if value="$picSeen.$phase == $picPhase and $picSeen.$facts? and $picSeen.$facts.count == $picGoals.count"><set_value name="$picObserved" exact="$picSeen.$facts"/></do_if>
+            </do_for_each>
+          </do_if>
+          <set_value name="$picState" exact="if $picObserved then 'done' else if $picPhase == $picOp.$phase then 'active' else if $picOp.$phase == 0 or $picPhase lt $picOp.$phase then 'unconfirmed' else 'pending'"/>
+          <set_value name="$picWire" exact="$picWire + '~p^' + $picPhase + '^' + $picState + '^' + $picGoals.count"/>
+          <do_all exact="$picGoals.count" counter="$picIndex">
+            <run_actions ref="Family_operation_step" result="$picStep">
+              <param name="mission" value="$picM"/><param name="phase" value="$picPhase"/>
+              <param name="goal" value="$picGoals.{$picIndex}"/><param name="phaseState" value="$picState"/>
+              <param name="fact" value="if $picObserved then $picObserved.{$picIndex} else null"/>
+            </run_actions>
+            <set_value name="$picWire" exact="$picWire + $picStep"/>
+          </do_all>
+        </do_all>
+        <return value="$picWire"/>
+      </actions>
+    </library>
+    <library name="Family_operation_step" purpose="run_actions">
+      <params><param name="mission"/><param name="phase"/><param name="goal"/><param name="phaseState"/><param name="fact"/></params>
+      <actions>
+        <set_value name="$picShip" exact="@$goal.$ship"/>
+        <set_value name="$picCurrent" exact="$picShip and $picShip.exists and $picShip.owner == faction.player and $picShip.pilot and $goal.$seed? and $goal.$seed == ('' + $picShip.pilot.seed)"/>
+        <set_value name="$picActor" exact="if $fact and $fact.$actor? then $fact.$actor else if $picCurrent then $picShip.idcode else ''"/>
+        <set_value name="$picLabel" exact="if $picCurrent and $picActor == $picShip.idcode then $picShip.knownname else $picActor"/>
+        <set_value name="$picKind" exact="if $goal.$kind? then $goal.$kind else ''"/>
+        <set_value name="$picVerb" exact="if $goal.$verb? then $goal.$verb else ''"/>
+        <set_value name="$picTarget" exact="if $goal.$target? and $goal.$target != '' then $goal.$target else if $picKind == 'escort_ready' and $goal.$transport? and $goal.$transport and $goal.$transport.exists and $goal.$transport.owner == faction.player then $goal.$transport.idcode else if $picKind == 'relay_delivered' then $picActor else if $goal.$sector? then $goal.$sector else ''"/>
+        <set_value name="$picStatus" exact="if $phaseState == 'done' then 'done' else if not $picCurrent then 'unconfirmed' else if $phaseState == 'pending' then 'pending' else 'awaiting'"/>
+        <set_value name="$picReceipt" exact="@$goal.$receipt"/>
+        <set_value name="$picValid" exact="$picReceipt and $picReceipt.$mid == $mission.$mid and $picReceipt.$phase == $phase and $picReceipt.$actor == $picActor and $picReceipt.$seed == $goal.$seed and $picReceipt.$task? and $goal.$task? and $picReceipt.$task == $goal.$task and $picReceipt.$verb == $picVerb and $picReceipt.$status?"/>
+        <do_if value="$picValid and $phaseState == 'active' and $picCurrent"><set_value name="$picStatus" exact="$picReceipt.$status"/></do_if>
+        <run_actions ref="md.ai_influence_chat.Ncm_wire_name" result="$picElement"><param name="name" value="$picLabel"/></run_actions>
+        <run_actions ref="md.ai_influence_chat.Ncm_wire_name" result="$picDestination"><param name="name" value="$picTarget"/></run_actions>
+        <set_value name="$picWire" exact="'~s^' + $phase + '^' + $picActor + '^' + $picElement + '^' + $picVerb + '^' + $picDestination + '^' + $picKind + '^' + $picStatus + '^' + (if $goal.$duration? then ($goal.$duration / 1s)i else 0)"/>
+        <do_if value="$picKind == 'relay_delivered'">
+          <set_value name="$picRelayState" exact="if $phaseState == 'done' then 'DELIVERED' else $picStatus"/>
+          <set_value name="$picRoute" exact="if $picValid and $picReceipt.$route? then $picReceipt.$route else ''"/>
+          <set_value name="$picCarrier" exact="if $picValid and $picReceipt.$courier? then $picReceipt.$courier else ''"/>
+          <do_if value="$picRelayState == 'ACCEPTED' and $picRoute == 'courier'">
+            <set_value name="$picTrip" exact="@md.ai_influence_chat.Cards.$couriers.{'$c' + $picCarrier}"/>
+            <set_value name="$picRelayState" exact="'unconfirmed'"/>
+            <do_if value="$picTrip and $picTrip.$relay? and $picReceipt.$serial? and $picTrip.$relay.$serial == $picReceipt.$serial and $picTrip.$relay.$mid == $mission.$mid and $picTrip.$relay.$target == $picShip">
+              <run_actions ref="md.aic_opord_execution.Relay_status" result="$picRelayProblem"><param name="record" value="$picTrip"/></run_actions>
+              <do_if value="$picRelayProblem == ''"><set_value name="$picRelayState" exact="'in_transit'"/></do_if>
+            </do_if>
+          </do_if>
+          <set_value name="$picWire" exact="$picWire + '~r^' + $phase + '^' + $mission.$ship.idcode + '^' + $picActor + '^' + $picRelayState + '^' + $picRoute + '^' + $picCarrier"/>
+        </do_if>
+        <return value="$picWire"/>
+      </actions>
+    </library>
+    <cue name="Operation_picture_request" instantiate="true">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'operation_picture_request'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'operation_picture_request'"/></check_any></conditions>
+      <actions>
+        <set_value name="$picReq" exact="@event.param3"/>
+        <do_if value="$picReq and $picReq.$request? and $picReq.$cmdid? and $picReq.$play? and $picReq.$branch? and md.ai_influence_chat.Cards.$playId? and md.ai_influence_chat.Cards.$branch? and $picReq.$play == ('' + md.ai_influence_chat.Cards.$playId) and $picReq.$branch == ('' + md.ai_influence_chat.Cards.$branch)">
+          <run_actions ref="Family_operation_picture" result="$picBody"><param name="cmdid" value="$picReq.$cmdid"/></run_actions>
+          <raise_lua_event name="'AIChat.operation_picture'" param="$picReq.$request + '^' + $picReq.$play + '^' + $picReq.$branch + '^' + $picReq.$cmdid + '^' + $picBody"/>
+        </do_if>
+      </actions>
+    </cue>
+    <library name="Family_phase_task" purpose="run_actions">
+      <params><param name="key"/><param name="mid"/><param name="ship"/><param name="verb"/><param name="task"/></params>
+      <actions>
+        <run_actions ref="Family_order_owner" result="$taskMID"><param name="key" value="$key"/><param name="mid" value="$mid"/><param name="verb" value="$verb"/><param name="relay" value="true"/></run_actions>
+        <do_if value="$taskMID == '' or $task == '' or not $ship or not $ship.exists or $ship.owner != faction.player or not $ship.pilot"><return value="null"/></do_if>
+        <set_value name="$taskM" exact="md.ai_influence_chat.Cards.$mandates.{$key}"/>
+        <do_if value="not $taskM.$op?"><return value="null"/></do_if>
+        <set_value name="$taskOp" exact="$taskM.$op"/>
+        <set_value name="$taskPhase" exact="$taskOp.$phase"/>
+        <do_if value="$taskPhase lt 1 or $taskPhase gt $taskOp.$count or not $taskOp.$phases.{$taskPhase}.$goals?"><return value="null"/></do_if>
+        <do_if value="$taskOp.$receipts? and $taskOp.$receipts.{$taskPhase}? and $taskOp.$receipts.{$taskPhase}.$rows.count ge 64"><return value="null"/></do_if>
+        <set_value name="$taskMatch" exact="null"/>
+        <do_for_each name="$taskG" in="$taskOp.$phases.{$taskPhase}.$goals">
+          <do_if value="$taskG.$kind? and ['order_finished', 'defense_elapsed', 'escort_ready', 'convoy_arrived', 'waypoint_elapsed', 'relay_delivered'].indexof.{$taskG.$kind} gt 0 and $taskG.$task? and $taskG.$task == $task">
+            <do_if value="$taskMatch or ($taskG.$receipt? and not ($taskG.$kind == 'relay_delivered' and $taskG.$receipt.$status == 'UNDELIVERED')) or $taskG.$ship != $ship or $taskG.$seed != ('' + $ship.pilot.seed) or $taskG.$verb != $verb"><return value="null"/></do_if>
+            <do_if value="$verb == 'delegate' and ($taskG.$kind != 'relay_delivered' or not $taskG.$courierId? or not $taskG.$instruction? or $taskG.$instruction == '')"><return value="null"/></do_if>
+            <do_if value="$taskG.$kind == 'defense_elapsed' and ($verb != 'hold' or not $taskG.$duration? or $taskG.$duration le 0s or not $taskG.$sector? or $taskG.$sector == '' or not $taskG.$target?)"><return value="null"/></do_if>
+            <do_if value="$taskG.$kind == 'waypoint_elapsed' and ($verb != 'goto_sector' or not $taskG.$duration? or $taskG.$duration le 0s or not $taskG.$sector? or $taskG.$sector == '')"><return value="null"/></do_if>
+            <do_if value="$taskG.$kind == 'escort_ready'">
+              <run_actions ref="Family_escort_pair" result="$taskPair"><param name="escort" value="$taskG"/></run_actions>
+              <do_if value="not $taskPair"><return value="null"/></do_if>
+            </do_if>
+            <do_elseif value="$taskG.$kind == 'convoy_arrived'">
+              <run_actions ref="Family_convoy_escort" result="$taskEscort"><param name="op" value="$taskOp"/><param name="goal" value="$taskG"/></run_actions>
+              <run_actions ref="Family_escort_cover" result="$taskCover"><param name="escort" value="$taskEscort"/></run_actions>
+              <do_if value="$verb != 'goto_sector' or $taskCover != 1"><return value="null"/></do_if>
+            </do_elseif>
+            <set_value name="$taskMatch" exact="$taskG"/>
+          </do_if>
+        </do_for_each>
+        <return value="$taskMatch"/>
+      </actions>
+    </library>
+    <library name="Family_movement_requires_task" purpose="run_actions">
+      <params><param name="key"/><param name="mid"/><param name="ship"/><param name="sector"/></params>
+      <actions>
+        <run_actions ref="Family_order_owner" result="$convoyMID"><param name="key" value="$key"/><param name="mid" value="$mid"/><param name="verb" value="'goto_sector'"/></run_actions>
+        <do_if value="$convoyMID == '' or $sector == '' or not md.ai_influence_chat.Cards.$mandates.{$key}.$op?"><return value="false"/></do_if>
+        <set_value name="$convoyOp" exact="md.ai_influence_chat.Cards.$mandates.{$key}.$op"/>
+        <do_if value="$convoyOp.$phase lt 1 or $convoyOp.$phase gt $convoyOp.$count or $convoyOp.$count gt 8"><return value="false"/></do_if>
+        <do_all exact="$convoyOp.$count - $convoyOp.$phase + 1" counter="$convoyOffset">
+          <set_value name="$convoyPhase" exact="$convoyOp.$phase + $convoyOffset - 1"/>
+          <do_if value="$convoyOp.$phases.{$convoyPhase}.$goals?">
+            <do_for_each name="$convoyGoal" in="$convoyOp.$phases.{$convoyPhase}.$goals">
+              <do_if value="['convoy_arrived', 'waypoint_elapsed'].indexof.{$convoyGoal.$kind} gt 0 and $convoyGoal.$ship == $ship and $convoyGoal.$sector == $sector"><return value="true"/></do_if>
+            </do_for_each>
+          </do_if>
+        </do_all>
+        <return value="false"/>
+      </actions>
+    </library>
+    <library name="Family_phase_archive" purpose="run_actions">
+      <params><param name="mission"/><param name="row"/></params>
+      <actions>
+        <!-- Called by the existing terminal archive writers only. That mission will never advance again. -->
+        <do_if value="$mission and $mission.$mid? and $mission.$op?">
+          <set_value name="$row.$mid" exact="$mission.$mid"/>
+          <do_if value="$mission.$op.$observations?"><set_value name="$row.$observations" exact="$mission.$op.$observations"/></do_if>
+          <do_if value="$mission.$op.$receipts?"><set_value name="$row.$receipts" exact="$mission.$op.$receipts"/></do_if>
+        </do_if>
+      </actions>
+    </library>
+    <library name="Family_relay_requires_task" purpose="run_actions">
+      <params><param name="key"/><param name="mid"/><param name="ship"/></params>
+      <actions>
+        <run_actions ref="Family_order_owner" result="$relayMID"><param name="key" value="$key"/><param name="mid" value="$mid"/><param name="verb" value="'delegate'"/><param name="relay" value="true"/></run_actions>
+        <do_if value="$relayMID == '' or not md.ai_influence_chat.Cards.$mandates.{$key}.$op?"><return value="false"/></do_if>
+        <set_value name="$relayOp" exact="md.ai_influence_chat.Cards.$mandates.{$key}.$op"/>
+        <do_if value="$relayOp.$phase lt 1 or $relayOp.$phase gt $relayOp.$count or $relayOp.$count gt 8"><return value="false"/></do_if>
+        <do_all exact="$relayOp.$count - $relayOp.$phase + 1" counter="$relayOffset">
+          <set_value name="$relayPhase" exact="$relayOp.$phase + $relayOffset - 1"/>
+          <do_if value="$relayOp.$phases.{$relayPhase}.$goals?">
+            <do_for_each name="$relayGoal" in="$relayOp.$phases.{$relayPhase}.$goals">
+              <do_if value="$relayGoal.$kind == 'relay_delivered' and $relayGoal.$ship == $ship"><return value="true"/></do_if>
+            </do_for_each>
+          </do_if>
+        </do_all>
+        <return value="false"/>
+      </actions>
+    </library>
+    <library name="Family_order_owner" purpose="run_actions">
+      <params><param name="key"/><param name="mid"/><param name="verb"/><param name="relay" default="false"/></params>
+      <actions>
+        <!-- Only real queue-producing operational adapters. Financial/yard work, edits and standing jobs are never adopted. -->
+        <do_if value="$mid != '' and (($relay and $verb == 'delegate') or ['patrol','hold','attack','engage','cover','escort','guard','follow','dock','return','withdraw','goto_sector','move_to','explore','recon','search'].indexof.{$verb} gt 0) and md.ai_influence_chat.Cards.$mandates? and md.ai_influence_chat.Cards.$mandates.{$key}? and md.ai_influence_chat.Cards.$mandates.{$key}.$state == 'active' and md.ai_influence_chat.Cards.$mandates.{$key}.$mid? and md.ai_influence_chat.Cards.$mandates.{$key}.$mid == $mid"><return value="$mid"/></do_if>
+        <return value="''"/>
+      </actions>
+    </library>
+    <!-- CODEX DEC98: create an audit receipt only after the dispatcher reads back a newly queued order.
+         The existing watch and the phase share the receipt. No order handle is stored in mission history. -->
+    <library name="Family_phase_order_accept" purpose="run_actions">
+      <params><param name="key"/><param name="mid"/><param name="ship"/><param name="verb"/><param name="step"/><param name="goal" default="null"/><param name="order" default="null"/></params>
+      <actions>
+        <do_if value="$mid == '' or not $ship.idcode? or not $ship.pilot"><return value="null"/></do_if>
+        <!-- Family_order_owner has already validated this key, identity and adapter in the same action block. -->
+        <set_value name="$receiptMission" exact="md.ai_influence_chat.Cards.$mandates.{$key}"/>
+        <do_if value="not $receiptMission.$op?"><return value="null"/></do_if>
+        <set_value name="$receiptOp" exact="$receiptMission.$op"/>
+        <do_if value="$receiptOp.$phase lt 1 or $receiptOp.$phase gt $receiptOp.$count"><return value="null"/></do_if>
+        <set_value name="$receiptPhase" exact="$receiptOp.$phase"/>
+        <do_if value="not $receiptOp.$receipts?"><set_value name="$receiptOp.$receipts" exact="table[]"/></do_if>
+        <do_if value="not $receiptOp.$receipts.{$receiptPhase}?">
+          <set_value name="$receiptOp.$receipts.{$receiptPhase}" exact="table[$rows=[], $limited=0]"/>
+        </do_if>
+        <set_value name="$receiptLog" exact="$receiptOp.$receipts.{$receiptPhase}"/>
+        <do_if value="$receiptLog.$rows.count ge 64">
+          <set_value name="$receiptLog.$limited" exact="1"/>
+          <return value="null"/>
+        </do_if>
+        <set_value name="$receiptRev" exact="if md.ai_influence_chat.Cards.$planRev? and md.ai_influence_chat.Cards.$planRev.{$key}? then md.ai_influence_chat.Cards.$planRev.{$key} else 0"/>
+        <set_value name="$receipt" exact="table[$mid=$mid, $phase=$receiptPhase, $rev=$receiptRev, $step=$step, $actor=$ship.idcode, $seed='' + $ship.pilot.seed, $verb=$verb, $accepted=player.age, $status='ACCEPTED']"/>
+        <append_to_list name="$receiptLog.$rows" exact="$receipt"/>
+        <do_if value="$goal and (not $goal.$receipt? or ($goal.$kind == 'relay_delivered' and $goal.$receipt.$status == 'UNDELIVERED')) and $goal.$verb == $verb">
+          <do_if value="$goal.$kind == 'escort_ready'">
+            <do_if value="not $order or not $order.exists or $order.id != 'ProtectShip' or not $order.$target? or $order.$target != $goal.$transport"><return value="$receipt"/></do_if>
+            <set_value name="$goal.$escortOrder" exact="$order"/>
+          </do_if>
+          <do_elseif value="$goal.$kind == 'defense_elapsed'">
+            <!-- An accepted handle proves the assigned anchor only if its actual native arguments agree. -->
+            <do_if value="not $order or not $order.exists or $order.id != 'AICOpordProtect' or not $order.$aicdefend? or not $order.$aicdefend or not $order.$timeout? or $order.$timeout != $goal.$duration or not $order.$destination? or not $order.$destination.{1} or not $order.$destination.{1}.knownname? or $order.$destination.{1}.knownname != $goal.$sector"><return value="$receipt"/></do_if>
+            <set_value name="$receiptAnchor" exact="if $order.$aicanchor? then $order.$aicanchor else null"/>
+            <do_if value="($goal.$target == '' and ($receiptAnchor or $order.$aicstation)) or ($goal.$target != '' and (not $order.$aicstation or not $receiptAnchor or not $receiptAnchor.idcode? or $receiptAnchor.idcode != $goal.$target))"><return value="$receipt"/></do_if>
+            <set_value name="$receipt.$defenseSector" exact="$order.$destination.{1}.knownname"/>
+            <set_value name="$receipt.$defenseTarget" exact="if $receiptAnchor then $receiptAnchor.idcode else ''"/>
+          </do_elseif>
+          <do_elseif value="$goal.$kind == 'waypoint_elapsed'">
+            <do_if value="not $order or not $order.exists or $order.id != 'AICOpordWaypoint' or not $order.$timeout? or $order.$timeout != $goal.$duration"><return value="$receipt"/></do_if>
+          </do_elseif>
+          <do_elseif value="$goal.$kind == 'convoy_arrived'">
+            <do_if value="not $order or not $order.exists or $order.id != 'MoveWait' or not $order.$destination? or not $order.$destination.{1} or not $order.$destination.{1}.knownname? or $order.$destination.{1}.knownname != $goal.$sector"><return value="$receipt"/></do_if>
+            <set_value name="$goal.$destination" exact="$order.$destination.{1}"/>
+            <set_value name="$receipt.$convoy" exact="true"/>
+          </do_elseif>
+          <set_value name="$receipt.$task" exact="$goal.$task"/>
+          <set_value name="$goal.$receipt" exact="$receipt"/>
+        </do_if>
+        <return value="$receipt"/>
+      </actions>
+    </library>
+    <library name="Family_phase_relay_result" purpose="run_actions">
+      <params><param name="receipt"/><param name="child" default="''"/><param name="why" default="''"/></params>
+      <actions>
+        <do_if value="not $receipt or $receipt.$status != 'ACCEPTED' or $receipt.$verb != 'delegate' or not $receipt.$route?"><return/></do_if>
+        <set_value name="$receipt.$status" exact="if $child != '' then 'DELIVERED' else 'UNDELIVERED'"/>
+        <set_value name="$receipt.$resolved" exact="player.age"/>
+        <do_if value="$child != ''"><set_value name="$receipt.$child" exact="$child"/></do_if>
+        <do_else><set_value name="$receipt.$why" exact="$why"/></do_else>
+      </actions>
+    </library>
+    <library name="Family_phase_receipt_fields" purpose="run_actions">
+      <params><param name="op"/></params>
+      <actions>
+        <do_if value="not $op.$phase? or not $op.$receipts? or not $op.$receipts.{$op.$phase}?"><return value="''"/></do_if>
+        <set_value name="$receiptLog" exact="$op.$receipts.{$op.$phase}"/>
+        <set_value name="$receiptPending" exact="0"/><set_value name="$receiptFinished" exact="0"/><set_value name="$receiptOther" exact="0"/>
+        <do_for_each name="$receipt" in="$receiptLog.$rows">
+          <do_if value="$receipt.$status == 'ACCEPTED'"><set_value name="$receiptPending" operation="add"/></do_if>
+          <do_elseif value="$receipt.$status == 'FINISHED' or $receipt.$status == 'COMPLETED' or $receipt.$status == 'DELIVERED'"><set_value name="$receiptFinished" operation="add"/></do_elseif>
+          <do_else><set_value name="$receiptOther" operation="add"/></do_else>
+        </do_for_each>
+        <return value="'|opreceipts=' + $receiptPending + ',' + $receiptFinished + ',' + $receiptOther + ',' + $receiptLog.$limited"/>
+      </actions>
+    </library>
+    <library name="Family_phase_task_fields" purpose="run_actions">
+      <params><param name="op"/></params>
+      <actions>
+        <set_value name="$taskWire" exact="''"/>
+        <do_if value="$op.$phase? and $op.$count? and $op.$phases? and $op.$phase ge 1 and $op.$phase le $op.$count and $op.$count le 8 and $op.$phases.count == $op.$count">
+          <do_all exact="(if $op.$phase lt $op.$count then 2 else 1)" counter="$taskOffset">
+            <set_value name="$taskPhase" exact="$op.$phase + $taskOffset - 1"/>
+            <do_if value="$op.$phases.{$taskPhase}.$goals?">
+              <do_for_each name="$taskG" in="$op.$phases.{$taskPhase}.$goals">
+                <do_if value="$taskG.$kind? and ['order_finished', 'defense_elapsed', 'escort_ready', 'convoy_arrived', 'waypoint_elapsed', 'relay_delivered'].indexof.{$taskG.$kind} gt 0 and $taskG.$task? and $taskG.$task != '' and $taskG.$verb? and $taskG.$verb != '' and $taskG.$ship? and $taskG.$ship and $taskG.$ship.exists and $taskG.$ship.owner == faction.player and $taskG.$ship.idcode? and $taskG.$ship.pilot and $taskG.$seed == ('' + $taskG.$ship.pilot.seed)">
+                  <set_value name="$taskStatus" exact="if $taskG.$receipt? then $taskG.$receipt.$status else 'UNASSIGNED'"/>
+                  <set_value name="$taskWire" exact="$taskWire + $taskG.$task + ',' + $taskG.$ship.idcode + ',' + $taskG.$verb + ',' + $taskStatus + ';'"/>
+                </do_if>
+              </do_for_each>
+            </do_if>
+          </do_all>
+        </do_if>
+        <return value="if $taskWire != '' then '|optasks=' + $taskWire else ''"/>
+      </actions>
+    </library>
+    <library name="Family_phase_draft_fields" purpose="run_actions">
+      <params><param name="op"/></params>
+      <actions>
+        <!-- Expose only the next phase. Revalidate the bound actor and require a complete saved set. -->
+        <set_value name="$draftPhase" exact="$op.$phase + 1"/>
+        <do_if value="$draftPhase lt 2 or $draftPhase gt $op.$count or not $op.$phases.{$draftPhase}.$goals?"><return value="''"/></do_if>
+        <set_value name="$draftGoals" exact="$op.$phases.{$draftPhase}.$goals"/>
+        <set_value name="$draftDeclared" exact="false"/>
+        <do_for_each name="$draftGoal" in="$draftGoals">
+          <do_if value="$draftGoal.$draft? and $draftGoal.$draft != ''"><set_value name="$draftDeclared" exact="true"/></do_if>
+        </do_for_each>
+        <do_if value="not $draftDeclared"><return value="''"/></do_if>
+        <set_value name="$draftWire" exact="''"/>
+        <do_for_each name="$draftGoal" in="$draftGoals">
+          <do_if value="['order_finished', 'defense_elapsed', 'escort_ready', 'convoy_arrived', 'waypoint_elapsed', 'relay_delivered'].indexof.{$draftGoal.$kind} gt 0">
+            <do_if value="not $draftGoal.$draft? or $draftGoal.$draft == '' or $draftGoal.$draft == '-' or not $draftGoal.$task? or $draftGoal.$task == '' or not $draftGoal.$verb? or $draftGoal.$verb == '' or $draftGoal.$receipt? or not $draftGoal.$ship or not $draftGoal.$ship.exists or $draftGoal.$ship.owner != faction.player or not $draftGoal.$ship.idcode? or not $draftGoal.$ship.pilot or $draftGoal.$seed != ('' + $draftGoal.$ship.pilot.seed)"><return value="'|opdrafts=blocked'"/></do_if>
+            <set_value name="$draftWire" exact="$draftWire + $draftGoal.$task + ',' + $draftGoal.$ship.idcode + ',' + $draftGoal.$verb + ',' + $draftGoal.$draft + ';'"/>
+          </do_if>
+          <do_elseif value="$draftGoal.$kind != 'at_sector'"><return value="'|opdrafts=blocked'"/></do_elseif>
+        </do_for_each>
+        <return value="if $draftWire == '' then '' else '|opdrafts=' + $draftWire"/>
+      </actions>
+    </library>
+    <library name="Family_disown_edit" purpose="run_actions">
+      <params><param name="ship"/><param name="order"/></params>
+      <actions>
+        <!-- An in-place parameter edit no longer belongs to the earlier mission. Be conservative for every editor. -->
+        <do_if value="md.ai_influence_combat.State.$OrdWatch?">
+          <do_all exact="md.ai_influence_combat.State.$OrdWatch.count" counter="$fdI">
+            <set_value name="$fdW" exact="md.ai_influence_combat.State.$OrdWatch.{$fdI}"/>
+            <do_if value="$fdW.count ge 11 and $fdW.{1} == $ship and $fdW.{2} == $order">
+              <set_value name="md.ai_influence_combat.State.$OrdWatch.{$fdI}.{11}" exact="''"/>
+              <do_if value="$fdW.count ge 14 and $fdW.{14} and $fdW.{14}.$status == 'ACCEPTED'">
+                <set_value name="$fdW.{14}.$status" exact="'DETACHED'"/>
+                <set_value name="$fdW.{14}.$resolved" exact="player.age"/>
+              </do_if>
+            </do_if>
+          </do_all>
+        </do_if>
+      </actions>
+    </library>
+    <library name="Family_end" purpose="run_actions">
+      <params><param name="key"/><param name="mid"/><param name="by"/></params>
+      <actions>
+        <set_value name="$feMode" exact="if md.ai_influence_backend.Toggles.$childend? then md.ai_influence_backend.Toggles.$childend else 2"/>
+        <do_if value="$mid == '' or $feMode == 0"><return/></do_if>
+        <set_value name="$feIds" exact="[$mid]"/><set_value name="$feChildren" exact="[]"/>
+        <!-- Copied ancestry survives an intermediate officer receiving a new independent mission.
+             Only CURRENT active identities enter the stop set: old orders superseded by a new mission are protected. -->
+        <do_for_each name="$feK" in="md.ai_influence_chat.Cards.$mandates.keys.list">
+          <set_value name="$feM" exact="md.ai_influence_chat.Cards.$mandates.{$feK}"/>
+          <do_if value="$feK != $key and $feM.$state == 'active' and $feM.$mid? and $feM.$parents? and $feM.$parents.indexof.{$mid} gt 0">
+            <append_to_list name="$feChildren" exact="$feK"/><append_to_list name="$feIds" exact="$feM.$mid"/>
+          </do_if>
+        </do_for_each>
+        <do_for_each name="$feK" in="$feChildren">
+          <run_actions ref="md.ai_influence_chat.Mandate_revoke"><param name="key" value="$feK"/><param name="by" value="$by"/><param name="family" value="0"/></run_actions>
+        </do_for_each>
+        <set_value name="$feCancelled" exact="0"/><set_value name="$fePending" exact="0"/><set_value name="$feProtected" exact="0"/>
+        <do_if value="$feMode == 2 and md.ai_influence_combat.State.$OrdWatch?">
+          <!-- Take a stable handle snapshot: cancellation/end events can remove watch rows. Never use a changing index. -->
+          <set_value name="$feOrders" exact="[]"/>
+          <do_for_each name="$feW" in="md.ai_influence_combat.State.$OrdWatch">
+            <do_if value="$feW.count ge 11 and $feW.{11} != '' and $feIds.indexof.{$feW.{11}} gt 0"><append_to_list name="$feOrders" exact="[$feW.{1}, $feW.{2}, $feW.{11}]"/></do_if>
+          </do_for_each>
+          <do_for_each name="$feW" in="$feOrders">
+            <set_value name="$feS" exact="$feW.{1}"/><set_value name="$feO" exact="$feW.{2}"/>
+            <!-- Recheck ownership NOW, including an edit event that may have relinquished it. -->
+            <set_value name="$feOwn" exact="false"/>
+            <do_for_each name="$feLive" in="md.ai_influence_combat.State.$OrdWatch">
+              <do_if value="$feLive.count ge 11 and $feLive.{1} == $feS and $feLive.{2} == $feO and $feLive.{11} == $feW.{3}"><set_value name="$feOwn" exact="true"/></do_if>
+            </do_for_each>
+            <do_if value="$feOwn and $feS and $feS.exists and $feS.owner == faction.player and @$feO.exists and $feO.object == $feS and $feS.orders.indexof.{$feO} gt 0 and $feO != $feS.defaultorder and not $feO.isoverride">
+              <!-- common.xsd: cancel_order is only a REQUEST in critical state. Do not fabricate a terminal event. -->
+              <do_if value="$feO.state == orderstate.critical"><set_value name="$fePending" operation="add"/></do_if>
+              <do_else>
+                <do_if value="not @$feO.object.zone.isclass.highway"><cancel_order order="$feO"/></do_if>
+                <do_else><run_actions ref="md.aic_order_priority.Order_cancel_when_clear"><param name="order" value="$feO"/></run_actions></do_else>
+                <do_if value="not @$feO.exists or $feS.orders.indexof.{$feO} == 0">
+                  <set_value name="$feCancelled" operation="add"/>
+                  <run_actions ref="md.ai_influence_combat.Order_end_apply"><param name="ship" value="$feS"/><param name="order" value="$feO"/><param name="kind" value="'CANCELLED'"/><param name="explicit" value="1"/></run_actions>
+                </do_if>
+                <do_else><set_value name="$fePending" operation="add"/></do_else>
+              </do_else>
+            </do_if>
+            <do_else><set_value name="$feProtected" operation="add"/></do_else>
+          </do_for_each>
+        </do_if>
+        <do_for_each name="$feK" in="$feChildren">
+          <set_value name="$feM" exact="md.ai_influence_chat.Cards.$mandates.{$feK}"/>
+          <do_if value="$feM.$ship? and $feM.$ship and $feM.$ship.exists and $feM.$ship.pilot and $feM.$seed? and ('' + $feM.$ship.pilot.seed) == $feM.$seed">
+            <raise_lua_event name="'AIChat.mandate_event'" param="'kind=revoked|by=command|byseed=|to=' + $feM.$ship.pilot.knownname + '|toseed=' + $feM.$seed + '|text=my parent mission ended; my derived mission was withdrawn, NOT achieved. ' + (if $feMode == 1 then 'Planning has ended; accepted orders may finish.' else 'Only still-owned mission orders can be stopped; standing jobs and later orders remain.')"/>
+          </do_if>
+        </do_for_each>
+        <debug_text text="'AIC MISSION FAMILY ' + $mid + ' mode=' + $feMode + ' derived=' + $feChildren.count + ' cancelled=' + $feCancelled + ' pending=' + $fePending + ' protected=' + $feProtected" filter="general"/>
+        <do_if value="$feChildren.count gt 0 or $feCancelled gt 0 or $fePending gt 0">
+          <run_actions ref="md.ai_influence_galaxynews.Comms_write">
+            <param name="title" value="'Mission stand-down'"/>
+            <param name="body" value="'Derived missions withdrawn: ' + $feChildren.count + '. They ended by order, not achievement. ' + (if $feMode == 1 then 'Planning has ended; their accepted orders may finish.' else 'Still-owned mission orders cancelled: ' + $feCancelled + '. Orders not yet stopped: ' + $fePending + '. Protected or unconfirmed orders left alone: ' + $feProtected + '.') + ' Standing jobs, paid work, self-defence and later player orders remain.'"/>
+            <param name="sender" value="'Command network'"/><param name="high" value="false"/><param name="cship" value="null"/>
+          </run_actions>
+        </do_if>
+      </actions>
+    </library>
+  </cues>
+</mdscript>

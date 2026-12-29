@@ -1,0 +1,358 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_carrier_standoff" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- SPEC-CARRIER-STANDOFF-1 (GEMINI): MD authority/config/tracking owner for carrier standoff, recall,
+       officer under-fire calls, hurt-wing RTB telemetry, pre-jump abandonment witness & clean sorties.
+       Zero raw cancel_order/cancel_all_orders (Order_cancel_when_clear only). Zero MD logbook/notification tags. -->
+  <cues>
+    <cue name="State" namespace="this">
+      <actions>
+        <set_value name="$On" exact="1"/>
+        <set_value name="$StandoffShare" exact="70"/>
+        <set_value name="$ReturnHull" exact="50"/>
+        <set_value name="$Predock" exact="1"/>
+        <set_value name="$Tracked" exact="table[]"/>
+        <set_value name="$AlertAt" exact="table[]"/>
+        <set_value name="$RtbCount" exact="table[]"/>
+        <set_value name="$LossCount" exact="table[]"/>
+        <set_value name="$CleanSent" exact="table[]"/>
+        <create_group groupname="$Carriers"/>
+        <create_group groupname="$CarrierWings"/>
+      </actions>
+      <cues>
+        <cue name="Carrier_guard_tick" namespace="this">
+          <delay exact="15s"/>
+          <actions>
+            <do_if value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$combat_watch == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)">
+            <do_if value="(if State.$On? then State.$On else 1) == 1 and State.$Tracked?">
+              <do_for_each name="$tc" in="State.$Tracked.keys.list">
+                <do_if value="not $tc or not $tc.exists or not $tc.isoperational or $tc.owner != faction.player">
+                  <remove_value name="State.$Tracked.{$tc}"/>
+                </do_if>
+                <do_else>
+                  <set_value name="$info" exact="State.$Tracked.{$tc}"/>
+                  <set_value name="$info.$sec" exact="$tc.sector"/>
+                  <do_if value="$tc.subordinates?">
+                    <do_for_each name="$sub" in="$tc.subordinates">
+                      <do_if value="$sub.isoperational and not $sub.isunit and ($sub.isclass.ship_s or $sub.isclass.ship_m)">
+                        <add_to_group groupname="State.$CarrierWings" object="$sub"/>
+                      </do_if>
+                    </do_for_each>
+                  </do_if>
+                  <set_value name="$ordAlive" exact="@$info.$order.exists and (@$tc.order == $info.$order or ($tc.orders? and $tc.orders.indexof.{$info.$order} gt 0))"/>
+                  <do_if value="not $ordAlive">
+                    <set_value name="$rtbN" exact="if State.$RtbCount? and State.$RtbCount.{$tc}? then State.$RtbCount.{$tc} else 0"/>
+                    <set_value name="$lossN" exact="if State.$LossCount? and State.$LossCount.{$tc}? then State.$LossCount.{$tc} else 0"/>
+                    <set_value name="$alreadySent" exact="if State.$CleanSent? and State.$CleanSent.{$tc}? then State.$CleanSent.{$tc} else 0"/>
+                    <do_if value="$rtbN ge 1 and $lossN == 0 and $alreadySent == 0">
+                      <set_value name="State.$CleanSent.{$tc}" exact="1"/>
+                      <set_value name="$captName" exact="if $tc.pilot and $tc.pilot.knownname? then $tc.pilot.knownname else 'Commander'"/>
+                      <set_value name="$captSeed" exact="if $tc.pilot then ('' + $tc.pilot.seed) else ''"/>
+                      <set_value name="$secName" exact="if $tc.sector? and $tc.sector.knownname? then $tc.sector.knownname else ''"/>
+                      <raise_lua_event name="'AIChat.carrier_event'" param="'op=sortie_clean|ship=' + $tc.knownname + '|shipid=' + $tc.idcode + '|capt=' + $captName + '|seed=' + $captSeed + '|rtb=' + $rtbN + '|losses=0|sector=' + $secName + '|t=' + (player.age / 1s)i"/>
+                    </do_if>
+                    <remove_value name="State.$Tracked.{$tc}"/>
+                  </do_if>
+                </do_else>
+              </do_for_each>
+            </do_if>
+            </do_if>
+            <reset_cue cue="Carrier_guard_tick"/>
+          </actions>
+        </cue>
+
+        <cue name="Carrier_wing_lost" instantiate="true">
+          <conditions>
+            <event_object_destroyed group="$CarrierWings"/>
+          </conditions>
+          <actions>
+            <set_value name="$wlLost" exact="event.object"/>
+            <do_if value="(if $On? then $On else 1) == 1 and $wlLost and $wlLost.commander? and $wlLost.commander and $Tracked? and $Tracked.{$wlLost.commander}?">
+              <set_value name="$wlCarr" exact="$wlLost.commander"/>
+              <do_if value="not $LossCount?"><set_value name="$LossCount" exact="table[]"/></do_if>
+              <set_value name="$wlTot" exact="(if $LossCount.{$wlCarr}? then $LossCount.{$wlCarr} else 0) + 1"/>
+              <set_value name="$LossCount.{$wlCarr}" exact="$wlTot"/>
+              <set_value name="$wlCapt" exact="if $wlCarr.pilot and $wlCarr.pilot.knownname? then $wlCarr.pilot.knownname else 'Commander'"/>
+              <set_value name="$wlSeed" exact="if $wlCarr.pilot then ('' + $wlCarr.pilot.seed) else ''"/>
+              <set_value name="$wlSec" exact="if $wlLost.sector? and $wlLost.sector.knownname? then $wlLost.sector.knownname else ''"/>
+              <raise_lua_event name="'AIChat.carrier_event'" param="'op=wing_lost|ship=' + $wlCarr.knownname + '|shipid=' + $wlCarr.idcode + '|capt=' + $wlCapt + '|seed=' + $wlSeed + '|wing=' + $wlLost.knownname + '|wingid=' + $wlLost.idcode + '|losses=' + $wlTot + '|sector=' + $wlSec + '|t=' + (player.age / 1s)i"/>
+              <remove_value name="$wlCarr"/>
+              <remove_value name="$wlTot"/>
+              <remove_value name="$wlCapt"/>
+              <remove_value name="$wlSeed"/>
+              <remove_value name="$wlSec"/>
+            </do_if>
+            <remove_value name="$wlLost"/>
+          </actions>
+        </cue>
+
+        <cue name="Carrier_jump_watch" instantiate="true">
+          <conditions>
+            <event_object_changed_sector group="$Carriers"/>
+          </conditions>
+          <actions>
+            <set_value name="$jwCarr" exact="event.object"/>
+            <do_if value="(if $On? then $On else 1) == 1 and $jwCarr and $jwCarr.exists and $jwCarr.isoperational and $jwCarr.owner == faction.player">
+              <set_value name="$jwPrev" exact="if $Tracked? and $Tracked.{$jwCarr}? and $Tracked.{$jwCarr}.$sec? then $Tracked.{$jwCarr}.$sec else null"/>
+              <do_if value="$Tracked? and $Tracked.{$jwCarr}?">
+                <set_value name="$Tracked.{$jwCarr}.$sec" exact="$jwCarr.sector"/>
+              </do_if>
+              <do_if value="$jwPrev != null and $jwPrev != $jwCarr.sector and $jwCarr.subordinates?">
+                <set_value name="$jwLeft" exact="0"/>
+                <do_for_each name="$jwSub" in="$jwCarr.subordinates">
+                  <do_if value="$jwSub.isoperational and not $jwSub.isunit and ($jwSub.isclass.ship_s or $jwSub.isclass.ship_m) and not $jwSub.dock and $jwSub.sector != $jwCarr.sector">
+                    <set_value name="$jwLeft" exact="$jwLeft + 1"/>
+                  </do_if>
+                </do_for_each>
+                <do_if value="$jwSub?"><remove_value name="$jwSub"/></do_if>
+                <do_if value="$jwLeft gt 0">
+                  <set_value name="$jwCapt" exact="if $jwCarr.pilot and $jwCarr.pilot.knownname? then $jwCarr.pilot.knownname else 'Commander'"/>
+                  <set_value name="$jwSeed" exact="if $jwCarr.pilot then ('' + $jwCarr.pilot.seed) else ''"/>
+                  <set_value name="$jwSec" exact="if $jwCarr.sector? and $jwCarr.sector.knownname? then $jwCarr.sector.knownname else ''"/>
+                  <raise_lua_event name="'AIChat.carrier_event'" param="'op=wings_abandoned|ship=' + $jwCarr.knownname + '|shipid=' + $jwCarr.idcode + '|capt=' + $jwCapt + '|seed=' + $jwSeed + '|left=' + $jwLeft + '|sector=' + $jwSec + '|t=' + (player.age / 1s)i"/>
+                  <remove_value name="$jwCapt"/>
+                  <remove_value name="$jwSeed"/>
+                  <remove_value name="$jwSec"/>
+                </do_if>
+                <remove_value name="$jwLeft"/>
+              </do_if>
+              <remove_value name="$jwPrev"/>
+            </do_if>
+            <remove_value name="$jwCarr"/>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+
+    <cue name="Ready" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_game_started/>
+          <event_game_loaded/>
+        </check_any>
+      </conditions>
+      <actions>
+        <do_if value="not State.$On?"><set_value name="State.$On" exact="1"/></do_if>
+        <do_if value="not State.$StandoffShare?"><set_value name="State.$StandoffShare" exact="70"/></do_if>
+        <do_if value="not State.$ReturnHull?"><set_value name="State.$ReturnHull" exact="50"/></do_if>
+        <do_if value="not State.$Predock?"><set_value name="State.$Predock" exact="1"/></do_if>
+        <do_if value="not State.$Tracked?"><set_value name="State.$Tracked" exact="table[]"/></do_if>
+        <do_if value="not State.$AlertAt?"><set_value name="State.$AlertAt" exact="table[]"/></do_if>
+        <do_if value="not State.$RtbCount?"><set_value name="State.$RtbCount" exact="table[]"/></do_if>
+        <do_if value="not State.$LossCount?"><set_value name="State.$LossCount" exact="table[]"/></do_if>
+        <do_if value="not State.$CleanSent?"><set_value name="State.$CleanSent" exact="table[]"/></do_if>
+        <do_if value="not State.$Carriers?"><create_group groupname="State.$Carriers"/></do_if>
+        <do_if value="not State.$CarrierWings?"><create_group groupname="State.$CarrierWings"/></do_if>
+        <debug_text text="'AIC CARRIER ready on=' + State.$On + ' share=' + State.$StandoffShare + ' hull=' + State.$ReturnHull + ' predock=' + State.$Predock" filter="general"/>
+      </actions>
+    </cue>
+
+    <cue name="Carrier_cfg" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'carrier_cfg_1'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'carrier_cfg_1'"/>
+          <event_ui_triggered screen="'ai_influence'" control="'carrier_cfg_0'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'carrier_cfg_0'"/>
+          <event_ui_triggered screen="'ai_influence'" control="'carrier_cfg'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'carrier_cfg'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$cfgNext" exact="if event.param2 == 'carrier_cfg_1' then 1 else if event.param2 == 'carrier_cfg_0' then 0 else if event.param3? and event.param3.$on? then (if event.param3.$on == 1 then 1 else 0) else -1"/>
+        <do_if value="$cfgNext ge 0">
+          <set_value name="State.$On" exact="$cfgNext"/>
+          <do_if value="State.$On == 0">
+            <do_if value="State.$Tracked?">
+              <!-- CLAUDE (Gemini offline) #167 review P2: OFF cancels every queued AICCarrierStandoff, not only the current order
+                   (a standoff behind a current MoveTo stayed in the queue with its tracking cleared) -->
+              <do_for_each name="$tc" in="State.$Tracked.keys.list">
+                <do_if value="$tc and $tc.exists and $tc.orders?">
+                  <do_for_each name="$tcO" in="$tc.orders">
+                    <do_if value="$tcO and $tcO.exists and $tcO.id == 'AICCarrierStandoff'">
+                      <run_actions ref="md.aic_order_priority.Order_cancel_when_clear"><param name="order" value="$tcO"/></run_actions>
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+              </do_for_each>
+            </do_if>
+            <set_value name="State.$Tracked" exact="table[]"/>
+            <set_value name="State.$RtbCount" exact="table[]"/>
+            <set_value name="State.$LossCount" exact="table[]"/>
+            <set_value name="State.$CleanSent" exact="table[]"/>
+            <do_if value="State.$Carriers?"><clear_group group="State.$Carriers"/></do_if>
+            <do_if value="State.$CarrierWings?"><clear_group group="State.$CarrierWings"/></do_if>
+          </do_if>
+          <debug_text text="'AIC CARRIER cfg on=' + State.$On" filter="general"/>
+        </do_if>
+      </actions>
+    </cue>
+
+    <cue name="Carrier_tenets" instantiate="true" namespace="this">
+      <conditions>
+        <event_object_signalled object="player.entity" param="'aic_rt'" param2="'carrier_tenets'"/>
+      </conditions>
+      <actions>
+        <do_if value="event.param3?">
+          <do_if value="event.param3.$share? and event.param3.$share gt 0">
+            <set_value name="State.$StandoffShare" exact="[[event.param3.$share, 40].max, 95].min"/>
+          </do_if>
+          <do_if value="event.param3.$hull? and event.param3.$hull gt 0">
+            <set_value name="State.$ReturnHull" exact="[[event.param3.$hull, 15].max, 80].min"/>
+          </do_if>
+          <do_if value="event.param3.$predock?">
+            <set_value name="State.$Predock" exact="if event.param3.$predock == 1 then 1 else 0"/>
+          </do_if>
+          <debug_text text="'AIC CARRIER tenets share=' + State.$StandoffShare + ' hull=' + State.$ReturnHull + ' predock=' + State.$Predock" filter="general"/>
+        </do_if>
+      </actions>
+    </cue>
+
+    <library name="Carrier_issue_standoff" purpose="run_actions">
+      <params>
+        <param name="ship"/>
+        <param name="target" default="null"/>
+        <param name="duration" default="0s"/>
+        <param name="leasetag" default="''"/>
+      </params>
+      <actions>
+        <do_if value="(if State.$On? then State.$On else 1) != 1">
+          <return value="table[$order = null, $why = 'Carrier standoff is turned OFF in SETTINGS > MILITARY > ORDERS.']"/>
+        </do_if>
+        <do_if value="not $ship or not $ship.exists or not $ship.isoperational or $ship.owner != faction.player or not $ship.pilot">
+          <return value="table[$order = null, $why = 'Ship unavailable or has no captain for carrier standoff.']"/>
+        </do_if>
+        <do_if value="$ship.type != shiptype.carrier and $ship.type != shiptype.expeditionary">
+          <return value="table[$order = null, $why = $ship.knownname + ' is not a carrier or expeditionary support ship.']"/>
+        </do_if>
+
+        <set_value name="$cShare" exact="if State.$StandoffShare? and State.$StandoffShare gt 0 then State.$StandoffShare else 70"/>
+        <set_value name="$cHull" exact="if State.$ReturnHull? and State.$ReturnHull gt 0 then State.$ReturnHull else (if md.ai_influence_backend.Toggles.$reliefhull? then md.ai_influence_backend.Toggles.$reliefhull else 50)"/>
+        <set_value name="$cPredock" exact="if not State.$Predock? or State.$Predock == 1 then true else false"/>
+        <set_value name="$cTarget" exact="if $target and $target.exists and $target.isoperational and $target != $ship then $target else if $ship.commander and $ship.commander.exists and $ship.commander != $ship then $ship.commander else null"/>
+
+        <create_order name="$ord" object="$ship" id="'AICCarrierStandoff'" immediate="true">
+          <param name="target" value="$cTarget"/>
+          <param name="standoffshare" value="$cShare"/>
+          <param name="returnhull" value="$cHull"/>
+          <param name="leashpct" value="120"/>
+          <param name="predock" value="$cPredock"/>
+          <param name="timeout" value="$duration"/>
+          <param name="leasetag" value="$leasetag"/>
+        </create_order>
+
+        <do_if value="@$ord.exists and $ord.object == $ship">
+          <do_if value="not State.$Tracked?"><set_value name="State.$Tracked" exact="table[]"/></do_if>
+          <set_value name="State.$Tracked.{$ship}" exact="table[$order = $ord, $since = player.age, $sec = $ship.sector]"/>
+          <set_value name="State.$RtbCount.{$ship}" exact="0"/>
+          <set_value name="State.$LossCount.{$ship}" exact="0"/>
+          <set_value name="State.$CleanSent.{$ship}" exact="0"/>
+          <add_to_group groupname="State.$Carriers" object="$ship"/>
+          <do_if value="$ship.subordinates?">
+            <do_for_each name="$sub" in="$ship.subordinates">
+              <do_if value="$sub.isoperational and not $sub.isunit and ($sub.isclass.ship_s or $sub.isclass.ship_m)">
+                <add_to_group groupname="State.$CarrierWings" object="$sub"/>
+              </do_if>
+            </do_for_each>
+          </do_if>
+          <set_value name="$hasTrader" exact="if @$ship.shiptrader.exists then 1 else 0"/>
+          <set_value name="$captName" exact="if $ship.pilot.knownname? then $ship.pilot.knownname else 'Commander'"/>
+          <set_value name="$secName" exact="if $ship.sector? and $ship.sector.knownname? then $ship.sector.knownname else ''"/>
+          <raise_lua_event name="'AIChat.carrier_event'" param="'op=standoff_on|ship=' + $ship.knownname + '|shipid=' + $ship.idcode + '|capt=' + $captName + '|seed=' + $ship.pilot.seed + '|share=' + $cShare + '|hull=' + $cHull + '|trader=' + $hasTrader + '|sector=' + $secName + '|t=' + (player.age / 1s)i"/>
+          <return value="table[$order = $ord, $why = '']"/>
+        </do_if>
+
+        <return value="table[$order = null, $why = $ship.knownname + ' could not accept the carrier standoff order.']"/>
+      </actions>
+    </library>
+
+    <library name="Carrier_issue_recall" purpose="run_actions">
+      <params>
+        <param name="ship"/>
+        <param name="duration" default="15min"/>
+      </params>
+      <actions>
+        <do_if value="(if State.$On? then State.$On else 1) != 1">
+          <return value="table[$order = null, $why = 'Carrier standoff is turned OFF in SETTINGS > MILITARY > ORDERS.']"/>
+        </do_if>
+        <do_if value="not $ship or not $ship.exists or not $ship.isoperational or $ship.owner != faction.player or not $ship.pilot">
+          <return value="table[$order = null, $why = 'Carrier unavailable or has no captain for wing recall.']"/>
+        </do_if>
+        <do_if value="not $ship.subordinates? or $ship.subordinates.count lt 1">
+          <return value="table[$order = null, $why = $ship.knownname + ' has no wing craft to recall.']"/>
+        </do_if>
+
+        <create_order name="$ord" object="$ship" id="'AICCarrierRecall'" immediate="true">
+          <param name="timeout" value="$duration"/>
+          <param name="waitdock" value="10min"/>
+          <param name="releaseonmove" value="true"/>
+        </create_order>
+
+        <do_if value="@$ord.exists and $ord.object == $ship">
+          <set_value name="$captName" exact="if $ship.pilot.knownname? then $ship.pilot.knownname else 'Commander'"/>
+          <set_value name="$secName" exact="if $ship.sector? and $ship.sector.knownname? then $ship.sector.knownname else ''"/>
+          <raise_lua_event name="'AIChat.carrier_event'" param="'op=recall_on|ship=' + $ship.knownname + '|shipid=' + $ship.idcode + '|capt=' + $captName + '|seed=' + $ship.pilot.seed + '|wings=' + $ship.subordinates.count + '|sector=' + $secName + '|t=' + (player.age / 1s)i"/>
+          <return value="table[$order = $ord, $why = '']"/>
+        </do_if>
+
+        <return value="table[$order = null, $why = $ship.knownname + ' could not start wing recall.']"/>
+      </actions>
+    </library>
+
+    <cue name="Carrier_under_fire" instantiate="true" namespace="this">
+      <conditions>
+        <event_object_signalled object="player.entity" param="'aic_carrier_under_fire'"/>
+      </conditions>
+      <actions>
+        <do_if value="(if State.$On? then State.$On else 1) == 1 and event.param2? and event.param2.count ge 2">
+          <set_value name="$carrier" exact="event.param2.{1}"/>
+          <set_value name="$attacker" exact="event.param2.{2}"/>
+          <set_value name="$fallback" exact="if event.param2.count ge 3 then event.param2.{3} else null"/>
+          <do_if value="$carrier and $carrier.exists and $carrier.isoperational and $carrier.owner == faction.player and $carrier.pilot">
+            <set_value name="$lastAt" exact="if State.$AlertAt? and State.$AlertAt.{$carrier}? then State.$AlertAt.{$carrier} else -1000s"/>
+            <do_if value="player.age ge $lastAt + 90s">
+              <set_value name="State.$AlertAt.{$carrier}" exact="player.age"/>
+              <set_value name="$atkName" exact="if $attacker and $attacker.exists and $attacker.knownname? then $attacker.knownname else 'hostile heavy fire'"/>
+              <set_value name="$fbName" exact="if $fallback and $fallback.exists and $fallback.knownname? then $fallback.knownname else ''"/>
+              <set_value name="$secName" exact="if $carrier.sector? and $carrier.sector.knownname? then $carrier.sector.knownname else ''"/>
+              <set_value name="$det" exact="'Under heavy fire from ' + $atkName + '; scrambling fighters and falling back' + (if $fbName != '' then (' toward ' + $fbName) else ' to standoff range')"/>
+              <run_actions ref="md.ai_influence_combat.Officer_report">
+                <param name="cmdr" value="$carrier"/>
+                <param name="ship" value="$carrier"/>
+                <param name="kind" value="'contact'"/>
+                <param name="detail" value="$det"/>
+                <param name="direct" value="1"/>
+              </run_actions>
+              <raise_lua_event name="'AIChat.carrier_event'" param="'op=under_fire|ship=' + $carrier.knownname + '|shipid=' + $carrier.idcode + '|capt=' + $carrier.pilot.knownname + '|seed=' + $carrier.pilot.seed + '|atk=' + $atkName + '|fb=' + $fbName + '|sector=' + $secName + '|t=' + (player.age / 1s)i"/>
+            </do_if>
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+
+    <cue name="Carrier_wing_rtb" instantiate="true" namespace="this">
+      <conditions>
+        <event_object_signalled object="player.entity" param="'aic_carrier_wing_rtb'"/>
+      </conditions>
+      <actions>
+        <do_if value="(if State.$On? then State.$On else 1) == 1 and event.param2? and event.param2.count ge 7">
+          <set_value name="$carrier" exact="event.param2.{1}"/>
+          <set_value name="$wing" exact="event.param2.{2}"/>
+          <set_value name="$tier" exact="event.param2.{3}"/>
+          <set_value name="$hull" exact="event.param2.{4}"/>
+          <set_value name="$pilotSk" exact="event.param2.{5}"/>
+          <set_value name="$cmdBonus" exact="event.param2.{6}"/>
+          <set_value name="$hasTrader" exact="event.param2.{7}"/>
+          <do_if value="$carrier and $carrier.exists and $wing and $wing.exists and $carrier.owner == faction.player">
+            <do_if value="not State.$RtbCount?"><set_value name="State.$RtbCount" exact="table[]"/></do_if>
+            <set_value name="State.$RtbCount.{$carrier}" exact="(if State.$RtbCount.{$carrier}? then State.$RtbCount.{$carrier} else 0) + 1"/>
+            <set_value name="$captName" exact="if $carrier.pilot and $carrier.pilot.knownname? then $carrier.pilot.knownname else 'Commander'"/>
+            <set_value name="$captSeed" exact="if $carrier.pilot then ('' + $carrier.pilot.seed) else ''"/>
+            <set_value name="$secName" exact="if $carrier.sector? and $carrier.sector.knownname? then $carrier.sector.knownname else ''"/>
+            <set_value name="$opName" exact="if $hasTrader == 1 then 'wing_rtb' else 'no_shiptrader'"/>
+            <raise_lua_event name="'AIChat.carrier_event'" param="'op=' + $opName + '|ship=' + $carrier.knownname + '|shipid=' + $carrier.idcode + '|capt=' + $captName + '|seed=' + $captSeed + '|wing=' + $wing.knownname + '|wingid=' + $wing.idcode + '|tier=' + $tier + '|hull=' + ($hull)i + '|pskill=' + ($pilotSk)i + '|cbonus=' + ($cmdBonus)i + '|trader=' + $hasTrader + '|sector=' + $secName + '|t=' + (player.age / 1s)i"/>
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

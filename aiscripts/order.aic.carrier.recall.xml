@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<aiscript name="order.aic.carrier.recall" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="aiscripts.xsd" priority="5">
+  <!-- SPEC-CARRIER-STANDOFF-1 (GEMINI): recall carrier S/M wing craft into carrier external/internal storage docks
+       and hold them aboard until released by timeout, next order/jump, or release signal.
+       Skips already-docked/parked ships and safely cancels nested $o.$dockorder before $o on release/abort. -->
+  <order id="AICCarrierRecall" name="{1041, 221}" description="{1041, 222}" category="internal" allowinloop="false">
+    <params>
+      <param name="timeout" type="time" default="0s" infinitevalue="0s" text="{1041, 10034}" advanced="true" comment="Hold duration once wings are recalled (0s = hold until released)">
+        <input_param name="min" value="0s"/>
+        <input_param name="max" value="24h"/>
+        <input_param name="step" value="30s"/>
+      </param>
+      <param name="waitdock" type="time" default="10min" text="{1041, 10061}" advanced="true" comment="Max wait time for recalled wings to finish docking">
+        <input_param name="min" value="30s"/>
+        <input_param name="max" value="1h"/>
+        <input_param name="step" value="30s"/>
+      </param>
+      <param name="releaseonmove" type="bool" default="true" text="{1041, 10086}" advanced="true" comment="Release hold when order ends or aic_carrier_release fires"/>
+    </params>
+    <requires>
+      <match shiptype="shiptype.lasertower" negate="true"/>
+      <match class="class.spacesuit" negate="true"/>
+    </requires>
+  </order>
+  <interrupts>
+    <handler ref="SectorChangeHandler"/>
+    <handler ref="TideHandler"/>
+    <handler>
+      <conditions>
+        <event_object_signalled object="this.ship" param="'aic_carrier_release'"/>
+      </conditions>
+      <actions>
+        <abort_called_scripts resume="release"/>
+      </actions>
+    </handler>
+  </interrupts>
+  <attention min="unknown">
+    <actions>
+      <set_value name="$myOrder" exact="this.ship.order"/>
+      <set_command_action commandaction="commandaction.waitingdrones"/>
+
+      <do_if value="not this.ship.exists or not this.ship.isoperational or this.ship.subordinates.count lt 1">
+        <resume label="release"/>
+      </do_if>
+
+      <find_dockingbay name="$sdocks" object="this.ship" multiple="true">
+        <match_dock size="tag.dock_s" free="true"/>
+      </find_dockingbay>
+      <find_dockingbay name="$mdocks" object="this.ship" multiple="true">
+        <match_dock size="tag.dock_m" free="true"/>
+      </find_dockingbay>
+
+      <set_value name="$storS" exact="0"/>
+      <set_value name="$storM" exact="0"/>
+      <do_if value="this.ship.type == shiptype.carrier or this.ship.type == shiptype.expeditionary">
+        <find_dockingbay name="$sdocksInt" object="this.ship" multiple="true">
+          <match_dock size="tag.dock_s" free="true" storage="true"/>
+        </find_dockingbay>
+        <do_all exact="$sdocksInt.count" counter="$i">
+          <set_value name="$storS" exact="$storS + $sdocksInt.{$i}.shipstorage.free"/>
+        </do_all>
+        <do_if value="$storS gt 0">
+          <set_value name="$storS" exact="$storS - 1"/>
+        </do_if>
+        <find_dockingbay name="$mdocksInt" object="this.ship" multiple="true">
+          <match_dock size="tag.dock_m" free="true" storage="true"/>
+        </find_dockingbay>
+        <do_all exact="$mdocksInt.count" counter="$i">
+          <set_value name="$storM" exact="$storM + $mdocksInt.{$i}.shipstorage.free"/>
+        </do_all>
+      </do_if>
+
+      <set_value name="$freeS" exact="$sdocks.count + $storS"/>
+      <set_value name="$freeM" exact="$mdocks.count + $storM"/>
+      <create_list name="$recalled"/>
+
+      <do_for_each name="$sub" in="this.ship.subordinates">
+        <do_if value="$sub.isoperational and not $sub.isunit and $sub != player.occupiedship and not $sub.dock and this.ship.dockingallowed.{$sub} and (@$sub.order.state != orderstate.critical)">
+          <set_value name="$take" exact="false"/>
+          <do_if value="$sub.isclass.ship_s and $freeS gt 0">
+            <set_value name="$freeS" exact="$freeS - 1"/>
+            <set_value name="$take" exact="true"/>
+          </do_if>
+          <do_elseif value="$sub.isclass.ship_m and $freeM gt 0">
+            <set_value name="$freeM" exact="$freeM - 1"/>
+            <set_value name="$take" exact="true"/>
+          </do_elseif>
+          <do_if value="$take">
+            <create_order name="$dw" object="$sub" id="'DockAndWait'" immediate="true">
+              <param name="destination" value="this.ship"/>
+              <param name="timeout" value="0s"/>
+              <param name="releasesignal" value="['aic_carrier_release', this.ship]"/>
+            </create_order>
+            <do_if value="@$dw.exists">
+              <append_to_list name="$recalled" exact="$dw"/>
+            </do_if>
+          </do_if>
+        </do_if>
+      </do_for_each>
+
+      <set_value name="this.$aicRecalledOrders" exact="$recalled"/>
+      <set_value name="$dockDeadline" exact="player.age + $waitdock"/>
+      <set_value name="$holdUntil" exact="null"/>
+
+      <do_while value="this.ship.order == $myOrder and this.ship.isoperational">
+        <do_if value="global.$aicPerfBisectAiUntil? and player.age lt global.$aicPerfBisectAiUntil">
+          <wait exact="[global.$aicPerfBisectAiUntil - player.age, 15s].min"/>
+          <continue/>
+        </do_if>
+        <set_value name="$allDocked" exact="true"/>
+        <do_for_each name="$ro" in="$recalled">
+          <!-- Check ship containment via component.hascontext (ship.dock is a dockingbay, not this.ship; covers pads + internal storage) -->
+          <set_value name="$roShip" exact="if @$ro.exists then $ro.object else null"/>
+          <do_if value="@$roShip.exists and $roShip.isoperational and not $roShip.hascontext.{this.ship}">
+            <set_value name="$allDocked" exact="false"/>
+            <break/>
+          </do_if>
+        </do_for_each>
+        <do_if value="$allDocked or player.age ge $dockDeadline">
+          <do_if value="$timeout le 0s">
+            <set_order_syncpoint_reached order="$myOrder"/>
+          </do_if>
+          <do_elseif value="$holdUntil == null">
+            <set_value name="$holdUntil" exact="player.age + $timeout"/>
+          </do_elseif>
+          <do_if value="$holdUntil != null and player.age ge $holdUntil">
+            <resume label="release"/>
+          </do_if>
+        </do_if>
+        <wait exact="2s"/>
+      </do_while>
+
+      <label name="release"/>
+      <do_if value="this.$aicRecalledOrders?">
+        <do_for_each name="$o" in="this.$aicRecalledOrders">
+          <do_if value="@$o.exists">
+            <do_if value="@$o.$dockorder.exists and @$o.$dockorder.state != orderstate.critical and not @$o.object.zone.isclass.highway">
+              <cancel_order order="$o.$dockorder"/>
+            </do_if>
+            <do_if value="@$o.object.exists">
+              <signal_objects object="$o.object" param="'aic_carrier_release'" param2="this.ship"/>
+            </do_if>
+            <do_if value="$o.exists and @$o.state != orderstate.critical and not @$o.object.zone.isclass.highway">
+              <cancel_order order="$o"/>
+            </do_if>
+          </do_if>
+        </do_for_each>
+        <remove_value name="this.$aicRecalledOrders"/>
+      </do_if>
+    </actions>
+  </attention>
+  <on_abort>
+    <do_if value="this.$aicRecalledOrders?">
+      <do_for_each name="$o" in="this.$aicRecalledOrders">
+        <do_if value="@$o.exists">
+          <do_if value="@$o.$dockorder.exists and @$o.$dockorder.state != orderstate.critical and not @$o.object.zone.isclass.highway">
+            <cancel_order order="$o.$dockorder"/>
+          </do_if>
+          <do_if value="@$o.object.exists">
+            <signal_objects object="$o.object" param="'aic_carrier_release'" param2="this.ship"/>
+          </do_if>
+          <do_if value="$o.exists and @$o.state != orderstate.critical and not @$o.object.zone.isclass.highway">
+            <cancel_order order="$o"/>
+          </do_if>
+        </do_if>
+      </do_for_each>
+      <remove_value name="this.$aicRecalledOrders"/>
+    </do_if>
+  </on_abort>
+</aiscript>

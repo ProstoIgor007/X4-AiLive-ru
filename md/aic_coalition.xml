@@ -1,0 +1,247 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_coalition" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- GEMINI SPEC-COALITION-1 S0 (#173): slow Pattern-1 1-faction/s spread power census across
+       player, active AI realms, xenon and khaak. Zero finds when p_coalitionMode == 0 (OFF).
+       S0 only: emits deterministic faction census rows to Lua; zero relation/war/envoy/LLM side-effects. -->
+  <cues>
+    <cue name="State" namespace="this">
+      <actions>
+        <!-- Mode: 2 = EVERYONE (default), 1 = AI REALMS ONLY, 0 = OFF -->
+        <set_value name="$Mode" exact="2"/>
+        <set_value name="$On" exact="1"/>
+        <set_value name="$Gen" exact="0"/>
+        <set_value name="$Busy" exact="0"/>
+        <set_value name="$Since" exact="0s"/>
+        <set_value name="$Queue" exact="[]"/>
+        <set_value name="$DoneCount" exact="0"/>
+        <debug_text text="'AIC COALITION ready (mode=' + $Mode + ')'" filter="general"/>
+      </actions>
+      <cues>
+        <cue name="On_load" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_game_loaded/>
+              <event_game_started/>
+            </check_any>
+          </conditions>
+          <delay exact="149s"/>
+          <actions>
+            <do_if value="not $Mode?"><set_value name="$Mode" exact="2"/></do_if>
+            <set_value name="$On" exact="if $Mode == 0 then 0 else 1"/>
+            <!-- Clear any in-flight spread state saved mid-pass so reload never hangs on Busy=1 -->
+            <set_value name="$Busy" exact="0"/>
+            <set_value name="$Queue" exact="[]"/>
+            <set_value name="$DoneCount" exact="0"/>
+            <raise_lua_event name="'AIChat.coalition_md_ready'" param="'mode=' + $Mode + '|busy=0|t=' + (player.age / 1s)i"/>
+            <do_if value="$On == 1">
+              <signal_cue cue="Coalition_start"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Coalition_cfg" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'coalition_cfg'"/>
+          </conditions>
+          <actions>
+            <set_value name="$cm" exact="if event.param3? and event.param3.$mode? then (event.param3.$mode)i else 2"/>
+            <do_if value="$cm lt 0"><set_value name="$cm" exact="0"/></do_if>
+            <do_if value="$cm gt 2"><set_value name="$cm" exact="2"/></do_if>
+            <set_value name="$Mode" exact="$cm"/>
+            <set_value name="$On" exact="if $Mode == 0 then 0 else 1"/>
+            <do_if value="$On == 0">
+              <set_value name="$Queue" exact="[]"/>
+              <set_value name="$Busy" exact="0"/>
+              <set_value name="$DoneCount" exact="0"/>
+              <debug_text text="'AIC COALITION paused - mode OFF'" filter="general"/>
+            </do_if>
+            <do_else>
+              <debug_text text="'AIC COALITION configured mode=' + $Mode" filter="general"/>
+              <do_if value="not $Busy? or $Busy == 0">
+                <signal_cue cue="Coalition_start"/>
+              </do_if>
+            </do_else>
+            <remove_value name="$cm"/>
+          </actions>
+        </cue>
+
+        <cue name="Coalition_req" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'coalition_sync'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'coalition_sync'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not $Mode?"><set_value name="$Mode" exact="2"/></do_if>
+            <set_value name="$On" exact="if $Mode == 0 then 0 else 1"/>
+            <raise_lua_event name="'AIChat.coalition_md_ready'" param="'mode=' + $Mode + '|busy=' + (if $Busy? then $Busy else 0) + '|t=' + (player.age / 1s)i"/>
+            <do_if value="$On == 1">
+              <signal_cue cue="Coalition_start"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Coalition_tick" instantiate="true" checkinterval="4h" checktime="player.age + 283s">
+          <conditions>
+            <check_value value="not $On? or $On == 1"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$coalition == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <signal_cue cue="Coalition_start"/>
+          </actions>
+        </cue>
+
+        <cue name="Coalition_start" instantiate="true">
+          <conditions>
+            <event_cue_signalled/>
+            <check_value value="(not $On? or $On == 1) and (not $Mode? or $Mode gt 0) and (not $Busy? or $Busy == 0 or not $Since? or player.age gt $Since + 300s)"/>
+          </conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfBisect == 1 and md.ai_influence_chat.Chat_boot.$perfBisectUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfBisectUntil">
+              <debug_text text="'AIC PERF BISECT deferred Coalition_start until ' + (md.ai_influence_chat.Chat_boot.$perfBisectUntil / 1s)i" filter="general"/>
+              <signal_cue cue="Coalition_bisect_wait" check="false"/>
+            </do_if>
+            <do_elseif value="@md.ai_influence_chat.Chat_boot.$perfGroups.$coalition == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil">
+              <debug_text text="'AIC PERF BISECT[coalition] deferred Coalition_start until ' + (md.ai_influence_chat.Chat_boot.$perfGroupUntil / 1s)i" filter="general"/>
+              <signal_cue cue="Coalition_bisect_wait" check="false"/>
+            </do_elseif>
+            <do_else>
+            <do_if value="not $Mode?"><set_value name="$Mode" exact="2"/></do_if>
+            <set_value name="$On" exact="if $Mode == 0 then 0 else 1"/>
+            <set_value name="$Candidates" exact="['player', 'argon', 'antigone', 'teladi', 'ministry', 'paranid', 'holyorder', 'holyorderfanatic', 'trinity', 'split', 'freesplit', 'fallensplit', 'boron', 'terran', 'pioneers', 'hatikvah', 'alliance', 'scaleplate', 'buccaneers', 'loanshark', 'scavenger', 'yaki', 'kaori', 'xenon', 'khaak']"/>
+            <set_value name="$q" exact="[]"/>
+            <do_for_each name="$fid" in="$Candidates">
+              <do_if value="$fid == 'player'">
+                <do_if value="$q.indexof.{'player'} == 0">
+                  <append_to_list name="$q" exact="'player'"/>
+                </do_if>
+              </do_if>
+              <do_elseif value="faction.{$fid}? and faction.{$fid}.isactive and faction.{$fid} != faction.ownerless">
+                <do_if value="$q.indexof.{$fid} == 0">
+                  <append_to_list name="$q" exact="$fid"/>
+                </do_if>
+              </do_elseif>
+            </do_for_each>
+            <remove_value name="$Candidates"/>
+
+            <set_value name="$Gen" exact="(if $Gen? then $Gen else 0) + 1"/>
+            <set_value name="$Queue" exact="$q"/>
+            <set_value name="$DoneCount" exact="0"/>
+            <remove_value name="$q"/>
+
+            <raise_lua_event name="'AIChat.coalition_power_begin'" param="'gen=' + $Gen + '|total=' + $Queue.count + '|mode=' + $Mode + '|t=' + (player.age / 1s)i"/>
+            <do_if value="$Queue.count gt 0">
+              <set_value name="$Busy" exact="1"/>
+              <set_value name="$Since" exact="player.age"/>
+              <signal_cue cue="Coalition_step"/>
+            </do_if>
+            <do_else>
+              <set_value name="$Busy" exact="0"/>
+              <raise_lua_event name="'AIChat.coalition_power_done'" param="'gen=' + $Gen + '|count=0|t=' + (player.age / 1s)i"/>
+            </do_else>
+            </do_else>
+          </actions>
+        </cue>
+
+        <!-- Pattern-1 spread: measure one faction's M/L/XL warships, sectors and stations per second -->
+        <cue name="Coalition_step" instantiate="true">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <delay exact="1s"/>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfCounts.$Coalition_step" exact="(if md.ai_influence_chat.Chat_boot.$perfCounts.$Coalition_step? then md.ai_influence_chat.Chat_boot.$perfCounts.$Coalition_step else 0) + 1"/>
+            </do_if>
+            <do_if value="(not $On? or $On == 0) or ($Mode? and $Mode == 0)">
+              <set_value name="$Queue" exact="[]"/>
+              <set_value name="$Busy" exact="0"/>
+              <set_value name="$DoneCount" exact="0"/>
+            </do_if>
+            <do_elseif value="$Queue? and $Queue.count gt 0">
+              <set_value name="$fid" exact="$Queue.{1}"/>
+              <remove_from_list name="$Queue" exact="$fid"/>
+              <set_value name="$cf" exact="if $fid == 'player' then faction.player else (if faction.{$fid}? then faction.{$fid} else null)"/>
+              <do_if value="$cf != null and ($fid == 'player' or ($cf.isactive and $cf != faction.ownerless))">
+                <find_ship name="$coShips" space="player.galaxy" owner="$cf" class="[class.ship_xl, class.ship_l, class.ship_m]" primarypurpose="purpose.fight" checkoperational="true" masstraffic="false" multiple="true"/>
+                <set_value name="$coXl" exact="0"/>
+                <set_value name="$coL" exact="0"/>
+                <set_value name="$coM" exact="0"/>
+                <do_for_each name="$sh" in="$coShips">
+                  <do_if value="$sh.exists">
+                    <do_if value="$sh.isclass.ship_xl"><set_value name="$coXl" exact="$coXl + 1"/></do_if>
+                    <do_elseif value="$sh.isclass.ship_l"><set_value name="$coL" exact="$coL + 1"/></do_elseif>
+                    <do_elseif value="$sh.isclass.ship_m"><set_value name="$coM" exact="$coM + 1"/></do_elseif>
+                  </do_if>
+                </do_for_each>
+                <find_sector name="$coSecs" space="player.galaxy" owner="$cf" multiple="true"/>
+                <find_station name="$coStns" space="player.galaxy" owner="$cf" checkoperational="true" multiple="true"/>
+
+                <set_value name="$secKnown" exact="if $fid == 'player' then 1 else 0"/>
+                <do_if value="$secKnown == 0">
+                  <do_for_each name="$cs" in="$coSecs">
+                    <do_if value="$cs.exists and $cs.isknown">
+                      <set_value name="$secKnown" exact="1"/>
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+                <do_if value="$secKnown == 0">
+                  <do_for_each name="$cst" in="$coStns">
+                    <do_if value="$cst.exists and $cst.isknown">
+                      <set_value name="$secKnown" exact="1"/>
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+
+                <set_value name="$coUnit" exact="if ($fid == 'xenon' or $fid == 'khaak') then 1 else 0"/>
+                <set_value name="$DoneCount" exact="(if $DoneCount? then $DoneCount else 0) + 1"/>
+                <raise_lua_event name="'AIChat.coalition_power_row'" param="'gen=' + $Gen + '|fac=' + $fid + '|xl=' + $coXl + '|l=' + $coL + '|m=' + $coM + '|sec=' + $coSecs.count + '|stn=' + $coStns.count + '|known=' + $secKnown + '|uniting=' + $coUnit + '|t=' + (player.age / 1s)i"/>
+
+                <remove_value name="$coShips"/>
+                <remove_value name="$coXl"/>
+                <remove_value name="$coL"/>
+                <remove_value name="$coM"/>
+                <remove_value name="$coSecs"/>
+                <remove_value name="$coStns"/>
+                <remove_value name="$secKnown"/>
+                <remove_value name="$coUnit"/>
+              </do_if>
+              <remove_value name="$fid"/>
+              <remove_value name="$cf"/>
+
+              <do_if value="$Queue.count gt 0">
+                <signal_cue cue="static"/>
+              </do_if>
+              <do_else>
+                <set_value name="$Busy" exact="0"/>
+                <raise_lua_event name="'AIChat.coalition_power_done'" param="'gen=' + $Gen + '|count=' + (if $DoneCount? then $DoneCount else 0) + '|t=' + (player.age / 1s)i"/>
+              </do_else>
+            </do_elseif>
+            <do_else>
+              <set_value name="$Busy" exact="0"/>
+              <raise_lua_event name="'AIChat.coalition_power_done'" param="'gen=' + (if $Gen? then $Gen else 0) + '|count=' + (if $DoneCount? then $DoneCount else 0) + '|t=' + (player.age / 1s)i"/>
+            </do_else>
+          </actions>
+        </cue>
+        <cue name="Coalition_bisect_wait">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <cues>
+            <cue name="Coalition_bisect_fire" checkinterval="15s">
+              <conditions>
+                <check_value value="@md.ai_influence_chat.Chat_boot.$perfBisect != 1 or not md.ai_influence_chat.Chat_boot.$perfBisectUntil? or player.age ge md.ai_influence_chat.Chat_boot.$perfBisectUntil"/>
+                <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$coalition == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+              </conditions>
+              <actions>
+                <reset_cue cue="Coalition_bisect_wait"/>
+                <signal_cue cue="Coalition_start" check="false"/>
+              </actions>
+            </cue>
+          </cues>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

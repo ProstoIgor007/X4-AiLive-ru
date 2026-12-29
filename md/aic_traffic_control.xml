@@ -1,0 +1,1096 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_traffic_control" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- TRAFFIC-CONTROL-1 S1b: directed intercept dispatch, vanilla halt capture, real cargo/inventory/crew scan,
+       target flee/fight + pursuit, real cargo confiscation (drop_cargo), and clamped diplomatic relation consequences.
+       OFF by default ($Mode = 0, player.entity.$aicTrafficOn = 0) until Lua/settings enable WHEN ORDERED or GOVERNORS DECIDE. -->
+  <cues>
+    <!-- TRAFFIC-CONTROL-1 (#149 r3): restore detached subordinate commander/assignment (or standalone ProtectShip) once intercept/pursuit finishes or cancels. -->
+    <library name="Traffic_restore_patrol" purpose="run_actions">
+      <params>
+        <param name="patrol"/>
+        <param name="force" default="false"/>
+        <param name="finishing" default="false"/>
+      </params>
+      <actions>
+        <set_value name="$T" exact="md.aic_traffic_control.Traffic"/>
+        <do_if value="not $T.$Custody? or not $patrol or not $patrol.exists">
+          <return value="0"/>
+        </do_if>
+        <set_value name="$ckey" exact="'$' + $patrol.idcode"/>
+        <do_if value="not $T.$Custody.{$ckey}?">
+          <return value="0"/>
+        </do_if>
+        <set_value name="$c" exact="$T.$Custody.{$ckey}"/>
+        <do_if value="not $force and $patrol.isoperational and (@$patrol.order.id == 'Attack' or (not $finishing and @$patrol.order.id == 'AICTrafficIntercept'))">
+          <return value="0"/>
+        </do_if>
+        <do_if value="not $patrol.isoperational or $patrol.owner != faction.player or $patrol == player.occupiedship">
+          <remove_value name="$T.$Custody.{$ckey}"/>
+          <return value="0"/>
+        </do_if>
+        <do_if value="$c.$cmd? and $c.$cmd and $c.$cmd.exists and $c.$cmd.isoperational and $c.$cmd.owner == faction.player">
+          <do_if value="$patrol.commander == $c.$cmd and (not $c.$asn or $patrol.assignment == $c.$asn)">
+            <remove_value name="$T.$Custody.{$ckey}"/>
+            <return value="1"/>
+          </do_if>
+          <do_elseif value="$patrol.commander and $patrol.commander.exists and $patrol.commander != $c.$cmd">
+            <remove_value name="$T.$Custody.{$ckey}"/>
+            <run_actions ref="md.ai_influence_chat.Task_force_notice">
+              <param name="reporter" value="$c.$cmd"/>
+              <param name="seed" value="if $c.$seed? then $c.$seed else ''"/>
+              <param name="title" value="'TASK FORCE ENDS - ' + $patrol.knownname + ' ' + $patrol.idcode"/>
+              <param name="body" value="$patrol.knownname + ' ' + $patrol.idcode + ' remains under its later assignment after the traffic intercept.'"/>
+              <param name="cship" value="$patrol"/>
+            </run_actions>
+            <return value="0"/>
+          </do_elseif>
+          <do_else>
+            <do_if value="$c.$asn">
+              <set_object_commander object="$patrol" commander="$c.$cmd" assignment="$c.$asn"/>
+            </do_if>
+            <do_else>
+              <set_object_commander object="$patrol" commander="$c.$cmd"/>
+            </do_else>
+            <set_value name="$okR" exact="$patrol.commander == $c.$cmd and (not $c.$asn or $patrol.assignment == $c.$asn)"/>
+            <do_if value="$okR">
+              <remove_value name="$T.$Custody.{$ckey}"/>
+              <do_if value="$c.$prot? and $c.$prot and $c.$prot.exists and $c.$prot.isoperational and @$patrol.order.id != 'ProtectShip' and @$patrol.defaultorder.id != 'ProtectShip' and @$patrol.order.id != 'Attack'">
+                <do_if value="$finishing">
+                  <create_order object="$patrol" id="'ProtectShip'">
+                    <param name="target" value="$c.$prot"/>
+                  </create_order>
+                </do_if>
+                <do_else>
+                  <create_order object="$patrol" id="'ProtectShip'" immediate="true">
+                    <param name="target" value="$c.$prot"/>
+                  </create_order>
+                </do_else>
+              </do_if>
+              <run_actions ref="md.ai_influence_chat.Task_force_notice">
+                <param name="reporter" value="$c.$cmd"/>
+                <param name="seed" value="if $c.$seed? then $c.$seed else ''"/>
+                <param name="title" value="'TASK FORCE ENDS - ' + $patrol.knownname + ' ' + $patrol.idcode"/>
+                <param name="body" value="'The traffic intercept has ended: ' + $patrol.knownname + ' ' + $patrol.idcode + ' has rejoined the wing of ' + $c.$cmd.knownname + ' ' + $c.$cmd.idcode + '.'"/>
+                <param name="cship" value="$patrol"/>
+              </run_actions>
+              <debug_text text="'AIC TRAFFIC restored ' + $patrol.idcode + ' to=' + $c.$cmd.idcode + ' asn=' + (if $patrol.assignment then '' + $patrol.assignment else 'none') + ' now=' + (if @$patrol.order.id then $patrol.order.id else 'none')" filter="general"/>
+              <return value="1"/>
+            </do_if>
+            <do_if value="not $c.$unconfirmed?">
+              <set_value name="$c.$unconfirmed" exact="true"/>
+              <run_actions ref="md.ai_influence_chat.Task_force_notice">
+                <param name="reporter" value="$c.$cmd"/>
+                <param name="seed" value="if $c.$seed? then $c.$seed else ''"/>
+                <param name="title" value="'RETURN TO WING NOT CONFIRMED - ' + $patrol.knownname"/>
+                <param name="body" value="$patrol.knownname + ' has ended its traffic intercept, but its return to its former wing is not confirmed. Its saved assignment is retained for another attempt.'"/>
+                <param name="cship" value="$patrol"/>
+              </run_actions>
+            </do_if>
+            <debug_text text="'AIC TRAFFIC restore pending for ' + $patrol.idcode + ' to=' + $c.$cmd.idcode" filter="general"/>
+            <return value="0"/>
+          </do_else>
+        </do_if>
+        <do_elseif value="$c.$cmd? and $c.$cmd">
+          <remove_value name="$T.$Custody.{$ckey}"/>
+          <run_actions ref="md.ai_influence_chat.Task_force_notice">
+            <param name="reporter" value="$c.$cmd"/>
+            <param name="seed" value="if $c.$seed? then $c.$seed else ''"/>
+            <param name="title" value="'TASK FORCE ENDS - ' + $patrol.knownname + ' ' + $patrol.idcode"/>
+            <param name="body" value="$patrol.knownname + ' ' + $patrol.idcode + ' remains where it is: its former command is no longer available.'"/>
+            <param name="cship" value="$patrol"/>
+          </run_actions>
+          <return value="0"/>
+        </do_elseif>
+        <do_elseif value="$c.$prot? and $c.$prot and $c.$prot.exists and $c.$prot.isoperational and not @$patrol.commander.exists">
+          <do_if value="@$patrol.order.id != 'ProtectShip' and @$patrol.defaultorder.id != 'ProtectShip'">
+            <create_order object="$patrol" id="'ProtectShip'" default="true">
+              <param name="target" value="$c.$prot"/>
+            </create_order>
+          </do_if>
+          <remove_value name="$T.$Custody.{$ckey}"/>
+          <debug_text text="'AIC TRAFFIC restored ProtectShip on ' + $patrol.idcode + ' -> ' + $c.$prot.idcode" filter="general"/>
+          <return value="1"/>
+        </do_elseif>
+        <do_else>
+          <remove_value name="$T.$Custody.{$ckey}"/>
+          <return value="0"/>
+        </do_else>
+      </actions>
+    </library>
+
+    <cue name="Traffic" namespace="this">
+      <actions>
+        <set_value name="$Mode" exact="0"/>
+        <set_value name="$Talk" exact="1"/>
+        <set_value name="$Listen" exact="1"/>
+        <set_value name="$Seq" exact="0"/>
+        <set_value name="$ReqSeq" exact="0"/>
+        <set_value name="$Active" exact="table[]"/>
+        <set_value name="$Pending" exact="table[]"/>
+        <set_value name="$SeenStop" exact="table[]"/>
+        <set_value name="$Reqs" exact="table[]"/>
+        <set_value name="$Custody" exact="table[]"/>
+        <set_value name="$GovBusy" exact="0"/>
+        <set_value name="$GovSince" exact="0s"/>
+        <set_value name="$GovQueue" exact="[]"/>
+        <create_group groupname="$WatchGrp"/>
+        <do_if value="player.entity">
+          <set_value name="player.entity.$aicTrafficOn" exact="0"/>
+        </do_if>
+        <debug_text text="'AIC TRAFFIC ready mode=' + $Mode" filter="general"/>
+      </actions>
+      <cues>
+        <cue name="Ready" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_game_started/>
+              <event_game_loaded/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not md.aic_traffic_control.Traffic.$Mode?">
+              <set_value name="md.aic_traffic_control.Traffic.$Mode" exact="0"/>
+            </do_if>
+            <do_if value="not md.aic_traffic_control.Traffic.$Talk?">
+              <set_value name="md.aic_traffic_control.Traffic.$Talk" exact="1"/>
+            </do_if>
+            <do_if value="not md.aic_traffic_control.Traffic.$Listen?">
+              <set_value name="md.aic_traffic_control.Traffic.$Listen" exact="1"/>
+            </do_if>
+            <do_if value="not md.aic_traffic_control.Traffic.$Seq?">
+              <set_value name="md.aic_traffic_control.Traffic.$Seq" exact="0"/>
+            </do_if>
+            <do_if value="not md.aic_traffic_control.Traffic.$ReqSeq?">
+              <set_value name="md.aic_traffic_control.Traffic.$ReqSeq" exact="0"/>
+            </do_if>
+            <do_if value="not md.aic_traffic_control.Traffic.$Active?">
+              <set_value name="md.aic_traffic_control.Traffic.$Active" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_traffic_control.Traffic.$Pending?">
+              <set_value name="md.aic_traffic_control.Traffic.$Pending" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_traffic_control.Traffic.$SeenStop?">
+              <set_value name="md.aic_traffic_control.Traffic.$SeenStop" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_traffic_control.Traffic.$Reqs?">
+              <set_value name="md.aic_traffic_control.Traffic.$Reqs" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_traffic_control.Traffic.$Custody?">
+              <set_value name="md.aic_traffic_control.Traffic.$Custody" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_traffic_control.Traffic.$WatchGrp?">
+              <create_group groupname="md.aic_traffic_control.Traffic.$WatchGrp"/>
+            </do_if>
+            <set_value name="md.aic_traffic_control.Traffic.$GovBusy" exact="0"/>
+            <set_value name="md.aic_traffic_control.Traffic.$GovSince" exact="0s"/>
+            <set_value name="md.aic_traffic_control.Traffic.$GovQueue" exact="[]"/>
+            <do_if value="player.entity">
+              <set_value name="player.entity.$aicTrafficOn" exact="if md.aic_traffic_control.Traffic.$Mode gt 0 then 1 else 0"/>
+            </do_if>
+            <debug_text text="'AIC TRAFFIC ready (loaded) mode=' + md.aic_traffic_control.Traffic.$Mode" filter="general"/>
+          </actions>
+        </cue>
+
+        <!-- Lua -> MD settings sync (OFF / WHEN ORDERED / GOVERNORS DECIDE) -->
+        <cue name="Traffic_cfg" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'traffic_cfg'"/>
+          </conditions>
+          <actions>
+            <set_value name="$P" exact="event.param3"/>
+            <do_if value="typeof $P == datatype.table">
+              <set_value name="$newM" exact="if $P.$mode? then ($P.$mode)i else 0"/>
+              <do_if value="$newM lt 0 or $newM gt 2">
+                <set_value name="$newM" exact="0"/>
+              </do_if>
+              <set_value name="md.aic_traffic_control.Traffic.$Mode" exact="$newM"/>
+              <set_value name="md.aic_traffic_control.Traffic.$Talk" exact="if $P.$talk? and ($P.$talk)i == 0 then 0 else 1"/>
+              <set_value name="md.aic_traffic_control.Traffic.$Listen" exact="if $P.$listen? and ($P.$listen)i == 0 then 0 else 1"/>
+              <do_if value="player.entity">
+                <set_value name="player.entity.$aicTrafficOn" exact="if $newM gt 0 then 1 else 0"/>
+              </do_if>
+              <do_if value="$newM != 2">
+                <set_value name="md.aic_traffic_control.Traffic.$GovBusy" exact="0"/>
+                <set_value name="md.aic_traffic_control.Traffic.$GovSince" exact="0s"/>
+                <set_value name="md.aic_traffic_control.Traffic.$GovQueue" exact="[]"/>
+              </do_if>
+              <do_if value="$newM == 0">
+                <do_if value="md.aic_traffic_control.Traffic.$Custody?">
+                  <do_for_each name="$ck" in="md.aic_traffic_control.Traffic.$Custody.keys.list">
+                    <set_value name="$cu" exact="md.aic_traffic_control.Traffic.$Custody.{$ck}"/>
+                    <do_if value="typeof $cu == datatype.table and $cu.$patrol?">
+                      <run_actions ref="md.aic_traffic_control.Traffic_restore_patrol">
+                        <param name="patrol" value="$cu.$patrol"/>
+                        <param name="force" value="true"/>
+                      </run_actions>
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+                <do_if value="md.aic_traffic_control.Traffic.$WatchGrp?">
+                  <clear_group group="md.aic_traffic_control.Traffic.$WatchGrp"/>
+                </do_if>
+                <set_value name="md.aic_traffic_control.Traffic.$Custody" exact="table[]"/>
+                <set_value name="md.aic_traffic_control.Traffic.$Active" exact="table[]"/>
+                <set_value name="md.aic_traffic_control.Traffic.$Pending" exact="table[]"/>
+                <set_value name="md.aic_traffic_control.Traffic.$Reqs" exact="table[]"/>
+                <debug_text text="'AIC TRAFFIC paused - mode OFF'" filter="general"/>
+              </do_if>
+              <do_else>
+                <debug_text text="'AIC TRAFFIC cfg mode=' + $newM + ' talk=' + md.aic_traffic_control.Traffic.$Talk" filter="general"/>
+              </do_else>
+            </do_if>
+          </actions>
+        </cue>
+
+        <!-- Lua -> MD directed intercept dispatch -->
+        <cue name="Traffic_intercept" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'traffic_intercept'"/>
+          </conditions>
+          <actions>
+            <set_value name="$T" exact="md.aic_traffic_control.Traffic"/>
+            <set_value name="$P" exact="event.param3"/>
+            <set_value name="$reqTag" exact="if typeof $P == datatype.table and $P.$reqtag? then '' + $P.$reqtag else ''"/>
+            <do_if value="$T.$Mode == 0">
+              <debug_text text="'AIC TRAFFIC intercept ignored - mode OFF'" filter="general"/>
+              <raise_lua_event name="'AIChat.traffic_status'" param="'ok=0|why=inspections_off|reqtag=' + $reqTag"/>
+            </do_if>
+            <do_else>
+              <set_value name="$patrolCode" exact="if typeof $P == datatype.table and $P.$patrol? then '' + $P.$patrol else ''"/>
+              <set_value name="$patrolName" exact="if typeof $P == datatype.table and $P.$patrolname? then '' + $P.$patrolname else ''"/>
+              <set_value name="$subPatrolCode" exact="if typeof $P == datatype.table and $P.$subpatrol? then '' + $P.$subpatrol else ''"/>
+              <set_value name="$targetQ" exact="if typeof $P == datatype.table and $P.$target? then '' + $P.$target else ''"/>
+              <set_value name="$facId" exact="if typeof $P == datatype.table and $P.$fac? then '' + $P.$fac else ''"/>
+              <set_value name="$purposeQ" exact="if typeof $P == datatype.table and $P.$purpose? then '' + $P.$purpose else ''"/>
+              <set_value name="$single" exact="if typeof $P == datatype.table and $P.$single? and ($P.$single)i == 1 then true else false"/>
+              <set_value name="$secQ" exact="if typeof $P == datatype.table and $P.$sec? then '' + $P.$sec else ''"/>
+              <set_value name="$harass" exact="if typeof $P == datatype.table and $P.$harass? and ($P.$harass)i == 1 then true else false"/>
+              <set_value name="$pursue" exact="if typeof $P == datatype.table and $P.$pursue? and ($P.$pursue)i == 0 then false else true"/>
+              <set_value name="$durMin" exact="if typeof $P == datatype.table and $P.$dur? and ($P.$dur)i gt 0 then ($P.$dur)i else 30"/>
+              <set_value name="$offName" exact="if typeof $P == datatype.table and $P.$officer? then '' + $P.$officer else ''"/>
+              <set_value name="$offSeed" exact="if typeof $P == datatype.table and $P.$offseed? then '' + $P.$offseed else ''"/>
+              <do_if value="not $T.$Custody?">
+                <set_value name="$T.$Custody" exact="table[]"/>
+              </do_if>
+              <do_if value="not $T.$WatchGrp?">
+                <create_group groupname="$T.$WatchGrp"/>
+              </do_if>
+
+              <!-- Resolve sector if specified -->
+              <set_value name="$tsec" exact="null"/>
+              <do_if value="$secQ != ''">
+                <find_sector name="$allSecs" space="player.galaxy" multiple="true"/>
+                <do_for_each name="$sc" in="$allSecs">
+                  <do_if value="$sc.exists and $sc.isknown and $sc.knownname == $secQ">
+                    <set_value name="$tsec" exact="$sc"/>
+                    <break/>
+                  </do_if>
+                </do_for_each>
+              </do_if>
+
+              <!-- Resolve patrol ship from player-owned ships across the galaxy (never the setup occupied/docked group).
+                   Accept flagship or subordinate that is waiting, patrolling, escorting, or merely travelling (MoveWait/MoveGeneric), skipping Flee/civilian/occupied. -->
+              <find_ship name="$pPool" space="player.galaxy" owner="faction.player" multiple="true"/>
+
+              <set_value name="$patrol" exact="null"/>
+              <set_value name="$cmdShip" exact="null"/>
+              <set_value name="$whyLog" exact="''"/>
+              <do_for_each name="$ps" in="$pPool">
+                <do_if value="$ps.exists and $ps.owner == faction.player">
+                  <do_if value="$subPatrolCode != '' and not $patrol and $ps.idcode == $subPatrolCode">
+                    <do_if value="$ps == player.occupiedship">
+                      <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $ps.idcode + ':occupied'"/>
+                    </do_if>
+                    <do_elseif value="not $ps.isoperational">
+                      <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $ps.idcode + ':not_op'"/>
+                    </do_elseif>
+                    <do_elseif value="not $ps.pilot">
+                      <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $ps.idcode + ':no_pilot'"/>
+                    </do_elseif>
+                    <do_elseif value="$ps.isunit">
+                      <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $ps.idcode + ':unit'"/>
+                    </do_elseif>
+                    <do_elseif value="$ps.isclass.spacesuit">
+                      <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $ps.idcode + ':spacesuit'"/>
+                    </do_elseif>
+                    <do_elseif value="$ps.primarypurpose == purpose.trade or $ps.primarypurpose == purpose.mine">
+                      <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $ps.idcode + ':civilian'"/>
+                    </do_elseif>
+                    <do_elseif value="@$ps.order.id == 'Flee'">
+                      <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $ps.idcode + ':order=Flee'"/>
+                    </do_elseif>
+                    <do_else>
+                      <set_value name="$patrol" exact="$ps"/>
+                    </do_else>
+                  </do_if>
+                  <do_if value="not $cmdShip and (($patrolCode != '' and $ps.idcode == $patrolCode) or ($patrolName != '' and $ps.knownname == $patrolName))">
+                    <set_value name="$cmdShip" exact="$ps"/>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+
+              <!-- If speaker ship is occupied by player, is a flagship commanding subordinates, or civilian, pick best subordinate escort -->
+              <do_if value="not $patrol and ($patrolCode != '' or $patrolName != '') and not $cmdShip">
+                <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + 'cmd_not_found(' + $patrolCode + '/' + $patrolName + ')'"/>
+              </do_if>
+              <do_if value="not $patrol and $cmdShip and $cmdShip.exists">
+                <do_if value="$cmdShip == player.occupiedship or ($cmdShip.allsubordinates? and $cmdShip.allsubordinates.count gt 0) or not $cmdShip.pilot or $cmdShip.isunit or $cmdShip.primarypurpose == purpose.trade or $cmdShip.primarypurpose == purpose.mine">
+                  <do_if value="$cmdShip.allsubordinates? and $cmdShip.allsubordinates.count gt 0">
+                    <set_value name="$bestScore" exact="-1"/>
+                    <do_for_each name="$sub" in="$cmdShip.allsubordinates">
+                      <do_if value="$sub.exists and $sub.owner == faction.player">
+                        <do_if value="$sub == player.occupiedship">
+                          <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $sub.idcode + ':occupied'"/>
+                        </do_if>
+                        <do_elseif value="not $sub.isoperational">
+                          <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $sub.idcode + ':not_op'"/>
+                        </do_elseif>
+                        <do_elseif value="not $sub.pilot">
+                          <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $sub.idcode + ':no_pilot'"/>
+                        </do_elseif>
+                        <do_elseif value="$sub.isunit">
+                          <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $sub.idcode + ':unit'"/>
+                        </do_elseif>
+                        <do_elseif value="$sub.isclass.spacesuit">
+                          <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $sub.idcode + ':spacesuit'"/>
+                        </do_elseif>
+                        <do_elseif value="$sub.primarypurpose == purpose.trade or $sub.primarypurpose == purpose.mine">
+                          <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $sub.idcode + ':civilian'"/>
+                        </do_elseif>
+                        <do_elseif value="@$sub.order.id == 'Flee'">
+                          <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $sub.idcode + ':order=Flee'"/>
+                        </do_elseif>
+                        <do_else>
+                          <set_value name="$sc" exact="1"/>
+                          <do_if value="$sub.primarypurpose == purpose.fight or $sub.primarypurpose == purpose.auxiliary">
+                            <set_value name="$sc" exact="$sc + 10"/>
+                          </do_if>
+                          <do_if value="$sc ge 0 and (($tsec and $sub.sector == $tsec) or (not $tsec and $sub.sector == $cmdShip.sector))">
+                            <set_value name="$sc" exact="$sc + 5"/>
+                          </do_if>
+                          <do_if value="$sc gt $bestScore">
+                            <set_value name="$bestScore" exact="$sc"/>
+                            <set_value name="$patrol" exact="$sub"/>
+                          </do_if>
+                        </do_else>
+                      </do_if>
+                    </do_for_each>
+                  </do_if>
+                </do_if>
+                <do_if value="not $patrol">
+                  <do_if value="$cmdShip == player.occupiedship">
+                    <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $cmdShip.idcode + ':occupied'"/>
+                  </do_if>
+                  <do_elseif value="not $cmdShip.isoperational">
+                    <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $cmdShip.idcode + ':not_op'"/>
+                  </do_elseif>
+                  <do_elseif value="not $cmdShip.pilot">
+                    <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $cmdShip.idcode + ':no_pilot'"/>
+                  </do_elseif>
+                  <do_elseif value="$cmdShip.isunit">
+                    <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $cmdShip.idcode + ':unit'"/>
+                  </do_elseif>
+                  <do_elseif value="$cmdShip.isclass.spacesuit">
+                    <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $cmdShip.idcode + ':spacesuit'"/>
+                  </do_elseif>
+                  <do_elseif value="$cmdShip.primarypurpose == purpose.trade or $cmdShip.primarypurpose == purpose.mine">
+                    <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $cmdShip.idcode + ':civilian'"/>
+                  </do_elseif>
+                  <do_elseif value="@$cmdShip.order.id == 'Flee'">
+                    <set_value name="$whyLog" exact="(if $whyLog == '' then '' else $whyLog + ',') + $cmdShip.idcode + ':order=Flee'"/>
+                  </do_elseif>
+                  <do_else>
+                    <set_value name="$patrol" exact="$cmdShip"/>
+                  </do_else>
+                </do_if>
+              </do_if>
+
+              <!-- Unbound dispatch (no named commander): fall back to any eligible operational combat/auxiliary patrol -->
+              <do_if value="not $patrol and $patrolCode == '' and $patrolName == ''">
+                <do_for_each name="$ps" in="$pPool">
+                  <do_if value="$ps.exists and $ps.isoperational and $ps.owner == faction.player and $ps != player.occupiedship and $ps.pilot and not $ps.isunit and not $ps.isclass.spacesuit and @$ps.order.id != 'Flee' and ($ps.primarypurpose == purpose.fight or $ps.primarypurpose == purpose.auxiliary)">
+                    <set_value name="$patrol" exact="$ps"/>
+                    <break/>
+                  </do_if>
+                </do_for_each>
+              </do_if>
+
+              <do_if value="not $patrol or not $patrol.exists">
+                <debug_text text="'AIC TRAFFIC intercept refused - no eligible patrol ship (' + $patrolCode + '/' + $patrolName + ') pool=' + $pPool.count + ' why=[' + $whyLog + ']'" filter="general"/>
+                <raise_lua_event name="'AIChat.traffic_status'" param="'ok=0|why=no_patrol|reqtag=' + $reqTag"/>
+              </do_if>
+              <do_else>
+                <set_value name="$tShip" exact="null"/>
+                <set_value name="$tFac" exact="null"/>
+                <set_value name="$searchSec" exact="if $tsec then $tsec else $patrol.sector"/>
+                <do_if value="$facId != '' and $facId != 'player' and faction.{$facId}?">
+                  <set_value name="$tFac" exact="faction.{$facId}"/>
+                </do_if>
+                <do_if value="$targetQ != ''">
+                  <find_ship name="$candShips" space="player.galaxy" docked="false" multiple="true"/>
+                  <do_for_each name="$cs" in="$candShips">
+                    <do_if value="$cs.exists and $cs.isoperational and not $cs.isplayerowned and not $cs.ismission and not @$cs.pilot.ismissionactor and $cs.sector and $cs.sector.isknown">
+                      <do_if value="$cs.idcode == $targetQ or $cs.knownname == $targetQ">
+                        <do_if value="not $tsec or $cs.sector == $tsec">
+                          <set_value name="$tShip" exact="$cs"/>
+                          <break/>
+                        </do_if>
+                      </do_if>
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+                <do_elseif value="$single and $searchSec">
+                  <find_ship name="$candShips" space="$searchSec" docked="false" multiple="true"/>
+                  <set_value name="$bestDist" exact="1000000km"/>
+                  <do_for_each name="$cs" in="$candShips">
+                    <do_if value="$cs.exists and $cs.isoperational and not $cs.isplayerowned and not $cs.ismission and not @$cs.pilot.ismissionactor and not @$cs.dock and not $cs.zone.isclass.highway and $cs.sector and $cs.sector.isknown and ($cs.isradarvisible or $cs.isknown)">
+                      <do_if value="not $tFac or $cs.owner == $tFac">
+                        <set_value name="$pMatch" exact="$purposeQ == '' or ($purposeQ == 'trade' and $cs.primarypurpose == purpose.trade) or ($purposeQ == 'mine' and $cs.primarypurpose == purpose.mine) or ($purposeQ == 'fight' and $cs.primarypurpose == purpose.fight)"/>
+                        <do_if value="$pMatch">
+                          <set_value name="$cd" exact="$patrol.distanceto.{$cs}"/>
+                          <do_if value="$cd lt $bestDist">
+                            <set_value name="$bestDist" exact="$cd"/>
+                            <set_value name="$tShip" exact="$cs"/>
+                          </do_if>
+                        </do_if>
+                      </do_if>
+                    </do_if>
+                  </do_for_each>
+                </do_elseif>
+
+                <do_if value="not $tShip and (not $tFac or $single)">
+                  <debug_text text="'AIC TRAFFIC intercept refused - no operational target (' + $targetQ + '/' + $facId + ')'" filter="general"/>
+                  <raise_lua_event name="'AIChat.traffic_status'" param="'ok=0|why=no_target|reqtag=' + $reqTag"/>
+                </do_if>
+                <do_else>
+                  <do_if value="not $tsec">
+                    <set_value name="$tsec" exact="if $tShip and $tShip.sector then $tShip.sector else $patrol.sector"/>
+                  </do_if>
+                  <set_value name="$prevOrd" exact="if @$patrol.order.id then $patrol.order else null"/>
+                  <set_value name="$prevOrdId" exact="if $prevOrd then $prevOrd.id else 'none'"/>
+                  <set_value name="$savedCmd" exact="if @$patrol.commander.exists then $patrol.commander else null"/>
+                  <set_value name="$savedAsn" exact="if $savedCmd then @$patrol.assignment else null"/>
+                  <set_value name="$savedSeed" exact="if $savedCmd and $savedCmd.pilot then '' + $savedCmd.pilot.seed else ''"/>
+                  <set_value name="$savedProt" exact="if @$patrol.order.id == 'ProtectShip' and @$patrol.order.$target.exists then $patrol.order.$target else (if @$patrol.defaultorder.id == 'ProtectShip' and @$patrol.defaultorder.$target.exists then $patrol.defaultorder.$target else null)"/>
+                  <set_value name="$ckey" exact="'$' + $patrol.idcode"/>
+                  <set_value name="$addedCustody" exact="false"/>
+                  <set_value name="$detachFail" exact="false"/>
+                  <do_if value="$savedCmd">
+                    <do_if value="not $T.$Custody.{$ckey}?">
+                      <set_value name="$T.$Custody.{$ckey}" exact="table[$patrol=$patrol, $cmd=$savedCmd, $asn=$savedAsn, $seed=$savedSeed, $prot=$savedProt, $t=player.age]"/>
+                      <set_value name="$addedCustody" exact="true"/>
+                    </do_if>
+                    <remove_object_commander object="$patrol"/>
+                    <do_if value="@$patrol.commander.exists">
+                      <set_value name="$detachFail" exact="true"/>
+                      <do_if value="$addedCustody">
+                        <remove_value name="$T.$Custody.{$ckey}"/>
+                      </do_if>
+                      <debug_text text="'AIC TRAFFIC intercept refused - ' + $patrol.idcode + ' would not detach from ' + $savedCmd.idcode" filter="general"/>
+                      <raise_lua_event name="'AIChat.traffic_status'" param="'ok=0|why=detach_failed|reqtag=' + $reqTag"/>
+                    </do_if>
+                    <do_else>
+                      <run_actions ref="md.ai_influence_chat.Task_force_notice">
+                        <param name="reporter" value="$savedCmd"/>
+                        <param name="seed" value="$savedSeed"/>
+                        <param name="title" value="'TASK FORCE - ' + $patrol.knownname + ' ' + $patrol.idcode"/>
+                        <param name="body" value="$patrol.knownname + ' ' + $patrol.idcode + ' leaves the wing of ' + $savedCmd.knownname + ' ' + $savedCmd.idcode + ' for a traffic intercept. Its former assignment is kept for its return.'"/>
+                        <param name="cship" value="$patrol"/>
+                      </run_actions>
+                      <debug_text text="'AIC TRAFFIC detached ' + $patrol.idcode + ' from=' + $savedCmd.idcode + ' asn=' + (if $savedAsn then '' + $savedAsn else 'none')" filter="general"/>
+                    </do_else>
+                  </do_if>
+                  <do_elseif value="$savedProt and not $T.$Custody.{$ckey}?">
+                    <set_value name="$T.$Custody.{$ckey}" exact="table[$patrol=$patrol, $cmd=null, $asn=null, $prot=$savedProt, $t=player.age]"/>
+                  </do_elseif>
+                  <do_if value="not $detachFail">
+                    <set_value name="$T.$ReqSeq" operation="add"/>
+                    <set_value name="$reqId" exact="'R' + $T.$ReqSeq"/>
+                    <set_value name="$ord" exact="null"/>
+                    <create_order name="$ord" object="$patrol" id="'AICTrafficIntercept'" immediate="true">
+                      <param name="target" value="$tShip"/>
+                      <param name="targetfaction" value="$tFac"/>
+                      <param name="targetsector" value="$tsec"/>
+                      <param name="targetpurpose" value="$purposeQ"/>
+                      <param name="single" value="$single"/>
+                      <param name="harass" value="$harass"/>
+                      <param name="pursue" value="$pursue"/>
+                      <param name="timeout" value="$durMin * 1min"/>
+                      <param name="reqid" value="$reqId"/>
+                    </create_order>
+                    <do_if value="not $ord or not $ord.exists">
+                      <run_actions ref="md.aic_traffic_control.Traffic_restore_patrol">
+                        <param name="patrol" value="$patrol"/>
+                        <param name="force" value="true"/>
+                      </run_actions>
+                      <debug_text text="'AIC TRAFFIC intercept failed - create_order rejected for ' + $patrol.idcode" filter="general"/>
+                      <raise_lua_event name="'AIChat.traffic_status'" param="'ok=0|why=order_failed|reqtag=' + $reqTag"/>
+                    </do_if>
+                    <do_else>
+                      <do_if value="$prevOrd and $prevOrd != $ord and md.ai_influence_combat.State.$OrdWatch?">
+                        <run_actions ref="md.ai_influence_combat.Order_end_apply">
+                          <param name="ship" value="$patrol"/>
+                          <param name="order" value="$prevOrd"/>
+                          <param name="kind" value="'REPLACED'"/>
+                          <param name="endcause" value="'traffic_detach'"/>
+                          <param name="explicit" value="1"/>
+                        </run_actions>
+                      </do_if>
+                      <set_value name="$T.$Reqs.{'$' + $reqId}" exact="table[$id=$reqId, $reqtag=$reqTag, $ord=$ord, $patrol=$patrol, $target=$tShip, $fac=$tFac, $sec=$tsec, $harass=$harass, $pursue=$pursue, $officer=$offName, $offseed=$offSeed, $halted=false, $done=false, $t=player.age]"/>
+                      <add_to_group groupname="$T.$WatchGrp" object="$patrol"/>
+                      <debug_text text="'AIC TRAFFIC dispatched ' + $reqId + ' patrol=' + $patrol.idcode + ' pord=' + $prevOrdId + ' noword=' + (if @$patrol.order.id then $patrol.order.id else 'none') + ' target=' + (if $tShip then $tShip.idcode else '') + ' fac=' + (if $tFac then $tFac.id else '') + ' sec=' + (if $tsec then $tsec.knownname else '') + ' harass=' + $harass + ' pursue=' + $pursue" filter="general"/>
+                      <raise_lua_event name="'AIChat.traffic_status'" param="'ok=1|reqid=' + $reqId + '|reqtag=' + $reqTag + '|patrol=' + $patrol.idcode + '|target=' + (if $tShip then $tShip.idcode else '') + '|fac=' + (if $tFac then $tFac.id else '') + '|sec=' + (if $tsec then $tsec.knownname else '')"/>
+                    </do_else>
+                  </do_if>
+                </do_else>
+              </do_else>
+            </do_else>
+          </actions>
+        </cue>
+
+        <!-- Capture both our custom order halt_sent AND additive vanilla lib.respond.inspected aic_traffic_halted -->
+        <cue name="Traffic_halt" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_object_signalled object="player.galaxy" param="'aic_traffic_halt_sent'"/>
+              <event_object_signalled object="player.galaxy" param="'aic_traffic_halted'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$T" exact="md.aic_traffic_control.Traffic"/>
+            <do_if value="$T.$Mode gt 0 and typeof event.param2 == datatype.table">
+              <set_value name="$P" exact="event.param2"/>
+              <set_value name="$patrol" exact="if $P.$patrol? then $P.$patrol else @$P.$inspector"/>
+              <set_value name="$target" exact="if $P.$target? then $P.$target else @$P.$ship"/>
+              <set_value name="$reqId" exact="if $P.$reqid? then '' + $P.$reqid else ''"/>
+              <set_value name="$hasHarass" exact="if $P.$harass? then true else false"/>
+              <set_value name="$harass" exact="if $P.$harass? and $P.$harass then 1 else 0"/>
+              <set_value name="$hasPursue" exact="if $P.$pursue? then true else false"/>
+              <set_value name="$pursue" exact="if $P.$pursue? and not $P.$pursue then 0 else 1"/>
+
+              <do_if value="$patrol and $patrol.exists and $patrol.isplayerowned and $target and $target.exists and $target.isoperational and not $target.isplayerowned">
+                <set_value name="$pairKey" exact="'$' + $patrol.idcode + '|' + $target.idcode"/>
+                <!-- Under WHEN ORDERED ($Mode == 1), only accept directed/custom intercept stops (or matched active request) -->
+                <set_value name="$ordId" exact="if @$patrol.order.id then $patrol.order.id else ''"/>
+                <set_value name="$admit" exact="$T.$Mode == 2 or $reqId != '' or $ordId == 'AICTrafficIntercept'"/>
+                <do_if value="$admit">
+                  <do_if value="$reqId != '' and $T.$Reqs.{'$' + $reqId}?">
+                    <set_value name="$T.$Reqs.{'$' + $reqId}.$halted" exact="true"/>
+                  </do_if>
+                  <do_elseif value="$T.$Reqs?">
+                    <do_for_each name="$hrk" in="$T.$Reqs.keys.list">
+                      <set_value name="$hreq" exact="$T.$Reqs.{$hrk}"/>
+                      <do_if value="typeof $hreq == datatype.table and $hreq.$patrol == $patrol">
+                        <set_value name="$hreq.$halted" exact="true"/>
+                      </do_if>
+                    </do_for_each>
+                  </do_elseif>
+                  <do_if value="$T.$Pending.{$pairKey}?">
+                    <set_value name="$rec" exact="$T.$Pending.{$pairKey}"/>
+                    <do_if value="$reqId != ''"><set_value name="$rec.$reqid" exact="$reqId"/></do_if>
+                    <do_if value="$hasHarass"><set_value name="$rec.$harass" exact="$harass"/></do_if>
+                    <do_if value="$hasPursue"><set_value name="$rec.$pursue" exact="$pursue"/></do_if>
+                  </do_if>
+                  <do_elseif value="not $T.$SeenStop.{$pairKey}? or player.age ge $T.$SeenStop.{$pairKey} + 30s">
+                    <set_value name="$T.$SeenStop.{$pairKey}" exact="player.age"/>
+                    <set_value name="$T.$Seq" operation="add"/>
+                    <set_value name="$sid" exact="'T' + $T.$Seq"/>
+                    <set_value name="$rec" exact="table[$id=$sid, $pairKey=$pairKey, $patrol=$patrol, $target=$target, $reqid=$reqId, $harass=$harass, $pursue=$pursue, $t=player.age]"/>
+                    <set_value name="$T.$Pending.{$pairKey}" exact="$rec"/>
+                    <signal_cue_instantly cue="md.aic_traffic_control.Traffic_scan_emit" param="$rec"/>
+                  </do_elseif>
+                </do_if>
+              </do_if>
+            </do_if>
+          </actions>
+        </cue>
+
+        <!-- Delay 1s so vanilla interrupt/lib.respond.inspected sets WaitForSignal/Attack/Flee, then scan & emit to Lua -->
+        <cue name="Traffic_scan_emit" instantiate="true" namespace="this">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <delay exact="1s"/>
+          <actions>
+            <set_value name="$rec" exact="event.param"/>
+            <set_value name="$T" exact="md.aic_traffic_control.Traffic"/>
+            <do_if value="typeof $rec == datatype.table">
+              <remove_value name="$T.$Pending.{$rec.$pairKey}"/>
+              <set_value name="$patrol" exact="$rec.$patrol"/>
+              <set_value name="$target" exact="$rec.$target"/>
+              <do_if value="$T.$Mode gt 0 and $patrol.exists and $patrol.isoperational and $target.exists and $target.isoperational and $target.sector">
+                <!-- Scan real cargo wares -->
+                <set_value name="$cargoStr" exact="''"/>
+                <set_value name="$cCnt" exact="0"/>
+                <do_for_each name="$w" in="$target.cargo.list">
+                  <set_value name="$wq" exact="$target.cargo.{$w}.count"/>
+                  <do_if value="$wq gt 0 and $cCnt lt 24">
+                    <set_value name="$cargoStr" exact="(if $cargoStr == '' then '' else $cargoStr + ',') + $w.id + ':' + $wq"/>
+                    <set_value name="$cCnt" operation="add"/>
+                  </do_if>
+                </do_for_each>
+                <!-- Scan real pilot inventory -->
+                <set_value name="$invStr" exact="''"/>
+                <set_value name="$iCnt" exact="0"/>
+                <do_if value="$target.pilot and $target.pilot.exists">
+                  <do_for_each name="$iw" in="$target.pilot.inventory.list">
+                    <set_value name="$iq" exact="$target.pilot.inventory.{$iw}.count"/>
+                    <do_if value="$iq gt 0 and $iCnt lt 16">
+                      <set_value name="$invStr" exact="(if $invStr == '' then '' else $invStr + ',') + $iw.id + ':' + $iq"/>
+                      <set_value name="$iCnt" operation="add"/>
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+                <!-- Scan real crew names -->
+                <set_value name="$crewStr" exact="''"/>
+                <set_value name="$pCnt" exact="0"/>
+                <do_for_each name="$pT" in="$target.people.list">
+                  <do_if value="$pCnt lt 8 and @$target.people.{$pT}.name">
+                    <set_value name="$crewStr" exact="(if $crewStr == '' then '' else $crewStr + ';') + $target.people.{$pT}.name"/>
+                    <set_value name="$pCnt" operation="add"/>
+                  </do_if>
+                </do_for_each>
+
+                <set_value name="$rec.$created" exact="player.age"/>
+                <set_value name="$T.$Active.{'$' + $rec.$id}" exact="$rec"/>
+                <set_value name="$tfac" exact="$target.owner"/>
+                <set_value name="$ttrue" exact="$target.trueowner"/>
+                <set_value name="$rel" exact="faction.player.relationto.{$ttrue}"/>
+                <set_value name="$pord" exact="if @$target.order.id then $target.order.id else 'none'"/>
+                <set_value name="$pfac" exact="if @$target.sector.policefaction then $target.sector.policefaction.id else ''"/>
+                <set_value name="$pmorale" exact="if $target.pilot and $target.pilot.exists then $target.pilot.skill.morale else 5"/>
+                <set_value name="$pseed" exact="if $target.pilot and $target.pilot.exists then ('' + $target.pilot.seed) else ''"/>
+                <set_value name="$pname" exact="if $target.pilot and $target.pilot.exists then $target.pilot.knownname else 'Unknown'"/>
+                <set_value name="$offname" exact="if $patrol.pilot and $patrol.pilot.exists then $patrol.pilot.knownname else 'Patrol Officer'"/>
+                <set_value name="$offseed" exact="if $patrol.pilot and $patrol.pilot.exists then ('' + $patrol.pilot.seed) else ''"/>
+                <debug_text text="'AIC TRAFFIC stop ' + $rec.$id + ' ' + $patrol.idcode + ' -> ' + $target.idcode + ' (' + $ttrue.id + ') order=' + $pord + ' cargo=[' + $cargoStr + ']'" filter="general"/>
+                <raise_lua_event name="'AIChat.traffic_stop'" param="'sid=' + $rec.$id + '|reqid=' + $rec.$reqid + '|patrol=' + $patrol.idcode + '|offseed=' + $offseed + '|target=' + $target.idcode + '|fac=' + $tfac.id + '|truefac=' + $ttrue.id + '|rel=' + $rel + '|morale=' + $pmorale + '|hull=' + $target.hullpercentage + '|class=' + $target.class + '|purpose=' + $target.primarypurpose + '|tord=' + $pord + '|pseed=' + $pseed + '|police=' + $pfac + '|harass=' + $rec.$harass + '|pursue=' + $rec.$pursue + '|insec=' + (if player.sector? and player.sector == $target.sector then 1 else 0) + '|cargo=' + $cargoStr + '|inv=' + $invStr + '|crew=' + $crewStr + '|sector=' + $target.sector.knownname + '|pname=' + $pname + '|offname=' + $offname + '|patrolname=' + $patrol.knownname + '|tname=' + $target.knownname"/>
+              </do_if>
+            </do_if>
+          </actions>
+        </cue>
+
+        <!-- Lua -> MD outcome execution -->
+        <cue name="Traffic_verdict" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'traffic_verdict'"/>
+          </conditions>
+          <actions>
+            <set_value name="$P" exact="event.param3"/>
+            <set_value name="$T" exact="md.aic_traffic_control.Traffic"/>
+            <set_value name="$sid" exact="if typeof $P == datatype.table and $P.$sid? then '' + $P.$sid else ''"/>
+            <set_value name="$act" exact="if typeof $P == datatype.table and $P.$act? then '' + $P.$act else ''"/>
+            <set_value name="$wn" exact="if typeof $P == datatype.table and $P.$wn? then ($P.$wn)i else 0"/>
+            <set_value name="$personNm" exact="if typeof $P == datatype.table and $P.$person? then '' + $P.$person else ''"/>
+            <set_value name="$pursue" exact="if typeof $P == datatype.table and $P.$pursue? and ($P.$pursue)i == 1 then true else false"/>
+            <set_value name="$rd" exact="if typeof $P == datatype.table and $P.$reldelta? then ($P.$reldelta)f else 0.0"/>
+            <set_value name="$relfac" exact="if typeof $P == datatype.table and $P.$relfac? then '' + $P.$relfac else ''"/>
+            <set_value name="$rReason" exact="if typeof $P == datatype.table and $P.$reason? then '' + $P.$reason else 'illegalplot'"/>
+
+            <set_value name="$rec" exact="if $sid != '' and $T.$Active.{'$' + $sid}? then $T.$Active.{'$' + $sid} else null"/>
+            <do_if value="typeof $rec == datatype.table">
+              <remove_value name="$T.$Active.{'$' + $sid}"/>
+              <set_value name="$patrol" exact="$rec.$patrol"/>
+              <set_value name="$target" exact="$rec.$target"/>
+              <do_if value="$target.exists and $target.isoperational">
+                <do_if value="$act == 'confiscate'">
+                  <set_value name="$droppedStr" exact="''"/>
+                  <set_value name="$wantList" exact="[]"/>
+                  <do_if value="$wn gt 0">
+                    <do_all exact="$wn" counter="$wi">
+                      <do_if value="$P.{'$w' + $wi}?">
+                        <set_value name="$wid" exact="'' + $P.{'$w' + $wi}"/>
+                        <do_if value="$wid != '' and ware.{$wid}?">
+                          <append_to_list name="$wantList" exact="ware.{$wid}"/>
+                        </do_if>
+                      </do_if>
+                    </do_all>
+                  </do_if>
+                  <do_for_each name="$w" in="$target.cargo.list">
+                    <do_if value="$wantList.indexof.{$w} gt 0">
+                      <set_value name="$qty" exact="$target.cargo.{$w}.count"/>
+                      <do_if value="$qty gt 0">
+                        <drop_cargo object="$target" ware="$w" exact="$qty"/>
+                        <set_value name="$droppedStr" exact="(if $droppedStr == '' then '' else $droppedStr + ', ') + $qty + ' ' + $w.name"/>
+                      </do_if>
+                    </do_if>
+                  </do_for_each>
+                  <signal_objects object="$target" param="'proceed'" param2="$patrol"/>
+                  <do_if value="$patrol.exists">
+                    <signal_objects object="$patrol" param="'aic_traffic_done'" param2="'confiscated'"/>
+                  </do_if>
+                  <debug_text text="'AIC TRAFFIC verdict ' + $sid + ' confiscate [' + $droppedStr + ']'" filter="general"/>
+                </do_if>
+                <do_elseif value="$act == 'arrest'">
+                  <signal_objects object="$target" param="'proceed'" param2="$patrol"/>
+                  <do_if value="$patrol.exists">
+                    <signal_objects object="$patrol" param="'aic_traffic_done'" param2="'arrested'"/>
+                  </do_if>
+                  <debug_text text="'AIC TRAFFIC verdict ' + $sid + ' arrest [' + $personNm + ']'" filter="general"/>
+                </do_elseif>
+                <do_elseif value="$act == 'wave'">
+                  <signal_objects object="$target" param="'proceed'" param2="$patrol"/>
+                  <do_if value="$patrol.exists">
+                    <signal_objects object="$patrol" param="'aic_traffic_done'" param2="'waved'"/>
+                  </do_if>
+                  <debug_text text="'AIC TRAFFIC verdict ' + $sid + ' wave'" filter="general"/>
+                </do_elseif>
+                <do_elseif value="$act == 'flee'">
+                  <do_if value="@$target.order.id == 'WaitForSignal'">
+                    <run_actions ref="md.aic_order_priority.Order_cancel_when_clear">
+                      <param name="order" value="$target.order"/>
+                    </run_actions>
+                  </do_if>
+                  <do_if value="@$target.order.id != 'Flee'">
+                    <create_order id="'Flee'" object="$target" immediate="true" override="true">
+                      <param name="method" value="'boost'"/>
+                      <param name="donotdrop" value="true"/>
+                      <param name="deploydistraction" value="true"/>
+                      <param name="attacker" value="$patrol"/>
+                    </create_order>
+                  </do_if>
+                  <do_if value="$patrol.exists and $patrol.isoperational">
+                    <signal_objects object="$patrol" param="'aic_traffic_done'" param2="'fled'"/>
+                    <do_if value="$pursue">
+                      <create_order id="'Attack'" object="$patrol" immediate="true">
+                        <param name="primarytarget" value="$target"/>
+                        <param name="pursuetargets" value="true"/>
+                        <param name="checkrelation" value="false"/>
+                        <param name="disable" value="true"/>
+                        <param name="disablehullpercentagethreshold" value="35"/>
+                        <param name="internalorder" value="true"/>
+                      </create_order>
+                    </do_if>
+                  </do_if>
+                  <debug_text text="'AIC TRAFFIC verdict ' + $sid + ' flee pursue=' + $pursue" filter="general"/>
+                </do_elseif>
+                <do_elseif value="$act == 'fight'">
+                  <do_if value="@$target.order.id == 'WaitForSignal'">
+                    <run_actions ref="md.aic_order_priority.Order_cancel_when_clear">
+                      <param name="order" value="$target.order"/>
+                    </run_actions>
+                  </do_if>
+                  <do_if value="$patrol.exists and $patrol.isoperational">
+                    <create_order id="'Attack'" object="$target" immediate="true" override="true">
+                      <param name="primarytarget" value="$patrol"/>
+                      <param name="internalorder" value="true"/>
+                    </create_order>
+                    <signal_objects object="$patrol" param="'aic_traffic_done'" param2="'fought'"/>
+                    <create_order id="'Attack'" object="$patrol" immediate="true">
+                      <param name="primarytarget" value="$target"/>
+                      <param name="checkrelation" value="false"/>
+                      <param name="internalorder" value="true"/>
+                    </create_order>
+                  </do_if>
+                  <debug_text text="'AIC TRAFFIC verdict ' + $sid + ' fight'" filter="general"/>
+                </do_elseif>
+
+                <!-- Clamped negative relation consequence under two-direction diplomacy-excluded guard -->
+                <do_if value="$rd lt -0.10"><set_value name="$rd" exact="-0.10"/></do_if>
+                <do_if value="$rd gt 0.0"><set_value name="$rd" exact="0.0"/></do_if>
+                <do_if value="$rd lt 0.0 and $relfac != '' and $relfac != 'player' and $relfac != 'xenon' and $relfac != 'khaak' and faction.{$relfac}?">
+                  <do_if value="$rReason == 'attackedobject'">
+                    <do_if value="not faction.player.isdiplomacyexcluded.{faction.{$relfac}} and not faction.{$relfac}.isdiplomacyexcluded.{faction.player}">
+                      <add_faction_relation faction="faction.player" otherfaction="faction.{$relfac}" value="$rd" reason="relationchangereason.attackedobject"/>
+                    </do_if>
+                  </do_if>
+                  <do_else>
+                    <do_if value="not faction.player.isdiplomacyexcluded.{faction.{$relfac}} and not faction.{$relfac}.isdiplomacyexcluded.{faction.player}">
+                      <add_faction_relation faction="faction.player" otherfaction="faction.{$relfac}" value="$rd" reason="relationchangereason.illegalplot"/>
+                    </do_if>
+                  </do_else>
+                </do_if>
+              </do_if>
+            </do_if>
+          </actions>
+        </cue>
+
+        <!-- Handle aiscript completion/abort/lost signals and premature order cancellation; restore detached wing/ProtectShip -->
+        <cue name="Traffic_event" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.galaxy" param="'aic_traffic_event'"/>
+          </conditions>
+          <actions>
+            <set_value name="$T" exact="md.aic_traffic_control.Traffic"/>
+            <set_value name="$P" exact="event.param2"/>
+            <do_if value="typeof $P == datatype.table">
+              <set_value name="$ev" exact="if $P.$ev? then '' + $P.$ev else ''"/>
+              <set_value name="$reqId" exact="if $P.$reqid? then '' + $P.$reqid else ''"/>
+              <set_value name="$patrol" exact="if $P.$patrol? then $P.$patrol else null"/>
+              <set_value name="$r" exact="if $reqId != '' and $T.$Reqs? and $T.$Reqs.{'$' + $reqId}? then $T.$Reqs.{'$' + $reqId} else null"/>
+              <do_if value="typeof $r == datatype.table and not $r.$done">
+                <set_value name="$r.$done" exact="true"/>
+                <remove_value name="$T.$Reqs.{'$' + $reqId}"/>
+                <do_if value="not $patrol or not $patrol.exists">
+                  <set_value name="$patrol" exact="$r.$patrol"/>
+                </do_if>
+                <set_value name="$restored" exact="0"/>
+                <do_if value="$patrol and $patrol.exists">
+                  <run_actions ref="md.aic_traffic_control.Traffic_restore_patrol" result="$restored">
+                    <param name="patrol" value="$patrol"/>
+                    <param name="finishing" value="true"/>
+                  </run_actions>
+                </do_if>
+                <do_if value="(($ev == 'aborted' or $ev == 'lost' or $ev == 'bad_params' or $ev == 'no_halt' or $ev == 'finished') and not $r.$halted) or ($ev == 'safepass_skip' and not $r.$halted)">
+                  <set_value name="$endEv" exact="if $ev == 'finished' then 'no_halt' else $ev"/>
+                  <debug_text text="'AIC TRAFFIC ended ' + $reqId + ' ev=' + $endEv + ' patrol=' + (if $patrol and $patrol.exists then $patrol.idcode else '?') + ' restored=' + $restored + ' now=' + (if $patrol and $patrol.exists and @$patrol.order.id then $patrol.order.id else 'none')" filter="general"/>
+                  <raise_lua_event name="'AIChat.traffic_end'" param="'reqid=' + $reqId + '|reqtag=' + (if $r.$reqtag? then $r.$reqtag else '') + '|ev=' + $endEv + '|patrol=' + (if $patrol and $patrol.exists then $patrol.idcode else '') + '|patrolname=' + (if $patrol and $patrol.exists then $patrol.knownname else '') + '|target=' + (if $r.$target and $r.$target.exists then $r.$target.idcode else '') + '|sec=' + (if $r.$sec and $r.$sec.exists then $r.$sec.knownname else '') + '|officer=' + (if $r.$officer? then $r.$officer else '') + '|offseed=' + (if $r.$offseed? then $r.$offseed else '') + '|restored=' + $restored + '|now=' + (if $patrol and $patrol.exists and @$patrol.order.id then $patrol.order.id else 'none')"/>
+                </do_if>
+                <do_else>
+                  <debug_text text="'AIC TRAFFIC finished ' + $reqId + ' ev=' + $ev + ' patrol=' + (if $patrol and $patrol.exists then $patrol.idcode else '?') + ' restored=' + $restored" filter="general"/>
+                </do_else>
+              </do_if>
+              <do_elseif value="$patrol and $patrol.exists">
+                <run_actions ref="md.aic_traffic_control.Traffic_restore_patrol">
+                  <param name="patrol" value="$patrol"/>
+                </run_actions>
+              </do_elseif>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Traffic_order_cancelled" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_order_cancelled group="md.aic_traffic_control.Traffic.$WatchGrp" immediate="true"/>
+            <check_value value="md.aic_traffic_control.Traffic.$Reqs.keys.count gt 0"/>
+          </conditions>
+          <actions>
+            <set_value name="$T" exact="md.aic_traffic_control.Traffic"/>
+            <set_value name="$patrol" exact="event.object"/>
+            <set_value name="$canOrd" exact="event.param"/>
+            <do_for_each name="$rk" in="$T.$Reqs.keys.list">
+              <set_value name="$r" exact="$T.$Reqs.{$rk}"/>
+              <do_if value="typeof $r == datatype.table and not $r.$done and $r.$patrol == $patrol">
+                <set_value name="$ordAlive" exact="((@$r.$ord.exists) and (@$patrol.order == $r.$ord or ($patrol.orders? and $patrol.orders.indexof.{$r.$ord} gt 0) or @$patrol.order.isoverride)) or @$patrol.order.id == 'AICTrafficIntercept'"/>
+                <set_value name="$isMine" exact="($r.$ord? and $canOrd == $r.$ord) or @$canOrd.id == 'AICTrafficIntercept' or (not (@$canOrd.exists) and not (@$r.$ord.exists))"/>
+                <do_if value="not $ordAlive and $isMine">
+                  <set_value name="$r.$done" exact="true"/>
+                  <remove_value name="$T.$Reqs.{$rk}"/>
+                  <set_value name="$restored" exact="0"/>
+                  <do_if value="$patrol.exists">
+                    <run_actions ref="md.aic_traffic_control.Traffic_restore_patrol" result="$restored">
+                      <param name="patrol" value="$patrol"/>
+                    </run_actions>
+                  </do_if>
+                  <do_if value="not $r.$halted">
+                    <debug_text text="'AIC TRAFFIC cancelled ' + $r.$id + ' patrol=' + (if $patrol.exists then $patrol.idcode else '?') + ' restored=' + $restored + ' now=' + (if $patrol.exists and @$patrol.order.id then $patrol.order.id else 'none')" filter="general"/>
+                    <raise_lua_event name="'AIChat.traffic_end'" param="'reqid=' + $r.$id + '|reqtag=' + (if $r.$reqtag? then $r.$reqtag else '') + '|ev=cancelled|patrol=' + (if $patrol.exists then $patrol.idcode else '') + '|patrolname=' + (if $patrol.exists then $patrol.knownname else '') + '|target=' + (if $r.$target and $r.$target.exists then $r.$target.idcode else '') + '|sec=' + (if $r.$sec and $r.$sec.exists then $r.$sec.knownname else '') + '|officer=' + (if $r.$officer? then $r.$officer else '') + '|offseed=' + (if $r.$offseed? then $r.$offseed else '') + '|restored=' + $restored + '|now=' + (if $patrol.exists and @$patrol.order.id then $patrol.order.id else 'none')"/>
+                  </do_if>
+                </do_if>
+              </do_if>
+            </do_for_each>
+          </actions>
+        </cue>
+
+        <!-- Release stale active stops within 180s, catch missed dead/cancelled requests, and restore idle detached patrols -->
+        <cue name="Traffic_gc" instantiate="true" checkinterval="30s" namespace="this">
+          <conditions>
+            <check_value value="md.aic_traffic_control.Traffic.$Active.keys.count gt 0 or md.aic_traffic_control.Traffic.$Reqs.keys.count gt 0 or (md.aic_traffic_control.Traffic.$Custody? and md.aic_traffic_control.Traffic.$Custody.keys.count gt 0)"/>
+          </conditions>
+          <actions>
+            <set_value name="$T" exact="md.aic_traffic_control.Traffic"/>
+            <do_for_each name="$k" in="$T.$Active.keys.list">
+              <set_value name="$r" exact="$T.$Active.{$k}"/>
+              <do_if value="typeof $r == datatype.table and player.age ge $r.$created + 180s">
+                <do_if value="$r.$target.exists and $r.$target.isoperational and $r.$patrol.exists">
+                  <signal_objects object="$r.$target" param="'proceed'" param2="$r.$patrol"/>
+                  <signal_objects object="$r.$patrol" param="'aic_traffic_done'" param2="'timeout'"/>
+                </do_if>
+                <remove_value name="$T.$Active.{$k}"/>
+                <debug_text text="'AIC TRAFFIC gc released stale stop ' + $r.$id" filter="general"/>
+              </do_if>
+            </do_for_each>
+            <do_for_each name="$rk" in="$T.$Reqs.keys.list">
+              <set_value name="$r" exact="$T.$Reqs.{$rk}"/>
+              <do_if value="typeof $r == datatype.table and player.age ge $r.$t + 15s">
+                <set_value name="$ps" exact="$r.$patrol"/>
+                <set_value name="$alive" exact="@$ps.exists and $ps.isoperational and ((@$r.$ord.exists and (@$ps.order == $r.$ord or ($ps.orders? and $ps.orders.indexof.{$r.$ord} gt 0) or @$ps.order.isoverride)) or @$ps.order.id == 'AICTrafficIntercept')"/>
+                <do_if value="not $alive">
+                  <set_value name="$r.$done" exact="true"/>
+                  <remove_value name="$T.$Reqs.{$rk}"/>
+                  <set_value name="$restored" exact="0"/>
+                  <do_if value="$ps and $ps.exists">
+                    <run_actions ref="md.aic_traffic_control.Traffic_restore_patrol" result="$restored">
+                      <param name="patrol" value="$ps"/>
+                    </run_actions>
+                  </do_if>
+                  <do_if value="not $r.$halted">
+                    <debug_text text="'AIC TRAFFIC gc caught ended ' + $r.$id + ' patrol=' + (if $ps and $ps.exists then $ps.idcode else '?') + ' restored=' + $restored" filter="general"/>
+                    <raise_lua_event name="'AIChat.traffic_end'" param="'reqid=' + $r.$id + '|reqtag=' + (if $r.$reqtag? then $r.$reqtag else '') + '|ev=cancelled|patrol=' + (if $ps and $ps.exists then $ps.idcode else '') + '|patrolname=' + (if $ps and $ps.exists then $ps.knownname else '') + '|target=' + (if $r.$target and $r.$target.exists then $r.$target.idcode else '') + '|sec=' + (if $r.$sec and $r.$sec.exists then $r.$sec.knownname else '') + '|officer=' + (if $r.$officer? then $r.$officer else '') + '|offseed=' + (if $r.$offseed? then $r.$offseed else '') + '|restored=' + $restored + '|now=' + (if $ps and $ps.exists and @$ps.order.id then $ps.order.id else 'none')"/>
+                  </do_if>
+                </do_if>
+              </do_if>
+            </do_for_each>
+            <do_if value="$T.$Custody?">
+              <do_for_each name="$ck" in="$T.$Custody.keys.list">
+                <set_value name="$cu" exact="$T.$Custody.{$ck}"/>
+                <do_if value="typeof $cu == datatype.table and $cu.$patrol?">
+                  <set_value name="$hasReq" exact="false"/>
+                  <do_for_each name="$rk2" in="$T.$Reqs.keys.list">
+                    <do_if value="typeof $T.$Reqs.{$rk2} == datatype.table and $T.$Reqs.{$rk2}.$patrol == $cu.$patrol">
+                      <set_value name="$hasReq" exact="true"/>
+                      <break/>
+                    </do_if>
+                  </do_for_each>
+                  <do_if value="not $hasReq">
+                    <run_actions ref="md.aic_traffic_control.Traffic_restore_patrol">
+                      <param name="patrol" value="$cu.$patrol"/>
+                    </run_actions>
+                  </do_if>
+                </do_if>
+                <do_else>
+                  <remove_value name="$T.$Custody.{$ck}"/>
+                </do_else>
+              </do_for_each>
+            </do_if>
+          </actions>
+        </cue>
+
+        <!-- Mode 2 (GOVERNORS DECIDE): Pattern-1 1-patrol/s spread for idle police patrols in player-policed sectors -->
+        <cue name="Traffic_gov_sweep" instantiate="true" checkinterval="120s" checktime="player.age + 1min + 37s" namespace="this">
+          <conditions>
+            <check_value value="md.aic_traffic_control.Traffic.$Mode == 2"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$governors == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfCounts.$Traffic_gov_sweep" exact="(if md.ai_influence_chat.Chat_boot.$perfCounts.$Traffic_gov_sweep? then md.ai_influence_chat.Chat_boot.$perfCounts.$Traffic_gov_sweep else 0) + 1"/>
+            </do_if>
+            <set_value name="$T" exact="md.aic_traffic_control.Traffic"/>
+            <do_if value="not $T.$GovBusy?"><set_value name="$T.$GovBusy" exact="0"/></do_if>
+            <do_if value="not $T.$GovSince?"><set_value name="$T.$GovSince" exact="0s"/></do_if>
+            <do_if value="not $T.$GovQueue?"><set_value name="$T.$GovQueue" exact="[]"/></do_if>
+            <do_if value="$T.$GovBusy == 1 and (player.age - $T.$GovSince) lt 300s">
+              <debug_text text="'AIC TRAFFIC gov sweep overlap refused - pass already in progress'" filter="general"/>
+            </do_if>
+            <do_else>
+              <set_value name="$govQ" exact="[]"/>
+              <find_ship name="$govPool" space="player.galaxy" owner="faction.player" multiple="true"/>
+              <do_for_each name="$ps" in="$govPool">
+                <do_if value="$ps.exists and $ps.isoperational and $ps.owner == faction.player and $ps != player.occupiedship and $ps.sector and @$ps.sector.policefaction == faction.player and (@$ps.order.id == 'Police' or @$ps.defaultorder.id == 'Police') and @$ps.order.id != 'AICTrafficIntercept' and @$ps.order.id != 'Attack'">
+                  <append_to_list name="$govQ" exact="$ps"/>
+                </do_if>
+              </do_for_each>
+              <do_if value="$govPool?"><remove_value name="$govPool"/></do_if>
+              <do_if value="$ps?"><remove_value name="$ps"/></do_if>
+              <do_if value="$govQ.count gt 0">
+                <set_value name="$T.$GovBusy" exact="1"/>
+                <set_value name="$T.$GovSince" exact="player.age"/>
+                <set_value name="$T.$GovQueue" exact="$govQ"/>
+                <signal_cue cue="Traffic_gov_step"/>
+              </do_if>
+              <do_else>
+                <set_value name="$T.$GovBusy" exact="0"/>
+                <set_value name="$T.$GovQueue" exact="[]"/>
+              </do_else>
+              <remove_value name="$govQ"/>
+            </do_else>
+          </actions>
+        </cue>
+
+        <cue name="Traffic_gov_step" instantiate="true" namespace="this">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <delay exact="1s"/>
+          <actions>
+            <set_value name="$T" exact="md.aic_traffic_control.Traffic"/>
+            <do_if value="$T.$Mode == 2 and $T.$GovBusy? and $T.$GovBusy == 1">
+              <do_if value="$T.$GovQueue? and $T.$GovQueue.count gt 0">
+                <set_value name="$ps" exact="$T.$GovQueue.{1}"/>
+                <remove_value name="$T.$GovQueue.{1}"/>
+                <do_if value="$ps and $ps.exists and $ps.isoperational and $ps.owner == faction.player and $ps != player.occupiedship and $ps.sector and @$ps.sector.policefaction == faction.player and (@$ps.order.id == 'Police' or @$ps.defaultorder.id == 'Police') and @$ps.order.id != 'AICTrafficIntercept' and @$ps.order.id != 'Attack'">
+                  <find_ship name="$near" space="$ps.sector" docked="false" multiple="true">
+                    <match_distance object="$ps" max="40km"/>
+                  </find_ship>
+                  <do_for_each name="$tg" in="$near">
+                    <do_if value="$tg.exists and $tg.isoperational and not $tg.isplayerowned and not $tg.ismission and not $tg.zone.isclass.highway">
+                      <set_value name="$pairKey" exact="'$' + $ps.idcode + '|' + $tg.idcode"/>
+                      <do_if value="not $T.$SeenStop.{$pairKey}? or player.age ge $T.$SeenStop.{$pairKey} + 600s">
+                        <raise_lua_event name="'AIChat.traffic_gov_cand'" param="'patrol=' + $ps.idcode + '|target=' + $tg.idcode + '|sector=' + $ps.sector.knownname"/>
+                        <break/>
+                      </do_if>
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+                <do_if value="$near?"><remove_value name="$near"/></do_if>
+                <do_if value="$tg?"><remove_value name="$tg"/></do_if>
+                <do_if value="$pairKey?"><remove_value name="$pairKey"/></do_if>
+                <remove_value name="$ps"/>
+                <do_if value="$T.$GovQueue.count gt 0">
+                  <signal_cue cue="static"/>
+                </do_if>
+                <do_else>
+                  <set_value name="$T.$GovBusy" exact="0"/>
+                  <set_value name="$T.$GovQueue" exact="[]"/>
+                </do_else>
+              </do_if>
+              <do_else>
+                <set_value name="$T.$GovBusy" exact="0"/>
+                <set_value name="$T.$GovQueue" exact="[]"/>
+              </do_else>
+            </do_if>
+            <do_else>
+              <set_value name="$T.$GovBusy" exact="0"/>
+              <set_value name="$T.$GovQueue" exact="[]"/>
+            </do_else>
+          </actions>
+        </cue>
+
+        <!-- S1c: Commander CUT IN from ENCOUNTERS opens native aic_speak channel directly with the halted pilot -->
+        <cue name="Traffic_cutin" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'traffic_cutin'"/>
+          </conditions>
+          <actions>
+            <set_value name="$P" exact="event.param3"/>
+            <set_value name="$T" exact="md.aic_traffic_control.Traffic"/>
+            <set_value name="$sid" exact="if typeof $P == datatype.table and $P.$sid? then '' + $P.$sid else ''"/>
+            <set_value name="$rec" exact="if $sid != '' and $T.$Active.{'$' + $sid}? then $T.$Active.{'$' + $sid} else null"/>
+            <do_if value="typeof $rec == datatype.table and $rec.$target.exists and $rec.$target.isoperational and $rec.$target.pilot and $rec.$target.pilot.exists and not player.isinconversation">
+              <set_value name="$rec.$cutIn" exact="true"/>
+              <set_value name="$rec.$created" exact="player.age + 300s"/>
+              <start_conversation actor="$rec.$target.pilot" conversation="aic_speak" type="unqueued" priority="50"/>
+              <debug_text text="'AIC TRAFFIC cutin ' + $sid + ' -> ' + $rec.$target.pilot.knownname" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Traffic_cutin_end" instantiate="true" namespace="this">
+          <conditions>
+            <event_conversation_finished/>
+          </conditions>
+          <actions>
+            <set_value name="$T" exact="md.aic_traffic_control.Traffic"/>
+            <do_for_each name="$k" in="$T.$Active.keys.list">
+              <set_value name="$r" exact="$T.$Active.{$k}"/>
+              <do_if value="typeof $r == datatype.table and $r.$cutIn? and $r.$cutIn and $r.$target.exists and $r.$target.pilot == event.object">
+                <signal_objects object="$r.$target" param="'proceed'" param2="$r.$patrol"/>
+                <do_if value="$r.$patrol.exists">
+                  <signal_objects object="$r.$patrol" param="'aic_traffic_done'" param2="'cutin'"/>
+                </do_if>
+                <remove_value name="$T.$Active.{$k}"/>
+                <debug_text text="'AIC TRAFFIC cutin finished ' + $r.$id" filter="general"/>
+                <break/>
+              </do_if>
+            </do_for_each>
+          </actions>
+        </cue>
+
+        <!-- S1c: In-sector live listen-in caption when TRAFFIC.mode > 0 and o_trafficListen is ON -->
+        <cue name="Traffic_listen" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'traffic_listen'"/>
+          </conditions>
+          <actions>
+            <set_value name="$P" exact="event.param3"/>
+            <set_value name="$T" exact="md.aic_traffic_control.Traffic"/>
+            <do_if value="$T.$Mode gt 0 and $T.$Listen == 1 and typeof $P == datatype.table and $P.$line? and ('' + $P.$line) != ''">
+              <show_help custom="'' + $P.$line" duration="5s" position="1" silent="true" log="false"/>
+            </do_if>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

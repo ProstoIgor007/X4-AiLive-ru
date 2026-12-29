@@ -1,0 +1,1979 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_contracts" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- #75 G3 (ADR-003): the PLAYER claim-surface over the universal job market. The Lua poller
+       (AI_Influence.PollContractOffers) raises 'contract_offer' for each NEW player-eligible open job and
+       'contract_withdraw' when a job leaves the market (claimed by an NPC / cancelled / repriced-reposted).
+       Grounded against vanilla primitives (see wiki mission-offer-recipe.md): create_cue_actor + create_offer
+       (reward/faction/duration) + event_offer_accepted + remove_offer ("no effect if accepted").
+       Accept -> raise AIChat.contract_claimed -> Lua POSTs /v1/jobs/claim (FCFS lock, bridge G1).
+       Completion/payout is G4 (not in this file). -->
+  <cues>
+    <library name="OnAccepted">
+      <!-- shared accept handler (the vanilla mission-manager order): mission-manager entry
+           via create_mission+offercue, objective from the briefing, stats, offer removed, THEN our claim. -->
+      <actions>
+        <!-- CODEX offer terms: an advertised receiver cannot silently become another station. -->
+        <do_if value="$DeliveryTerms? and (not $DelivStation? or $DelivStation == null or not $DelivStation.exists or $DelivStation.owner != faction.{$fid})">
+          <show_notification text="'Delivery contract withdrawn: its receiving station is no longer available.'" />
+          <do_if value="Registry.$ByJob? and Registry.$ByJob.{$key}? and Registry.$ByJob.{$key} == $OfferCue">
+            <remove_value name="Registry.$ByJob.{$key}" />
+            <raise_lua_event name="'AIChat.contract_released'" param="'job=' + $job" />
+          </do_if>
+          <remove_offer cue="parent" />
+          <debug_text text="'AIC delivery offer unavailable on accept job=' + $job" filter="general" />
+          <cancel_cue cue="parent" />
+        </do_if>
+        <do_else>
+          <set_value name="$accepted" exact="true" />
+          <create_mission cue="parent" offercue="parent" abortable="true" />
+          <set_objective_from_briefing cue="parent" step="1" />
+          <set_value name="stat.missions_accepted" operation="add" />
+          <remove_offer cue="parent" />
+          <raise_lua_event name="'AIChat.contract_claimed'" param="'job=' + $job" />
+          <!-- registry entry KEPT on accept (#27): FRAGO dispatch targets the live mission cue via
+               Registry.$ByJob. Removal happens on abort/withdraw/cleanup instead. -->
+          <debug_text text="'AIC contract ACCEPTED job=' + $job" filter="general" />
+          <!-- G4 stage 5 (vanilla parity): activate the mission — endtime + RML gameplay handoff -->
+          <signal_cue cue="Activate" />
+        </do_else>
+      </actions>
+    </library>
+    <!-- CODEX offer briefing: prepare one immutable delivery bill and receiver before advertising.
+         Existing accepted saves without DeliveryTerms keep their original Deliver_Gate binding path. -->
+    <library name="Delivery_terms">
+      <actions>
+        <set_value name="$DelivStation" exact="null" />
+        <set_value name="$DeliverySector" exact="if $tsector == '' then $OfferObject.sector else null" />
+        <do_if value="$tsector != ''">
+          <find_sector name="$DeliverySectors" space="player.galaxy" multiple="true" />
+          <do_for_each name="$ds" in="$DeliverySectors">
+            <do_if value="$ds.knownname == $tsector">
+              <set_value name="$DeliverySector" exact="$ds" />
+              <break />
+            </do_if>
+          </do_for_each>
+        </do_if>
+        <do_if value="$DeliverySector != null and $wareid != '' and ware.{$wareid}? and ware.{$wareid}.averageprice gt 0">
+          <do_if value="$bindname != ''">
+            <find_station name="$DeliveryStations" space="$DeliverySector" owner="faction.{$fid}" multiple="true" />
+            <do_for_each name="$dst" in="$DeliveryStations">
+              <do_if value="$dst.knownname == $bindname">
+                <set_value name="$DelivStation" exact="$dst" />
+                <break />
+              </do_if>
+            </do_for_each>
+          </do_if>
+          <do_else>
+            <find_station name="$DelivStation" space="$DeliverySector" owner="faction.{$fid}" />
+          </do_else>
+          <do_if value="$DelivStation != null and $DelivStation.exists">
+            <set_value name="$DelivAmount" exact="([[($reward / ware.{$wareid}.averageprice), 500].min, 10].max)i" />
+            <set_value name="$DeliveryTerms" exact="1" />
+            <set_value name="$task" exact="$DelivAmount + ' x ' + ware.{$wareid}.name + ' to ' + $DelivStation.knownname + ' (' + $DeliverySector.knownname + ')'" />
+            <set_value name="$desc" exact="$desc + '\n\nDelivery: ' + $task + '.'" />
+            <debug_text text="'AIC delivery TERMS job=' + $job + ' amount=' + $DelivAmount + ' ware=' + $wareid + ' station=' + $DelivStation.knownname" filter="general" />
+          </do_if>
+        </do_if>
+      </actions>
+    </library>
+    <cue name="Registry" namespace="this">
+      <conditions>
+        <event_game_loaded />
+      </conditions>
+      <actions>
+        <set_value name="$ByJob" exact="table[]" />
+      </actions>
+    </cue>
+    <cue name="Registry_heal" namespace="this" checkinterval="10s">
+      <!-- #132 (Forge debug-watcher find): /refreshmd re-parses this file and WIPES the static Registry cue's
+           variables WITHOUT firing event_game_loaded — Registry.$ByJob then doesn't exist and every keyed
+           lookup hard-errors ("Property lookup failed"), killing ALL offer creation until the next game load.
+           Self-heal: re-create the table whenever it's missing. A refresh also resets THIS cue, so it re-arms
+           on every reset path. (Same gotcha family as #127 — MD namespace state dies on refresh while
+           everything referencing it persists.) -->
+      <conditions>
+        <check_value value="not Registry.$ByJob?" />
+      </conditions>
+      <actions>
+        <set_value name="Registry.$ByJob" exact="table[]" />
+        <debug_text text="'AIC Registry healed ($ByJob was missing — refreshmd wipe)'" filter="general" />
+      </actions>
+    </cue>
+    <cue name="Offer_contract" instantiate="true" namespace="this">
+      <conditions>
+        <event_object_signalled object="player.entity" param="'aic_rt'" param2="'contract_offer'"/>
+      </conditions>
+      <actions>
+        <set_value name="$d" exact="event.param3" />
+        <set_value name="$job" exact="if $d.$job_id? then $d.$job_id else ''" />
+        <set_value name="$fid" exact="if $d.$faction? then $d.$faction else ''" />
+        <!-- MONEY IS CENTS: Lua sends bridge-credits*100; (1Cr * cents) yields the right money value
+             (in-game proven: passing raw credits displayed reward/100). -->
+        <set_value name="$reward" exact="if $d.$reward? then ((1Cr) * ($d.$reward)) else 1000000Cr" />
+        <set_value name="$title" exact="if $d.$title? and $d.$title != null then $d.$title else 'FACTION CONTRACT'" />
+        <set_value name="$desc" exact="if $d.$summary? and $d.$summary != null and $d.$summary != '' then $d.$summary else 'A contract is open for bids - see the listed reward. Fulfil the objective and payment follows.'" />
+        <!-- (#70/G3 pre-offer + attrs diags stripped 2026-07-02 per D — the 'null is not a string' root cause
+             is FIXED (#93, objective verbs); lifecycle lines (offered/ACCEPTED/ACTIVATED/BOUND/ABORTED/
+             COMPLETED) are KEPT as the permanent in-game evidence layer) -->
+        <set_value name="$key" exact="'$' + $job" />
+        <!-- #137 v2 (watcher): a NULL $Client also errors — event_object_signalled rejects non-component
+             values at registration ("Value 'null' is not of type component"). The ONLY safe shape: every
+             path that does not create a REAL $Client cancels the instance BEFORE its children register
+             (children activate when parent actions complete) — see the no-station and dup-skip cancels. -->
+        <!-- #132: inline heal — the registry table may not exist (refreshmd wipe); create it before ANY keyed
+             lookup so offer creation never hard-errors again. -->
+        <do_if value="not Registry.$ByJob?">
+          <set_value name="Registry.$ByJob" exact="table[]" />
+        </do_if>
+        <!-- #902 review E5: a registry entry whose cue is gone (an offer withdrawn at a load by the old cleanup, which never removed its
+             key - Registry is a one-shot cue, so $ByJob lives in the save) is a FREE slot, not "already on the board": it refused the
+             first posting of every later crisis or war on that job id -->
+        <!-- CLAUDE (Forge md.variable_initial_state burn-down, Ken 2026-12-01): the offer station is known (null) on every path; the
+             accepted mission's cues read it, and an offer exists only when the search below found one -->
+        <set_value name="$OfferObject" exact="null" />
+        <do_if value="$job != '' and $fid != '' and faction.{$fid}? and (not Registry.$ByJob.{$key}? or not @Registry.$ByJob.{$key}.exists)">
+          <!-- offer hangs on a real station of the issuing faction; the offer is advertised in the player's
+               current sector list (v1 of the 'universal board' surface). -->
+          <find_station name="$OfferObject" owner="faction.{$fid}" space="player.galaxy" />
+          <do_if value="$OfferObject? and $OfferObject != null">
+            <!-- vanilla's exact accept-listener shape (genericmissions.xml ShowOffer): a VARIABLE holding the
+                 offer cue, listened to by a child cue — the `parent` keyword form did not fire (#75-G3). -->
+            <set_value name="$OfferCue" exact="this" />
+            <set_value name="$mtype" exact="if $d.$mtype? and $d.$mtype != null then $d.$mtype else 'fight'" />
+            <set_value name="$otype" exact="if $d.$otype? and $d.$otype != null then $d.$otype else 'custom'" />
+            <set_value name="$task" exact="if $d.$task? and $d.$task != null then $d.$task else $desc" />
+            <!-- G4: gameplay-handoff inputs (Lua already sends them) -->
+            <set_value name="$jtype" exact="if $d.$job_type? and $d.$job_type != null then $d.$job_type else ''" />
+            <set_value name="$tsector" exact="if $d.$sector? and $d.$sector != null then $d.$sector else ''" />
+            <set_value name="$tfaction" exact="if $d.$target? and $d.$target != null then $d.$target else ''" />
+            <set_value name="$urgency" exact="if $d.$urgency? and $d.$urgency != null then $d.$urgency else 3" />
+            <set_value name="$bindname" exact="if $d.$bind_name? and $d.$bind_name != null then $d.$bind_name else ''" />
+            <!-- A4: the VERB gates gameplay (mission-task-verbs doctrine); bridge always sends one -->
+            <set_value name="$verb" exact="if $d.$task_verb? and $d.$task_verb != null then $d.$task_verb else 'patrol'" />
+            <set_value name="$wareid" exact="if $d.$ware? and $d.$ware != null then $d.$ware else ''" />
+            <set_value name="$safesector" exact="if $d.$safe_sector? and $d.$safe_sector != null then $d.$safe_sector else ''" />
+            <do_if value="$verb == 'deliver'">
+              <include_actions ref="Delivery_terms" />
+            </do_if>
+            <do_if value="$verb == 'deliver' and not $DeliveryTerms?">
+              <raise_lua_event name="'AIChat.contract_released'" param="'job=' + $job" />
+              <debug_text text="'AIC delivery not offered job=' + $job + ' - no matching ware, sector or receiving station'" filter="general" />
+              <cancel_cue cue="this" />
+            </do_if>
+            <do_else>
+              <create_cue_actor cue="this" name="$Client">
+                <select faction="faction.{$fid}" tags="tag.crew" />
+                <owner exact="faction.{$fid}" />
+              </create_cue_actor>
+              <!-- #215: briefing action must be a REAL objective id — objective.{'custom'} evaluates null
+                   ("Evaluated value 'null' is not a string", latent since #204's otype=custom default; the
+                   offer still created so every mint-run logged one error). Preview verbs map to known-valid
+                   objectives; real gameplay objectives are set post-accept per the #93 doctrine. -->
+              <set_value name="$botype" exact="if $verb == 'patrol' then 'patrol' else 'flyto'"/>
+              <do_if value="$verb == 'deliver'">
+                <create_offer cue="this" location="$OfferObject" name="$title" description="$desc"
+                              difficulty="level.easy" actor="$Client" faction="faction.{$fid}"
+                              type="missiontype.{$mtype}" reward="$reward" duration="2h">
+                  <briefing>
+                    <objective step="1" action="objective.deliver" object="$DelivStation" text="$task" showunknownpath="true" />
+                  </briefing>
+                </create_offer>
+              </do_if>
+              <do_else>
+                <create_offer cue="this" location="$OfferObject" name="$title" description="$desc"
+                              difficulty="level.easy" actor="$Client" faction="faction.{$fid}"
+                              type="missiontype.{$mtype}" reward="$reward" duration="2h">
+                  <briefing>
+                    <objective step="1" action="objective.{$botype}" text="$task" />
+                  </briefing>
+                </create_offer>
+              </do_else>
+              <set_value name="Registry.$ByJob.{$key}" exact="this" />
+              <!-- CONSERVATION (audit rank 2): the issuer's funds are HELD for the offer that really stands (aic_reward.lua) - a duplicate
+                   job or a no-station post never gets here, so a repeated job id cannot reset what an accepted mission holds -->
+              <raise_lua_event name="'AIChat.contract_offered'" param="'job=' + $job + '|fac=' + $fid + '|amt=' + ($reward / 1Cr)i" />
+              <debug_text text="'AIC contract offered job=' + $job + ' fid=' + $fid + ' reward=' + ($reward / 1Cr)i + ' Cr'" filter="general" />
+              <!-- SPEC-CRISIS-SUPPLY-2 (GH #31 slice 2): when a real station shortage contract (supply_<station> or yard_<station>)
+                   stands on the board, its own station manager may contact the Commander in person if known, non-hostile and in comms range. -->
+              <do_if value="$verb == 'deliver' and ($job == 'supply_' + $DelivStation.knownname or $job == 'yard_' + $DelivStation.knownname) and @$DelivStation.isknown and @$DelivStation.tradenpc and @$DelivStation.owner.relationto.{faction.player} gt -0.1">
+                <run_actions ref="md.ai_influence_galaxynews.In_comms_range" result="$crIn">
+                  <param name="obj" value="$DelivStation"/>
+                </run_actions>
+                <do_if value="$crIn">
+                  <do_if value="not md.ai_influence_chat.Cards.$reachStn?">
+                    <set_value name="md.ai_influence_chat.Cards.$reachStn" exact="table[]"/>
+                  </do_if>
+                  <set_value name="md.ai_influence_chat.Cards.$reachStn.{'$s' + $DelivStation.idcode}" exact="$DelivStation"/>
+                  <set_value name="$crCan" exact="0"/>
+                  <find_ship name="$crShips" space="$DeliverySector" owner="faction.player" multiple="true" recursive="true"/>
+                  <do_for_each name="$crs" in="$crShips">
+                    <do_if value="$crCan == 0 and $crs.exists and $crs.cargo.{ware.{$wareid}}.count gt 0">
+                      <set_value name="$crCan" exact="1"/>
+                    </do_if>
+                  </do_for_each>
+                  <do_if value="$crCan == 0 and player.sector and player.sector.exists and player.sector != $DeliverySector">
+                    <find_ship name="$crHere" space="player.sector" owner="faction.player" multiple="true" recursive="true"/>
+                    <do_for_each name="$crh" in="$crHere">
+                      <do_if value="$crCan == 0 and $crh.exists and $crh.cargo.{ware.{$wareid}}.count gt 0">
+                        <set_value name="$crCan" exact="1"/>
+                      </do_if>
+                    </do_for_each>
+                  </do_if>
+                  <do_if value="$crCan == 0">
+                    <find_station name="$crOwn" space="player.galaxy" owner="faction.player" multiple="true"/>
+                    <do_for_each name="$cro" in="$crOwn">
+                      <!-- FIX CONTRACTS-PRODUCTS-1 (#171): container.products is a warelist (scriptproperties.xml), not a script list; use .count and .{$ware}.exists per vanilla precedent (no .indexof). -->
+                      <do_if value="$crCan == 0 and $cro.exists and $cro.products.count gt 0 and $cro.products.{ware.{$wareid}}.exists">
+                        <set_value name="$crCan" exact="1"/>
+                      </do_if>
+                    </do_for_each>
+                  </do_if>
+                  <raise_lua_event name="'AIChat.reach_crisis'" param="'job=' + $job + '|stn=' + $DelivStation.idcode + '|sname=' + $DelivStation.knownname + '|sector=' + $DeliverySector.knownname + '|fac=' + $fid + '|mgr=' + $DelivStation.tradenpc.knownname + '|mseed=' + $DelivStation.tradenpc.seed + '|wid=' + $wareid + '|ware=' + ware.{$wareid}.name + '|amt=' + $DelivAmount + '|price=' + (ware.{$wareid}.averageprice / 1Cr)i + '|val=' + ($reward / 1Cr)i + '|reward=' + ($reward / 1Cr)i + '|can=' + $crCan"/>
+                </do_if>
+                <do_else>
+                  <debug_text text="'AIC REACH CRISIS skipped out of comms range job=' + $job + ' stn=' + $DelivStation.knownname" filter="general"/>
+                </do_else>
+              </do_if>
+            </do_else>
+          </do_if>
+          <do_else>
+            <debug_text text="'AIC contract skipped (no station) job=' + $job + ' fid=' + $fid" filter="general" />
+            <!-- #137: nothing was offered — kill the instance NOW instead of leaving a listener-less zombie
+                 for Orphan_check to sweep (KeepAlive would otherwise pin it forever). -->
+            <cancel_cue cue="this" />
+          </do_else>
+        </do_if>
+        <do_else>
+          <!-- #137 v2: dup-skip / invalid-event path — no offer, no $Client → the instance must die before
+               its children (Accepted listens on $Client) register, or registration hard-errors. -->
+          <!-- #902 R12 never silent: a re-post refused because its job is still on the board read as "minted" and nothing changed -->
+          <debug_text text="'AIC contract not offered job=' + $job + (if $job != '' and Registry.$ByJob? and Registry.$ByJob.{$key}? then ' - that job is already on the board' else ' - no faction or no job id')" filter="general" />
+          <cancel_cue cue="this" />
+        </do_else>
+      </actions>
+      <cues>
+        <cue name="Accepted">
+          <!-- THE PROVEN SHAPE (vanilla mission manager):
+               "event_offer_accepted doesn't work" for modded create_offer offers — menu_map.lua /
+               menu_missionbriefing.lua instead SIGNAL THE OFFER'S ACTOR with param 'accept'.
+               hasmissionoffer/hasmission checks evaluate at event time (safe); $Client is a parent var but
+               object= filters resolve at delivery, not registration (the engine-proven form). -->
+          <conditions>
+            <event_object_signalled object="$Client" param="'accept'" />
+            <check_value value="parent.hasmissionoffer" />
+            <check_value value="not parent.hasmission" />
+            <check_value value="not $accepted?" />
+          </conditions>
+          <actions>
+            <include_actions ref="OnAccepted" />
+          </actions>
+        </cue>
+        <cue name="Accepted_offerevent">
+          <!-- belt-and-braces: vanilla's own listener shape (static sibling cue name — the only form that
+               registers; md.xsd requires the cue attr). If the engine ever fires it for modded offers, the
+               $accepted guard keeps the two listeners idempotent. -->
+          <conditions>
+            <event_offer_accepted cue="Offer_contract" />
+            <check_value value="not $accepted?" />
+          </conditions>
+          <actions>
+            <include_actions ref="OnAccepted" />
+          </actions>
+        </cue>
+        <cue name="Aborted">
+          <!-- player abort raises event_mission_aborted on the
+               mission's cue; without this listener the aborted mission LINGERS in the log (Ken's report).
+               remove_mission clears the log entry; the bridge release reopens the job so the market
+               re-offers it; cancel_cue ends this contract instance (a re-offer is a fresh instance). -->
+          <conditions>
+            <event_mission_aborted cue="Offer_contract" />
+            <!-- #146: an ISSUER revocation also removes the mission as 'aborted' — but that is the issuer's
+                 withdrawal, not the player walking away: no reputation penalty, no market re-release
+                 (Revoke_contract already handled the teardown; $revoked suppresses this path). -->
+            <check_value value="not $revoked?" />
+          </conditions>
+          <actions>
+            <!-- type="aborted" = vanilla parity (gm_escort.xml:918) — routes through the engine's abort
+                 accounting instead of a bare removal -->
+            <remove_mission cue="parent" type="aborted" />
+            <!-- abort costs reputation (Ken 2026-07-01): vanilla pays completion notoriety via
+                 add_faction_relation (gm_bringitems.xml:1040) — the abort ding is the same mechanism,
+                 negative and small. No relationchangereason.missionaborted exists; missionfailed is closest. -->
+            <do_if value="$fid != '' and faction.{$fid}?">
+              <do_if value="not faction.player.isdiplomacyexcluded.{faction.{$fid}} and not faction.{$fid}.isdiplomacyexcluded.{faction.player}">
+                <add_faction_relation faction="faction.player" otherfaction="faction.{$fid}" value="-0.02"
+                                    reason="relationchangereason.missionfailed" />
+              </do_if>
+              <do_else><debug_text text="'AIC STORY-PAIR relation change held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+              <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                <param name="title" value="'Contract abandoned: ' + $title"/>
+                <param name="body" value="faction.{$fid}.knownname + (if faction.player.isdiplomacyexcluded.{faction.{$fid}} or faction.{$fid}.isdiplomacyexcluded.{faction.player} then ' notes the breach of contract. Standing with them is unchanged.' else ' notes the breach of contract. Standing with them has suffered.')"/>
+                <param name="cat" value="'missions'"/>
+                <param name="tab" value="'econ'"/>
+                <param name="fac" value="faction.{$fid}"/>
+              </run_actions>
+            </do_if>
+            <!-- #616 the ending says WHAT ended and how: the faction's service ledger records it (once per job) -->
+                  <raise_lua_event name="'AIChat.contract_aborted'" param="'job=' + $job + '|outcome=abandoned|fac=' + $fid + '|type=' + (if $jtype? then $jtype else '') + '|reward=' + ($reward / 1Cr)i + '|title=' + $title" />
+            <do_if value="Registry.$ByJob?">
+              <remove_value name="Registry.$ByJob.{$key}" />
+            </do_if>
+            <debug_text text="'AIC contract ABORTED job=' + $job" filter="general" />
+            <cancel_cue cue="parent" />
+          </actions>
+        </cue>
+        <cue name="Activate">
+          <!-- G4 stage 5 (wiki vanilla-mission-parity-audit): vanilla missions activate with an endtime and
+               hand ALL live gameplay to an RML library (gm_patrol.xml:609-639). Signalled by OnAccepted;
+               children only enable after these actions run, so RML params see the variables (late binding).
+
+               ⚠ VERB GATE REGISTRY (keep current — every fix to the shared bind/ref/end shape propagates to
+               ALL of these by hand; see wiki adding-a-mission-verb runbook for the 6 layers a new verb needs):
+                 Patrol_Gate    verbs: patrol|secure   engine: RML_Patrol            bind: sector (Destinations)
+                 Follow_Gate    verb:  follow_support  engine: RML_Follow_Object     bind: friendly fight ship
+                 Recon_Gate     verb:  recon           engine: RML_Scan              bind: enemy/any station
+                 Interdict_Gate verb:  interdict       engine: RML_Destroy_Entities  bind: enemy trade group
+                 Defend_Gate    verb:  defend          engine: RML_Protect_Object    bind: $bindname station first
+                 Destroy_Gate   verb:  destroy         engine: RML_Destroy_Entities  bind: enemy fight group
+                 Escort_Gate    verb:  escort          engine: RML_Escort            bind: $bindname ship first
+               Shared end path: ALL RMLs signal MissionEnded (success -> payout chain; fail -> release+penalty).
+               Cause-link rule: gates read the bridge $bindname BEFORE searching the galaxy (A2, #113). -->
+          <conditions>
+            <event_cue_signalled />
+          </conditions>
+          <actions>
+            <set_value name="$MC" exact="parent" />
+            <!-- ONE mission window, urgency-derived (kills the dual 4h literals — 2026-07-02 AAR pick):
+                 urgency 3 → 5h · 5 → 7h. Used by endtime AND MissionTimeout. -->
+            <set_value name="$Window" exact="2h + (1h * $urgency)" />
+            <update_mission cue="parent" endtime="player.age + $Window" />
+            <!-- resolve the CONTRACT's target sector by name (find_sector by name);
+                 fallback = the offer station's sector -->
+            <set_value name="$PatrolSector" exact="$OfferObject.sector" />
+            <do_if value="$tsector != ''">
+              <find_sector name="$AllSectors" space="player.galaxy" multiple="true" />
+              <do_for_each name="$s" in="$AllSectors">
+                <do_if value="$s.knownname == $tsector">
+                  <set_value name="$PatrolSector" exact="$s" />
+                </do_if>
+              </do_for_each>
+            </do_if>
+            <!-- FULL 8-element destination entry — RML_Patrol.StartMission reads .{2}..{8} unguarded
+                 (in-game proven: 1-element entry threw "Property lookup failed: $DestinationEntry.{2..7}").
+                 Shape copied from story_diplomacy_intro.xml:4614:
+                 [target, offset, range, alias, objectivetype, mintime, maxtime, spawnoffset]
+                 WINDOW FROM ASSESSMENT (#100 defect: hardcoded 1min paid 232k for 60 quiet seconds) —
+                 mintime 3min×urgency (u3=9min, u5=15min), maxtime double that. -->
+            <set_value name="$PatrolMin" exact="3min * $urgency" />
+            <set_value name="$Destinations"
+                       exact="[[$PatrolSector, null, 0m, $PatrolSector.knownname, objective.patrol, $PatrolMin, 2 * $PatrolMin, null]]" />
+            <set_value name="$EnemyFactions" exact="if $tfaction != '' and faction.{$tfaction}? then [faction.{$tfaction}] else [faction.xenon]" />
+            <!-- UNIVERSAL GUIDANCE (Ken 2026-07-02 "no bar"): the yellow objective bar/guidance only renders
+                 when the objective carries a TARGET (MissionOffer_AddObjectiveSteps: object=/group= on
+                 every step; rml_flyto.xml:315 same). Text-only objective.custom never draws it. Every contract
+                 now activates with a real fly-to-the-AO objective; RML-wired types (patrol) then override step
+                 1 with their own refined objectives. showunknownpath: the AO may be unexplored (fog of war). -->
+            <set_objective cue="parent" step="1" action="objective.flyto" object="$PatrolSector"
+                           text="$PatrolSector.knownname" showunknownpath="true" />
+            <debug_text text="'AIC contract ACTIVATED job=' + $job + ' jtype=' + $jtype + ' patrolsector=' + $PatrolSector.knownname" filter="general" />
+          </actions>
+          <cues>
+            <cue name="Patrol_Gate" onfail="cancel">
+              <!-- A4: gate by VERB — 'secure' shares the patrol engine per the verb table (RML_Patrol) -->
+              <conditions>
+                <check_value value="$verb == 'patrol' or $verb == 'secure'" />
+              </conditions>
+              <cues>
+                <cue name="Patrol_Ref" ref="md.RML_Patrol.Patrol">
+                  <param name="EndSignalCue" value="MissionEnded" />
+                  <param name="MissionCue" value="$MC" />
+                  <param name="Faction" value="faction.{$fid}" />
+                  <param name="EnemyFactions" value="$EnemyFactions" />
+                  <param name="Destinations" value="$Destinations" />
+                </cue>
+              </cues>
+            </cue>
+            <cue name="Escort_Gate" onfail="cancel">
+              <!-- G4a (Ken's rule: no contract without a bindable REAL object): requisition a REAL freighter of
+                   the issuing faction and run it INTO the AO — the supply convoy materially happens. RML_Escort
+                   COMMANDEERS the ship (rml_escort.xml:92, cancel_all_orders + move to TargetLocation) — that is
+                   deliberate doctrine: High Command requisitions the hull. Proximity-gated like vanilla
+                   (gm_escort nests Escort_Ref under ReachedDepartureLocation): the RML only starts once the
+                   player is on station with the freighter, so it never departs unescorted. -->
+              <conditions>
+                <check_value value="$verb == 'escort'" />
+              </conditions>
+              <actions>
+                <!-- A2 CAUSE-LINKED BINDING (Ken doctrine: "linked to the cause"): bind THE assessed
+                     threatened asset first — the surviving ship from the events that spooled this operation
+                     (bridge bind_name from assessment.threatened_assets). Name-match, same pattern as
+                     sector-by-name. -->
+                <set_value name="$TargetShip" exact="null" />
+                <do_if value="$bindname != ''">
+                  <find_ship name="$Candidates" space="player.galaxy" owner="faction.{$fid}"
+                             checkoperational="true" multiple="true" />
+                  <do_for_each name="$cs" in="$Candidates">
+                    <do_if value="$cs.knownname == $bindname">
+                      <set_value name="$TargetShip" exact="$cs" />
+                      <debug_text text="'AIC escort CAUSE-LINKED bind: ' + $bindname" filter="general" />
+                      <break />
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+                <!-- fallback: nearest REAL freighter to the AO (gm_trackship.xml:853 filter shape; #95).
+                     Documented deviation from the strict no-candidate-no-contract rule until A4's bridge-side
+                     verb preconditions land. -->
+                <do_if value="not $TargetShip? or $TargetShip == null">
+                  <find_ship name="$TargetShip" space="player.galaxy" owner="faction.{$fid}"
+                             class="[class.ship_l, class.ship_m]" primarypurpose="purpose.trade"
+                             commandeerable="true" docked="false" checkoperational="true" multiple="false"
+                             sortbydistanceto="$PatrolSector" />
+                </do_if>
+                <do_if value="$TargetShip? and $TargetShip != null and $TargetShip.exists">
+                  <set_value name="$DepartureLocation" exact="$TargetShip.sector" />
+                  <!-- destination must be a DOCKABLE OBJECT, not a sector (in-game proven: RML_Escort calls
+                       $TargetLocation.sector — null on a raw sector, SearchReinforcements spammed errors and
+                       the convoy could never 'arrive'; completion = docking, Ken escorted 20min open-ended).
+                       Issuing faction's station in the AO; fallback any AO station; last resort the offer
+                       station. -->
+                  <find_station name="$TargetLocation" space="$PatrolSector" owner="faction.{$fid}" />
+                  <do_if value="not $TargetLocation? or $TargetLocation == null">
+                    <find_station name="$TargetLocation" space="$PatrolSector" />
+                  </do_if>
+                  <do_if value="not $TargetLocation? or $TargetLocation == null">
+                    <set_value name="$TargetLocation" exact="$OfferObject" />
+                  </do_if>
+                  <!-- leg 1 guidance: the SHIP (X4 renders 'target is in <sector>' then refines in-sector).
+                       THE GOAL IS IN THE ORDER (Ken doctrine): the objective states destination, not just
+                       target — "escort X to safety", never "escort X in circles". -->
+                  <!-- #147 DESTINATION TELEMETRY (Ken directive: "not just the station but the sector and how
+                       far we are from it"): objective carries station + SECTOR; a live updater below refreshes
+                       the remaining jumps/distance every 60s. gatedistance = engine-proven
+                       (order.da.infestation.protectposition.xml). -->
+                  <set_objective cue="$MC" step="1" action="objective.escort" object="$TargetShip"
+                                 text="$TargetShip.knownname + ' to ' + (if $TargetLocation? and $TargetLocation != null then ($TargetLocation.knownname + ' in ' + $TargetLocation.sector.knownname) else $PatrolSector.knownname)"
+                                 showunknownpath="true" />
+                  <do_if value="$TargetLocation? and $TargetLocation != null">
+                    <show_notification text="'Escort ' + $TargetShip.knownname + ': destination ' + $TargetLocation.knownname + ' in ' + $TargetLocation.sector.knownname" />
+                  </do_if>
+                  <debug_text text="'AIC escort BOUND ship=' + $TargetShip.knownname + ' from=' + $DepartureLocation.knownname + ' to=' + (if $TargetLocation? and $TargetLocation != null then $TargetLocation.knownname else 'NULL') + ' (station dock = completion)'" filter="general" />
+                </do_if>
+                <do_else>
+                  <debug_text text="'AIC escort: no bindable freighter for ' + $fid + ' — AO objective stands, timeout recycles'" filter="general" />
+                </do_else>
+              </actions>
+              <cues>
+                <cue name="Escort_Telemetry" instantiate="true" checkinterval="60s">
+                  <!-- #147: live "how far" — refresh the objective with remaining jumps (cross-sector,
+                       gatedistance = engine-proven) or km (same sector) every minute while the mission runs. -->
+                  <conditions>
+                    <check_value value="$MC? and $MC.hasmission and $TargetShip? and $TargetShip != null and $TargetShip.exists and $TargetLocation? and $TargetLocation != null" />
+                  </conditions>
+                  <actions>
+                    <set_value name="$LocJumps" exact="$TargetShip.sector.gatedistance.{$TargetLocation.sector}" />
+                    <!-- #149: in-sector, X4's native guidance shows live distance on the HUD — a text copy was
+                         redundant AND the length arithmetic nulled (Ken's "(null km out)" screenshot). The
+                         same-sector state is 'final approach'; jumps carry the cross-sector story. -->
+                    <set_value name="$LocRemain" exact="if $LocJumps == 1 then '1 jump out' else (if $LocJumps gt 1 then ($LocJumps + ' jumps out') else 'final approach')" />
+                    <set_objective cue="$MC" step="1" action="objective.escort" object="$TargetShip"
+                                   text="$TargetShip.knownname + ' to ' + $TargetLocation.knownname + ' in ' + $TargetLocation.sector.knownname + ' (' + $LocRemain + ')'"
+                                   showunknownpath="true" />
+                  </actions>
+                </cue>
+                <cue name="Escort_Begin" checkinterval="5s">
+                  <conditions>
+                    <check_value value="$TargetShip? and $TargetShip != null and $TargetShip.exists
+                                        and player.entity.distanceto.{$TargetShip} lt 15km" />
+                  </conditions>
+                  <actions>
+                    <show_notification text="'Convoy escort commencing: ' + $TargetShip.knownname + ' making for ' + $TargetLocation.knownname" />
+                    <debug_text text="'AIC escort BEGINS job=' + $job" filter="general" />
+                  </actions>
+                  <cues>
+                    <cue name="Escort_Ref" ref="md.RML_Escort.Escort">
+                      <param name="MissionCue" value="$MC" />
+                      <param name="EndSignalCue" value="MissionEnded" />
+                      <param name="ObjectiveText" value="$TargetShip.knownname + ' to ' + (if $TargetLocation? and $TargetLocation != null then $TargetLocation.knownname else $PatrolSector.knownname)" />
+                      <param name="TargetShip" value="$TargetShip" />
+                      <param name="TargetLocation" value="$TargetLocation" />
+                      <param name="DepartureLocation" value="$DepartureLocation" />
+                      <param name="StartStep" value="2" />
+                      <param name="Faction" value="faction.{$fid}" />
+                      <param name="EnemyFactions" value="$EnemyFactions" />
+                      <param name="NoBoost" value="true" />
+                      <param name="EnemyStrength" value="4" />
+                    </cue>
+                  </cues>
+                </cue>
+              </cues>
+            </cue>
+            <cue name="Recover_Gate" onfail="cancel">
+              <!-- R11 (verb: recover — 'extract materiel from an area not under friendly control'): bind a
+                   REAL abandoned hull (faction.ownerless — vanilla's identity per
+                   interrupt.foundabandonedship.xml); claiming is the NATIVE player action, so no RML — the
+                   end cues sense ownership: player claims it → success; hull destroyed → failure. -->
+              <conditions>
+                <check_value value="$verb == 'recover'" />
+              </conditions>
+              <actions>
+                <find_ship name="$Wreck" space="$PatrolSector" owner="faction.ownerless" multiple="false" />
+                <do_if value="$Wreck? and $Wreck != null and $Wreck.exists">
+                  <set_objective cue="$MC" step="1" action="objective.claim" object="$Wreck"
+                                 text="$Wreck.knownname" showunknownpath="true" />
+                  <debug_text text="'AIC recover BOUND wreck=' + $Wreck.knownname" filter="general" />
+                </do_if>
+                <do_else>
+                  <debug_text text="'AIC recover: no abandoned hull in AO — objective stands, window recycles'" filter="general" />
+                </do_else>
+              </actions>
+              <cues>
+                <cue name="Recover_Claimed" checkinterval="10s">
+                  <conditions>
+                    <check_value value="$Wreck? and $Wreck != null and $Wreck.exists
+                                        and $Wreck.owner == faction.player" />
+                  </conditions>
+                  <actions>
+                    <set_value name="MissionEnded.$EndFeedbackValue" exact="1" />
+                    <signal_cue cue="MissionEnded" />
+                    <debug_text text="'AIC recover CLAIMED — success'" filter="general" />
+                  </actions>
+                </cue>
+                <cue name="Recover_WreckLost">
+                  <conditions>
+                    <event_object_destroyed object="$Wreck" />
+                  </conditions>
+                  <actions>
+                    <set_value name="MissionEnded.$EndFeedbackValue" exact="-1" />
+                    <signal_cue cue="MissionEnded" />
+                  </actions>
+                </cue>
+              </cues>
+            </cue>
+            <cue name="Deliver_Gate" onfail="cancel">
+              <!-- R8 (verb: deliver — 'wares received at the station'): a REAL buy offer on a REAL receiving
+                   station (create_trade_offer recipe from story_diplomacy_intro.xml:1355 — the shipping
+                   caller; missioncue-bound so the offer dies with this contract). Amount derives from the
+                   committed reward at avgprice, clamped 10..500 — money and cargo agree (words≠resources). -->
+              <conditions>
+                <check_value value="$verb == 'deliver'" />
+              </conditions>
+              <actions>
+                <do_if value="$wareid != '' and ware.{$wareid}?">
+                  <do_if value="not $DeliveryTerms?">
+                    <!-- #622 cause-linked first (the Defend_Gate pattern): the station that RAN DRY, by name. The power
+                         crisis used to mint verb=supply, which no gate handles - an accepted supply contract could
+                         never complete; and without the bind, any same-faction station in the sector took the delivery. -->
+                    <set_value name="$DelivStation" exact="null" />
+                    <do_if value="$bindname != ''">
+                      <find_station name="$DsCands" space="$PatrolSector" multiple="true" />
+                      <do_for_each name="$dsc" in="$DsCands">
+                        <do_if value="$dsc.knownname == $bindname">
+                          <set_value name="$DelivStation" exact="$dsc" />
+                          <debug_text text="'AIC deliver CAUSE-LINKED bind: ' + $bindname" filter="general" />
+                          <break />
+                        </do_if>
+                      </do_for_each>
+                    </do_if>
+                    <do_if value="$DelivStation == null">
+                      <find_station name="$DelivStation" space="$PatrolSector" owner="faction.{$fid}" />
+                    </do_if>
+                    <do_if value="not $DelivStation? or $DelivStation == null">
+                      <find_station name="$DelivStation" space="$PatrolSector" />
+                    </do_if>
+                  </do_if>
+                  <do_if value="$DelivStation? and $DelivStation != null and $DelivStation.exists and (not $DeliveryTerms? or $DelivStation.owner == faction.{$fid})">
+                    <do_if value="not $DelivAmount?">
+                      <set_value name="$DelivAmount"
+                                 exact="[[($reward / ware.{$wareid}.averageprice), 500].min, 10].max" />
+                    </do_if>
+                    <create_trade_offer buyer="$DelivStation" object="$DelivStation" ware="ware.{$wareid}"
+                                        amount="$DelivAmount" missioncue="namespace" name="$TradeOffer"
+                                        playeronly="true" price="ware.{$wareid}.minprice" />
+                    <create_list name="$TradeOfferList" />
+                    <append_to_list name="$TradeOfferList" exact="$TradeOffer" />
+                    <set_value name="$WareBill" exact="table[]" />
+                    <set_value name="$WareBill.{ware.{$wareid}}" exact="$DelivAmount" />
+                    <set_objective cue="$MC" step="1" action="objective.deliver" object="$DelivStation"
+                                   text="$DelivAmount + ' x ' + ware.{$wareid}.name" showunknownpath="true" />
+                    <debug_text text="'AIC deliver BOUND ' + $DelivAmount + 'x ' + $wareid + ' to ' + $DelivStation.knownname" filter="general" />
+                  </do_if>
+                </do_if>
+                <do_if value="$DeliveryTerms? and (not $DelivStation? or $DelivStation == null or not $DelivStation.exists or $DelivStation.owner != faction.{$fid})">
+                  <show_notification text="'Delivery contract cannot continue: its receiving station is no longer available.'" />
+                  <set_value name="MissionEnded.$EndFeedbackValue" exact="-1" />
+                  <signal_cue cue="MissionEnded" />
+                  <debug_text text="'AIC delivery terms unavailable after accept job=' + $job" filter="general" />
+                </do_if>
+                <do_elseif value="not $DelivStation? or $DelivStation == null">
+                  <debug_text text="'AIC deliver: no ware/station — objective stands, window recycles'" filter="general" />
+                </do_elseif>
+              </actions>
+              <cues>
+                <cue name="Deliver_Ref_Gate" onfail="cancel">
+                  <conditions>
+                    <check_value value="$TradeOffer? and $TradeOffer != null" />
+                  </conditions>
+                  <cues>
+                    <cue name="Deliver_Ref" ref="md.RML_Deliver_Wares.DeliverWares">
+                      <param name="EndSignalCue" value="MissionEnded" />
+                      <param name="MissionCue" value="$MC" />
+                      <param name="StartStep" value="1" />
+                      <param name="Station" value="$DelivStation" />
+                      <param name="Wares" value="$WareBill" />
+                      <param name="Offers" value="$TradeOfferList" />
+                      <param name="PlayerOnly" value="true" />
+                    </cue>
+                  </cues>
+                </cue>
+              </cues>
+            </cue>
+            <cue name="Evacuate_Gate" onfail="cancel">
+              <!-- R10 (verb: evacuate — 'remove personnel from danger'): a REAL passenger (create_cue_actor,
+                   same pattern as offer clients) on the threatened AO station (bindname/damaged first),
+                   delivered to a SAFE station of the issuing faction OUTSIDE the AO.
+                   Engine: RML_Transport_Passengers_V2 (TimeOut=$Window). -->
+              <conditions>
+                <check_value value="$verb == 'evacuate'" />
+              </conditions>
+              <actions>
+                <set_value name="$EvacFrom" exact="null" />
+                <do_if value="$bindname != ''">
+                  <find_station name="$EvCands" space="$PatrolSector" multiple="true" />
+                  <do_for_each name="$ec" in="$EvCands">
+                    <do_if value="$ec.knownname == $bindname">
+                      <set_value name="$EvacFrom" exact="$ec" />
+                      <debug_text text="'AIC evacuate CAUSE-LINKED bind: ' + $bindname" filter="general" />
+                      <break />
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+                <do_if value="not $EvacFrom? or $EvacFrom == null">
+                  <find_station name="$EvacFrom" space="$PatrolSector" owner="faction.{$fid}" />
+                </do_if>
+                <do_if value="$EvacFrom? and $EvacFrom != null">
+                  <!-- A5(e): the bridge computed a SAFE sector (owned, uncontested, no live op) — resolve it
+                       by name and dock the evacuees THERE; fallback = nearest own station outside the AO
+                       (the pre-A5e behavior, now the documented deviation) -->
+                  <set_value name="$EvacTo" exact="null" />
+                  <do_if value="$safesector != ''">
+                    <find_sector name="$SafeCands" space="player.galaxy" multiple="true" />
+                    <do_for_each name="$ssec" in="$SafeCands">
+                      <do_if value="$ssec.knownname == $safesector">
+                        <find_station name="$EvacTo" space="$ssec" owner="faction.{$fid}" />
+                        <do_if value="$EvacTo? and $EvacTo != null">
+                          <debug_text text="'AIC evacuate SAFE-SECTOR dest: ' + $safesector" filter="general" />
+                        </do_if>
+                        <break />
+                      </do_if>
+                    </do_for_each>
+                  </do_if>
+                  <do_if value="not $EvacTo? or $EvacTo == null">
+                    <find_station name="$EvacCands" owner="faction.{$fid}" space="player.galaxy" multiple="true"
+                                  sortbydistanceto="$EvacFrom" />
+                    <do_for_each name="$cand" in="$EvacCands">
+                      <do_if value="$cand.sector != $PatrolSector">
+                        <set_value name="$EvacTo" exact="$cand" />
+                        <break />
+                      </do_if>
+                    </do_for_each>
+                  </do_if>
+                  <do_if value="$EvacTo? and $EvacTo != null">
+                    <create_cue_actor cue="this" name="$Evacuee">
+                      <select faction="faction.{$fid}" tags="tag.crew" />
+                      <owner exact="faction.{$fid}" />
+                    </create_cue_actor>
+                    <set_objective cue="$MC" step="1" action="objective.pickup" object="$EvacFrom"
+                                   text="$EvacFrom.knownname" showunknownpath="true" />
+                    <debug_text text="'AIC evacuate BOUND from=' + $EvacFrom.knownname + ' to=' + $EvacTo.knownname" filter="general" />
+                  </do_if>
+                </do_if>
+                <do_if value="not $EvacTo? or $EvacTo == null">
+                  <debug_text text="'AIC evacuate: no viable from/to pair — objective stands, window recycles'" filter="general" />
+                </do_if>
+              </actions>
+              <cues>
+                <cue name="Evacuate_Ref_Gate" onfail="cancel">
+                  <conditions>
+                    <check_value value="$Evacuee? and $Evacuee != null and $EvacTo? and $EvacTo != null" />
+                  </conditions>
+                  <cues>
+                    <cue name="Evacuate_Ref" ref="md.RML_Transport_Passengers_V2.TransportPassengers_V2">
+                      <param name="EndSignalCue" value="MissionEnded" />
+                      <param name="MissionCue" value="$MC" />
+                      <param name="StartStep" value="1" />
+                      <param name="Passenger" value="$Evacuee" />
+                      <param name="StartObject" value="$EvacFrom" />
+                      <param name="Destination" value="$EvacTo" />
+                      <param name="TimeOut" value="$Window" />
+                      <param name="SkipConversation" value="true" />
+                    </cue>
+                  </cues>
+                </cue>
+              </cues>
+            </cue>
+            <cue name="Follow_Gate" onfail="cancel">
+              <!-- R2 (verb: follow and support — the #97 doctrine case): accompany a REAL tasked friendly
+                   element. FollowObject is deliberately open-ended (rml_follow_object: the CALLER ends it) —
+                   success = the element survives the window; element lost = failure. -->
+              <conditions>
+                <check_value value="$verb == 'follow_support'" />
+              </conditions>
+              <actions>
+                <find_ship name="$Element" space="$PatrolSector" owner="faction.{$fid}"
+                           primarypurpose="purpose.fight" checkoperational="true" multiple="false" />
+                <do_if value="$Element? and $Element != null and $Element.exists">
+                  <set_objective cue="$MC" step="1" action="objective.follow" object="$Element"
+                                 text="$Element.knownname" showunknownpath="true" />
+                  <debug_text text="'AIC follow BOUND element=' + $Element.knownname" filter="general" />
+                </do_if>
+                <do_else>
+                  <debug_text text="'AIC follow: no friendly element in AO — objective stands, window recycles'" filter="general" />
+                </do_else>
+              </actions>
+              <cues>
+                <cue name="Follow_Ref_Gate" onfail="cancel">
+                  <conditions>
+                    <check_value value="$Element? and $Element != null and $Element.exists" />
+                  </conditions>
+                  <cues>
+                    <cue name="Follow_Ref" ref="md.RML_Follow_Object.FollowObject">
+                      <param name="MissionCue" value="$MC" />
+                      <param name="StartStep" value="1" />
+                      <param name="Target" value="$Element" />
+                      <param name="Range_Min" value="500m" />
+                      <param name="Range_Max" value="10km" />
+                    </cue>
+                    <cue name="Follow_Success">
+                      <delay exact="$Window" />
+                      <actions>
+                        <do_if value="$MC.hasmission and $Element.exists">
+                          <set_value name="MissionEnded.$EndFeedbackValue" exact="1" />
+                          <signal_cue cue="MissionEnded" />
+                        </do_if>
+                      </actions>
+                    </cue>
+                    <cue name="Follow_ElementLost">
+                      <conditions>
+                        <event_object_destroyed object="$Element" />
+                      </conditions>
+                      <actions>
+                        <set_value name="MissionEnded.$EndFeedbackValue" exact="-1" />
+                        <signal_cue cue="MissionEnded" />
+                      </actions>
+                    </cue>
+                  </cues>
+                </cue>
+              </cues>
+            </cue>
+            <cue name="Recon_Gate" onfail="cancel">
+              <!-- R9 (verb: recon — 'reconnoitre and report dispositions'): scan a REAL enemy station in the
+                   AO (RML_Scan mode 2: TargetStation); no enemy station → any non-issuing station (dispositions
+                   are dispositions); none at all → AO objective stands. -->
+              <conditions>
+                <check_value value="$verb == 'recon'" />
+              </conditions>
+              <actions>
+                <set_value name="$ScanStation" exact="null" />
+                <do_if value="$tfaction != '' and faction.{$tfaction}?">
+                  <find_station name="$ScanStation" space="$PatrolSector" owner="faction.{$tfaction}" />
+                </do_if>
+                <do_if value="not $ScanStation? or $ScanStation == null">
+                  <find_station name="$ScanStation" space="$PatrolSector" />
+                </do_if>
+                <do_if value="$ScanStation? and $ScanStation != null">
+                  <set_objective cue="$MC" step="1" action="objective.scan" object="$ScanStation"
+                                 text="$ScanStation.knownname" showunknownpath="true" />
+                  <debug_text text="'AIC recon BOUND station=' + $ScanStation.knownname" filter="general" />
+                </do_if>
+                <do_else>
+                  <debug_text text="'AIC recon: no station in AO — objective stands, window recycles'" filter="general" />
+                </do_else>
+              </actions>
+              <cues>
+                <cue name="Recon_Ref_Gate" onfail="cancel">
+                  <conditions>
+                    <check_value value="$ScanStation? and $ScanStation != null" />
+                  </conditions>
+                  <cues>
+                    <cue name="Recon_Ref" ref="md.RML_Scan.Scan">
+                      <param name="EndSignalCue" value="MissionEnded" />
+                      <param name="MissionCue" value="$MC" />
+                      <param name="StartStep" value="1" />
+                      <param name="ScanObjective" value="objective.scan" />
+                      <param name="ObjectiveText" value="$ScanStation.knownname" />
+                      <param name="TargetStation" value="$ScanStation" />
+                    </cue>
+                  </cues>
+                </cue>
+              </cues>
+            </cue>
+            <cue name="Interdict_Gate" onfail="cancel">
+              <!-- R7 (verb: interdict — 'prevent enemy use of the route'): bind REAL enemy TRADE traffic
+                   present in the AO and hand it to the kill engine — logistics, not warships. -->
+              <conditions>
+                <check_value value="$verb == 'interdict'" />
+              </conditions>
+              <actions>
+                <create_group groupname="$TradeTargets" />
+                <do_if value="$tfaction != '' and faction.{$tfaction}?">
+                  <find_ship name="$TradeShips" space="$PatrolSector" owner="faction.{$tfaction}"
+                             primarypurpose="purpose.trade" checkoperational="true" multiple="true" />
+                  <do_for_each name="$ts2" in="$TradeShips">
+                    <do_if value="$TradeTargets.count lt 5 and $ts2.exists">
+                      <add_to_group groupname="$TradeTargets" object="$ts2" />
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+                <do_if value="$TradeTargets.count gt 0">
+                  <set_objective cue="$MC" step="1" action="objective.kill" group="$TradeTargets"
+                                 text="'Enemy logistics in ' + $PatrolSector.knownname" showunknownpath="true" />
+                  <debug_text text="'AIC interdict BOUND n=' + $TradeTargets.count + ' trade hulls'" filter="general" />
+                </do_if>
+                <do_else>
+                  <debug_text text="'AIC interdict: no enemy traffic in AO — objective stands, window recycles'" filter="general" />
+                </do_else>
+              </actions>
+              <cues>
+                <cue name="Interdict_Ref_Gate" onfail="cancel">
+                  <conditions>
+                    <check_value value="$TradeTargets.count gt 0" />
+                  </conditions>
+                  <cues>
+                    <cue name="Interdict_Ref" ref="md.RML_Destroy_Entities.DestroyEntities">
+                      <param name="EndSignalCue" value="MissionEnded" />
+                      <param name="MissionCue" value="$MC" />
+                      <param name="StartStep" value="1" />
+                      <param name="UpdateBriefing" value="true" />
+                      <param name="Targets_Param" value="$TradeTargets" />
+                    </cue>
+                  </cues>
+                </cue>
+              </cues>
+            </cue>
+            <cue name="Defend_Gate" onfail="cancel">
+              <!-- R5 (verb: defend — 'asset intact through the window'): guard a REAL station of the issuing
+                   faction in the AO with vanilla's protect engine (RML_Protect_Object.ProtectObject —
+                   EndTime=$Window + EndTimeIsSuccess default true = doctrinal success on survival). -->
+              <conditions>
+                <check_value value="$verb == 'defend'" />
+              </conditions>
+              <actions>
+                <!-- cause-linked first (A2 generalized): the ASSESSED damaged station by name -->
+                <set_value name="$GuardStation" exact="null" />
+                <do_if value="$bindname != ''">
+                  <find_station name="$StCands" space="$PatrolSector" multiple="true" />
+                  <do_for_each name="$sc" in="$StCands">
+                    <do_if value="$sc.knownname == $bindname">
+                      <set_value name="$GuardStation" exact="$sc" />
+                      <debug_text text="'AIC defend CAUSE-LINKED bind: ' + $bindname" filter="general" />
+                      <break />
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+                <do_if value="not $GuardStation? or $GuardStation == null">
+                  <find_station name="$GuardStation" space="$PatrolSector" owner="faction.{$fid}" />
+                </do_if>
+                <do_if value="not $GuardStation? or $GuardStation == null">
+                  <find_station name="$GuardStation" space="$PatrolSector" />
+                </do_if>
+                <do_if value="$GuardStation? and $GuardStation != null">
+                  <set_objective cue="$MC" step="1" action="objective.protect" object="$GuardStation"
+                                 text="$GuardStation.knownname" showunknownpath="true" />
+                  <debug_text text="'AIC defend BOUND station=' + $GuardStation.knownname" filter="general" />
+                </do_if>
+                <do_else>
+                  <debug_text text="'AIC defend: no station in AO — objective stands, window recycles'" filter="general" />
+                </do_else>
+              </actions>
+              <cues>
+                <cue name="Defend_Ref_Gate" onfail="cancel">
+                  <conditions>
+                    <check_value value="$GuardStation? and $GuardStation != null" />
+                  </conditions>
+                  <cues>
+                    <cue name="Defend_Ref" ref="md.RML_Protect_Object.ProtectObject">
+                      <param name="EndSignalCue" value="MissionEnded" />
+                      <param name="MissionCue" value="$MC" />
+                      <param name="StartStep" value="1" />
+                      <param name="Object" value="$GuardStation" />
+                      <param name="EnemyFactions" value="$EnemyFactions" />
+                      <param name="EndTime" value="$Window" />
+                    </cue>
+                  </cues>
+                </cue>
+              </cues>
+            </cue>
+            <cue name="Destroy_Gate" onfail="cancel">
+              <!-- R6 (verb: destroy — ATP-112 'render unable to function'): bind REAL hostiles actually present
+                   in the AO (the bindable-cause rule); hand the group to vanilla's kill engine
+                   (RML_Destroy_Entities.DestroyEntities — invocation shape gm_assassinate.xml:669). No live
+                   hostiles found → the AO objective stands and the window recycles the contract. -->
+              <conditions>
+                <check_value value="$verb == 'destroy'" />
+              </conditions>
+              <actions>
+                <create_group groupname="$TargetGroup" />
+                <do_if value="$tfaction != '' and faction.{$tfaction}?">
+                  <find_ship name="$Hostiles" space="$PatrolSector" owner="faction.{$tfaction}"
+                             checkoperational="true" multiple="true" />
+                  <do_for_each name="$h" in="$Hostiles">
+                    <do_if value="$TargetGroup.count lt 5 and $h.exists">
+                      <add_to_group groupname="$TargetGroup" object="$h" />
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+                <do_if value="$TargetGroup.count gt 0">
+                  <set_objective cue="$MC" step="1" action="objective.kill" group="$TargetGroup"
+                                 text="'Hostile group in ' + $PatrolSector.knownname" showunknownpath="true" />
+                  <debug_text text="'AIC destroy BOUND group n=' + $TargetGroup.count + ' in ' + $PatrolSector.knownname" filter="general" />
+                </do_if>
+                <do_else>
+                  <debug_text text="'AIC destroy: no live hostiles in AO — objective stands, window recycles'" filter="general" />
+                </do_else>
+              </actions>
+              <cues>
+                <cue name="Destroy_Ref_Gate" onfail="cancel">
+                  <conditions>
+                    <check_value value="$TargetGroup.count gt 0" />
+                  </conditions>
+                  <cues>
+                    <cue name="Destroy_Ref" ref="md.RML_Destroy_Entities.DestroyEntities">
+                      <param name="EndSignalCue" value="MissionEnded" />
+                      <param name="MissionCue" value="$MC" />
+                      <param name="StartStep" value="1" />
+                      <param name="UpdateBriefing" value="true" />
+                      <param name="Targets_Param" value="$TargetGroup" />
+                    </cue>
+                  </cues>
+                </cue>
+              </cues>
+            </cue>
+            <cue name="MissionEnded">
+              <!-- vanilla-exact end handling (gm_patrol.xml:1017-1073): RML signals here with feedback -->
+              <conditions>
+                <event_cue_signalled />
+                <!-- CONSERVATION (audit rank 2 review): a contract that timed out (MissionTimeout) or was revoked (retainer paid) is
+                     over - an RML still running can no longer complete it and draw the full reward from the issuer as well -->
+                <check_value value="$MC.hasmission and not $revoked?" />
+              </conditions>
+              <actions>
+                <do_if value="MissionEnded.$EndFeedbackValue" max="0">
+                  <debug_text text="'AIC contract FAILED (RML feedback) job=' + $job" filter="general" />
+                  <!-- G4a spec: a bound freighter LOST under escort is a REAL war event — feed it back into the
+                       threat pipeline (same raise shape as On_DebugThreat) so operations respond to the loss. -->
+                  <do_if value="$jtype == 'escort' and $TargetShip? and $TargetShip != null and not $TargetShip.exists">
+                    <raise_lua_event name="'AIChat.hostile_event'"
+                                     param="'attacker=' + (if $tfaction != '' then $tfaction else 'xenon') + '|victim=' + $fid + '|sector=' + $PatrolSector.knownname + '|kind=ship_destroyed|magnitude=4|order=|save_id=' + (if md.ai_influence_chat.Save_identity.$save_uuid? then 'game_' + md.ai_influence_chat.Save_identity.$save_uuid else 'game_unset')" />
+                    <debug_text text="'AIC escort loss -> hostile_event job=' + $job" filter="general" />
+                  </do_if>
+                  <remove_mission cue="$MC" type="failed" />
+                  <!-- #616 the ending says WHAT ended and how: the faction's service ledger records it (once per job) -->
+                  <raise_lua_event name="'AIChat.contract_aborted'" param="'job=' + $job + '|outcome=failed|fac=' + $fid + '|type=' + (if $jtype? then $jtype else '') + '|reward=' + ($reward / 1Cr)i + '|title=' + $title" />
+                  <do_if value="Registry.$ByJob?">
+                    <remove_value name="Registry.$ByJob.{$key}" />
+                  </do_if>
+                </do_if>
+                <do_else>
+                  <do_if value="not faction.player.isdiplomacyexcluded.{faction.{$fid}} and not faction.{$fid}.isdiplomacyexcluded.{faction.player}">
+                    <add_faction_relation faction="faction.player" otherfaction="faction.{$fid}" value="0.04"
+                                        reason="relationchangereason.missioncompleted" />
+                  </do_if>
+                  <do_else><debug_text text="'AIC STORY-PAIR relation change held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+                  <!-- CONSERVATION (2026-10-27 economic audit, rank 2): this reward was paid with reward_player, which MINTS credits -
+                       no treasury fell. The ISSUER pays it now: the debt is recorded HERE (Contract_owe), aic_reward.lua sizes what its
+                       treasury can bear and answers with contract_pay; Contract_pay (below) moves it FROM the faction, once, on the
+                       ledger and in the logbook as really paid. -->
+                  <set_value name="$oweJob" exact="$job" />
+                  <set_value name="$oweFac" exact="$fid" />
+                  <set_value name="$oweAmt" exact="($reward / 1Cr)i" />
+                  <set_value name="$oweKind" exact="'reward'" />
+                  <set_value name="$oweTitle" exact="$title" />
+                  <include_actions ref="Contract_owe" />
+                  <set_value name="stat.missions_completed" operation="add" />
+                  <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                    <param name="title" value="'Contract fulfilled: ' + $title"/>
+                    <param name="body" value="faction.{$fid}.knownname + ' confirms the contract complete. The agreed ' + ($reward / 1Cr)i + ' Cr is to be paid from its treasury.'"/>
+                    <param name="cat" value="'missions'"/>
+                    <param name="tab" value="'econ'"/>
+                    <param name="fac" value="faction.{$fid}"/>
+                  </run_actions>
+                  <remove_mission cue="$MC" type="completed" />
+                  <raise_lua_event name="'AIChat.contract_completed'" param="'job=' + $job + '|outcome=completed|fac=' + $fid + '|type=' + (if $jtype? then $jtype else '') + '|reward=' + ($reward / 1Cr)i + '|title=' + $title" />
+                  <do_if value="Registry.$ByJob?">
+                    <remove_value name="Registry.$ByJob.{$key}" />
+                  </do_if>
+                  <debug_text text="'AIC contract COMPLETED job=' + $job" filter="general" />
+                </do_else>
+              </actions>
+            </cue>
+            <cue name="MissionTimeout">
+              <!-- vanilla shape (gm_patrol.xml:1002): expiry = failed. Delay starts at ACTIVATION (this subtree
+                 only enables post-accept). hasmission guard: no-op if already ended. -->
+              <delay exact="$Window" />
+              <actions>
+                <do_if value="$MC.hasmission">
+                  <debug_text text="'AIC contract TIMEOUT job=' + $job" filter="general" />
+                  <remove_mission cue="$MC" type="failed" />
+                  <!-- #616 the ending says WHAT ended and how: the faction's service ledger records it (once per job) -->
+                  <raise_lua_event name="'AIChat.contract_aborted'" param="'job=' + $job + '|outcome=timeout|fac=' + $fid + '|type=' + (if $jtype? then $jtype else '') + '|reward=' + ($reward / 1Cr)i + '|title=' + $title" />
+                  <do_if value="Registry.$ByJob?">
+                    <remove_value name="Registry.$ByJob.{$key}" />
+                  </do_if>
+                  <!-- audit rank 2 review: the contract is over - end it as vanilla does (gm_patrol.xml CleanUp: release, then cancel),
+                       so an RML still running cannot complete it later and draw the reward -->
+                  <do_if value="$TargetShip? and $TargetShip != null and $TargetShip.exists">
+                    <release_commandeered_object object="$TargetShip" />
+                  </do_if>
+                  <cancel_cue cue="$MC" />
+                </do_if>
+              </actions>
+            </cue>
+          </cues>
+        </cue>
+        <cue name="Reregister_on_load">
+          <!-- #27: the Registry cue resets $ByJob on every game load — ACCEPTED (surviving) instances re-enter
+               so FRAGO dispatch can still find their mission cue. 2s delay dodges same-event ordering vs the
+               Registry reset. -->
+          <conditions>
+            <event_game_loaded />
+          </conditions>
+          <delay exact="2s" />
+          <actions>
+            <do_if value="$accepted? and $key?">
+              <!-- #132: the registry table itself may be missing (refresh/load ordering) — create before write -->
+              <do_if value="not Registry.$ByJob?">
+                <set_value name="Registry.$ByJob" exact="table[]" />
+              </do_if>
+              <set_value name="Registry.$ByJob.{$key}" exact="parent" />
+              <!-- audit rank 2: a load wiped Lua's holds - a mission still running holds its issuer's funds again -->
+              <do_if value="parent.hasmission and $fid? and $reward?">
+                <raise_lua_event name="'AIChat.contract_offered'" param="'job=' + $job + '|fac=' + $fid + '|amt=' + ($reward / 1Cr)i + '|acc=1'" />
+              </do_if>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- CODEX compatibility: shortage offers survive a load. Upgrade their briefing once,
+             while still unaccepted; never reprice an accepted bill or already advertised new terms. -->
+        <cue name="Delivery_briefing_on_load">
+          <conditions>
+            <event_game_loaded />
+            <check_value value="$verb? and $verb == 'deliver' and not $accepted? and not $DeliveryTerms?" />
+          </conditions>
+          <actions>
+            <do_if value="parent.hasmissionoffer and not $accepted? and not $DeliveryTerms?">
+              <include_actions ref="Delivery_terms" />
+              <do_if value="$DeliveryTerms?">
+                <update_offer cue="parent" description="$desc">
+                  <briefing>
+                    <objective step="1" action="objective.deliver" object="$DelivStation" text="$task" showunknownpath="true" />
+                  </briefing>
+                </update_offer>
+                <debug_text text="'AIC delivery briefing upgraded on load job=' + $job" filter="general" />
+              </do_if>
+              <do_else>
+                <show_notification text="'Delivery contract withdrawn: its receiving station or goods are no longer available.'" />
+                <do_if value="Registry.$ByJob? and Registry.$ByJob.{$key}? and Registry.$ByJob.{$key} == $OfferCue">
+                  <remove_value name="Registry.$ByJob.{$key}" />
+                  <raise_lua_event name="'AIChat.contract_released'" param="'job=' + $job" />
+                </do_if>
+                <remove_offer cue="parent" />
+                <debug_text text="'AIC delivery old offer unavailable on load job=' + $job" filter="general" />
+                <cancel_cue cue="parent" />
+              </do_else>
+            </do_if>
+          </actions>
+        </cue>
+        <cue name="KeepAlive" checkinterval="1min"
+             comment="vanilla ShowOffer_KeepAlive hack (genericmissions.xml:712): a never-true check keeps this
+                      offer INSTANCE alive so the accept event has a live listener — without it the instance is
+                      disposed the moment its actions complete, which is why attempts 1-3 never fired.">
+          <conditions>
+            <check_value value="false" />
+          </conditions>
+        </cue>
+        <cue name="Cleanup_on_load">
+          <conditions>
+            <event_game_loaded />
+          </conditions>
+          <actions>
+            <!-- G5: savegame-persisted OFFER instances are STALE on load (registry + Lua tracker reset; prices
+                 may have moved). Withdraw + self-cancel — but NEVER touch an ACCEPTED (active) mission. The
+                 offers poll re-creates fresh un-accepted offers within a tick. -->
+            <!-- #902 R8: that poll is the bridge's (PollContractOffers), off since the cutover (BRIDGE_ENABLED=false), and a war
+                 contract is minted only on the edge into war - so a withdrawn war offer never came back while its war went on
+                 (live: both offers withdrawn at a load, both wars still on). A war contract whose war goes on is KEPT: its
+                 registry entry pointed at again, its issuer's funds held again (Lua's holds are memory, gone with the load), and
+                 this cue armed for the next load. The peace that ends the war still withdraws it (contract_withdraw_shim). -->
+            <do_if value="not $accepted? and $job? and $fid? and $tfaction? and $fid != '' and $tfaction != '' and $job == 'war_' + $fid + '_' + $tfaction and faction.{$fid}? and faction.{$tfaction}? and faction.{$fid}.relationto.{faction.{$tfaction}} le -0.1">
+              <do_if value="not Registry.$ByJob?">
+                <set_value name="Registry.$ByJob" exact="table[]" />
+              </do_if>
+              <set_value name="Registry.$ByJob.{$key}" exact="parent" />
+              <raise_lua_event name="'AIChat.contract_offered'" param="'job=' + $job + '|fac=' + $fid + '|amt=' + ($reward / 1Cr)i" />
+              <debug_text text="'AIC contract kept on load job=' + $job + ' - the war goes on, the offer stands at ' + ($reward / 1Cr)i + ' Cr (its hold raised again)'" filter="general" />
+              <reset_cue cue="this" />
+            </do_if>
+            <!-- #902 review L4: the same for a crisis that goes on - a station still dry ($e_) or a shipyard still starved ($sy_). Withdrawn at a
+                 load, its offer came back only at the next re-post, and never once the 8-posting cap was spent: no offer for the rest of the
+                 shortage. The re-post (galaxynews) still replaces it at a raised price; resupply or the station's loss withdraws it. -->
+            <do_elseif value="not $accepted? and $job? and $fid? and $bindname? and $bindname != '' and faction.{$fid}? and md.ai_influence_galaxynews.Galaxy_pulse.$Snap? and (if $job == 'supply_' + $bindname then md.ai_influence_galaxynews.Galaxy_pulse.$Snap.{'$e_' + $bindname}? else ($job == 'yard_' + $bindname and md.ai_influence_galaxynews.Galaxy_pulse.$Snap.{'$sy_' + $bindname}?))">
+              <do_if value="not Registry.$ByJob?">
+                <set_value name="Registry.$ByJob" exact="table[]" />
+              </do_if>
+              <set_value name="Registry.$ByJob.{$key}" exact="parent" />
+              <raise_lua_event name="'AIChat.contract_offered'" param="'job=' + $job + '|fac=' + $fid + '|amt=' + ($reward / 1Cr)i" />
+              <debug_text text="'AIC contract kept on load job=' + $job + ' - the shortage goes on, the offer stands at ' + ($reward / 1Cr)i + ' Cr (its hold raised again)'" filter="general" />
+              <reset_cue cue="this" />
+            </do_elseif>
+            <do_elseif value="not $accepted?">
+              <debug_text text="'AIC contract stale-on-load cleanup job=' + (if $job? then $job else '?')" filter="general" />
+              <!-- audit rank 2: the withdrawn offer's hold on its issuer's funds is released -->
+              <do_if value="$job?">
+                <raise_lua_event name="'AIChat.contract_released'" param="'job=' + $job" />
+              </do_if>
+              <!-- #902 review E5: its registry entry goes with it - left behind, the dead entry refused the next posting of this job id -->
+              <do_if value="$key? and Registry.$ByJob? and Registry.$ByJob.{$key}? and Registry.$ByJob.{$key} == parent">
+                <remove_value name="Registry.$ByJob.{$key}" />
+              </do_if>
+              <!-- parent (keyword) is fine in ACTIONS — only condition-time evaluation predates parent vars -->
+              <remove_offer cue="parent" />
+              <cancel_cue cue="parent" />
+            </do_elseif>
+          </actions>
+        </cue>
+        <cue name="Orphan_check" checkinterval="60s">
+          <!-- G5 residue kill (Ken board 2026-07-02: duplicate + stale offers stacking): /refreshmd wipes
+               Registry.$ByJob while instances persist, /reloadui wipes the Lua tracker — the next poll
+               re-offers every job, minting a duplicate generation the withdraw event can never reach
+               (unregistered). SELF-validate instead of trusting trackers: an unaccepted instance the registry
+               does not point at is an ORPHAN — withdraw + self-cancel. The registry key is left alone (it
+               points at the CURRENT instance, or the poll re-offers within a tick). Accepted missions never
+               touched. -->
+          <conditions>
+            <check_value value="not $accepted? and $key? and (not $OfferCue? or not Registry.$ByJob? or not Registry.$ByJob.{$key}? or Registry.$ByJob.{$key} != $OfferCue)" />
+          </conditions>
+          <actions>
+            <debug_text text="'AIC contract orphan self-withdraw job=' + (if $job? then $job else '?')" filter="general" />
+            <!-- audit rank 2: no contract_released here - an orphan is an OLDER generation of its job; the current offer (or the
+                 re-offer the poll makes) holds the issuer's funds, and the hold lapses on its own if neither stands -->
+            <remove_offer cue="parent" />
+            <cancel_cue cue="parent" />
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+    <!-- (Accepted_any removed: md.xsd requires the cue attr on event_offer_accepted — the bare form was
+         schema-illegal and never registered. Forge finding #8: Forge validation didn't catch use="required".) -->
+    <cue name="Frago_dispatch" instantiate="true" namespace="this">
+      <!-- #27 MD half: a contract_frago action (bridge push_contract_fragos → influence drain → Lua 'action'
+           event) amends the player's LIVE accepted mission — the "element under command" moment. Targets the
+           mission cue via Registry.$ByJob (kept on accept, restored on load). update_mission with
+           name/description is the engine-proven shape — the
+           engine accepts it although the doc XSD only lists cue/duration. -->
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'action'" />
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'action'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$d" exact="event.param3" />
+        <do_if value="$d.$type? and $d.$type == 'contract_frago' and $d.$job_id?">
+          <set_value name="$key" exact="'$' + $d.$job_id" />
+          <do_if value="Registry.$ByJob? and Registry.$ByJob.{$key}?">
+            <set_value name="$c" exact="Registry.$ByJob.{$key}" />
+            <do_if value="$c.$accepted? and $c.hasmission">
+              <set_value name="$fauth" exact="if $d.$faction? and $d.$faction != '' and faction.{$d.$faction}? then faction.{$d.$faction}.knownname + ' High Command' else (if $c.$fid? and $c.$fid != '' and faction.{$c.$fid}? then faction.{$c.$fid}.knownname + ' High Command' else 'High Command')" />
+              <set_value name="$ctitle" exact="if $c.$title? and $c.$title != '' then $c.$title else 'Contract'" />
+              <set_value name="$summary" exact="if $d.$summary? and $d.$summary != '' then $d.$summary else 'Situation change. Adjust posture and continue the mission.'" />
+              <set_value name="$baseDesc" exact="if $c.$desc? and $c.$desc != '' then $c.$desc else ''" />
+              <set_value name="$c.$desc" exact="if $baseDesc != '' then $baseDesc + '\n\nAMENDED (FRAGO): ' + $summary else 'AMENDED (FRAGO): ' + $summary" />
+              <update_mission cue="$c" description="$c.$desc" />
+              <show_notification text="'FRAGO from ' + $fauth + ': ' + $ctitle" />
+              <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                <param name="title" value="'FRAGO: ' + $ctitle"/>
+                <param name="body" value="$fauth + ' amends your contract (' + $ctitle + '): ' + $summary"/>
+                <param name="cat" value="'missions'"/>
+                <param name="tab" value="'mil'"/>
+                <param name="sender" value="$fauth"/>
+                <param name="high" value="true"/>
+              </run_actions>
+              <debug_text text="'AIC FRAGO applied job=' + $d.$job_id" filter="general" />
+            </do_if>
+            <do_else>
+              <debug_text text="'AIC FRAGO skipped (not accepted/no mission) job=' + $d.$job_id" filter="general" />
+            </do_else>
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- #146b TOMBSTONE (2026-07-02): the Remediation_alliance_relation one-shot lived here for ~30 minutes
+         and was REMOVED unfired — live check (Ken's HUD + debuglog grep) showed the [AI TEST] −1.0 residue
+         had ALREADY healed, so the corrector was a fix for a stale problem AND a hazard (it would have
+         evaluated on the next game load and zeroed any relation Ken had EARNED by then). Lessons banked:
+         verify CURRENT state before authoring remediation; root cues with value-only conditions do NOT
+         evaluate on /refreshmd (they arm at game load) — one-shots need event_game_loaded + a save-persistent
+         object-var guard. -->
+    <cue name="Revoke_contract" instantiate="true" namespace="this">
+      <!-- #146 REVOCATION HANDSHAKE (the ghost-escort lesson, Ken live 2026-07-02): the bridge REFUSED the
+           accept's claim (job cancelled/expired/taken between offer and accept) — the ISSUER withdraws the
+           contract. Graceful: 5% retainer, clear logbook, NO reputation penalty ($revoked suppresses the
+           Aborted path's rep hit), no 'failed' stain. The player never flies an unfunded contract again. -->
+      <conditions>
+        <event_object_signalled object="player.entity" param="'aic_rt'" param2="'contract_revoked'"/>
+      </conditions>
+      <actions>
+        <set_value name="$d" exact="event.param3" />
+        <set_value name="$job" exact="if $d.$job_id? then $d.$job_id else ''" />
+        <set_value name="$key" exact="'$' + $job" />
+        <do_if value="$job != '' and Registry.$ByJob? and Registry.$ByJob.{$key}?">
+          <set_value name="$c" exact="Registry.$ByJob.{$key}" />
+          <do_if value="$c.$accepted? and $c.hasmission">
+            <set_value name="$c.$revoked" exact="true" />
+            <!-- CONSERVATION (audit rank 2): the retainer was minted with reward_player; the issuer pays it - the debt is recorded
+                 here (Contract_owe), paid once by Contract_pay -->
+            <set_value name="$oweJob" exact="$job" />
+            <set_value name="$oweFac" exact="$c.$fid" />
+            <set_value name="$oweAmt" exact="($c.$reward / 20 / 1Cr)i" />
+            <set_value name="$oweKind" exact="'retainer'" />
+            <set_value name="$oweTitle" exact="$c.$title" />
+            <include_actions ref="Contract_owe" />
+            <set_value name="$rtitle" exact="if $c.$title? and $c.$title != '' then $c.$title else 'Contract'" />
+            <set_value name="$rfac" exact="if $c.$fid? and $c.$fid != '' and faction.{$c.$fid}? then faction.{$c.$fid}.knownname else 'The issuing faction'" />
+            <run_actions ref="md.ai_influence_galaxynews.Log_write">
+              <param name="title" value="'Contract withdrawn: ' + $rtitle"/>
+              <param name="body" value="$rfac + ' has withdrawn ' + $rtitle + ' - the underlying operation has concluded. A 5% retainer (' + $oweAmt + ' Cr) for your readiness follows from its treasury.'"/>
+              <param name="cat" value="'missions'"/>
+              <param name="tab" value="'econ'"/>
+              <param name="sender" value="$rfac"/>
+            </run_actions>
+            <show_notification text="'Contract withdrawn (' + $rtitle + ') - ' + $oweAmt + ' Cr retainer follows'" />
+            <remove_mission cue="$c" type="aborted" />
+            <remove_value name="Registry.$ByJob.{$key}" />
+            <!-- audit rank 2 review: the retainer settles it - end the contract (release, then cancel, as vanilla's CleanUp) so an RML
+                 still running cannot complete it later and draw the full reward as well -->
+            <do_if value="$c.$TargetShip? and $c.$TargetShip != null and $c.$TargetShip.exists">
+              <release_commandeered_object object="$c.$TargetShip" />
+            </do_if>
+            <cancel_cue cue="$c" />
+            <debug_text text="'AIC contract REVOKED (issuer) job=' + $job" filter="general" />
+          </do_if>
+          <do_elseif value="not $c.$accepted?">
+            <raise_lua_event name="'AIChat.contract_released'" param="'job=' + $job" />
+            <remove_offer cue="$c" />
+            <cancel_cue cue="$c" />
+            <remove_value name="Registry.$ByJob.{$key}" />
+            <debug_text text="'AIC contract revoked pre-accept (withdrawn) job=' + $job" filter="general" />
+          </do_elseif>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- CONSERVATION (2026-10-27 economic audit, rank 2) - MD OWNS THE DEBT (review): what an issuer owes the player is recorded HERE
+         before Lua is asked, so a save during the wait, a UI reload, aic_reward.lua failing to load or a Lua error can no longer lose
+         it. Contract_pay settles each debt once; Contract_dues_resend asks again every 5 min until it is settled, and tells the player
+         if it is overdue. The caller sets $oweJob, $oweFac, $oweAmt (Cr), $oweKind ('reward' | 'retainer') and $oweTitle. -->
+    <library name="Contract_owe">
+      <actions>
+        <do_if value="not Contract_dues.$Due?">
+          <set_value name="Contract_dues.$Due" exact="table[]" />
+        </do_if>
+        <set_value name="Contract_dues.$N" exact="(if Contract_dues.$N? then Contract_dues.$N else 0) + 1" />
+        <set_value name="$oweId" exact="'d' + Contract_dues.$N" />
+        <set_value name="Contract_dues.$Due.{'$' + $oweId}" exact="table[$id = $oweId, $job = $oweJob, $fac = $oweFac, $amt = $oweAmt, $kind = $oweKind, $title = $oweTitle, $t = player.age, $said = 0, $stand = 1, $ask = 1, $ans = 0]" />
+        <raise_lua_event name="'AIChat.contract_due'" param="'due=' + $oweId + '|job=' + $oweJob + '|fac=' + $oweFac + '|amt=' + $oweAmt + '|kind=' + $oweKind + '|ask=1|title=' + $oweTitle" />
+        <debug_text text="'AIC CONTRACT owed ' + $oweId + ': ' + $oweAmt + ' Cr from ' + $oweFac + ' (' + $oweKind + ', job ' + $oweJob + ')'" filter="general" />
+      </actions>
+    </library>
+    <!-- CONSERVATION P1 (rulings check 18, 2026-10-27): money a faction owes the PLAYER that is born in another file - a supply
+         premium for an hour he met (ai_influence_diplomacy.xml Supply_pay) or a reparation installment owed to him
+         (ai_influence_galaxynews.xml) - is recorded in THIS ledger instead of being moved where it is born. Contract_pay then pays it
+         as it pays a contract reward: FROM the payer (transfer_money), a real account capped at its money, a dummy account at the cap
+         Lua sends from its treasury reserve - with the Faction treasuries OFF too (ruling 8.1: OFF is never free money) - on
+         Money_log, and Lua draws the payer's reserve by what was paid. Every earned balance now STANDS ($stand), including rewards: what the payer
+         cannot pay is recorded again and asked for each hour, paid at most once per ask ($ask / $ans). The same job is never
+         recorded twice (a replayed hour), remembered 48 h. -->
+    <cue name="Owe_signal" instantiate="true" namespace="this">
+      <conditions>
+        <event_cue_signalled />
+      </conditions>
+      <actions>
+        <set_value name="$oweJob" exact="if event.param.$job? then event.param.$job else ''" />
+        <set_value name="$oweFac" exact="if event.param.$fac? then event.param.$fac else ''" />
+        <set_value name="$oweAmt" exact="if event.param.$amt? then (event.param.$amt)i else 0" />
+        <set_value name="$oweKind" exact="if event.param.$kind? then event.param.$kind else ''" />
+        <set_value name="$oweTitle" exact="if event.param.$title? then event.param.$title else 'a debt'" />
+        <do_if value="not Contract_dues.$Seen?">
+          <set_value name="Contract_dues.$Seen" exact="table[]" />
+        </do_if>
+        <!-- CODEX ERRAND-PAY-1: earned errand references persist beyond the ordinary48h replay window. -->
+        <do_if value="not Contract_dues.$SeenErrands?"><set_value name="Contract_dues.$SeenErrands" exact="table[]"/></do_if>
+        <do_for_each name="$osK" in="Contract_dues.$Seen.keys.list">
+          <do_if value="not Contract_dues.$SeenErrands.{$osK}? and player.age - Contract_dues.$Seen.{$osK} gt 48h">
+            <remove_value name="Contract_dues.$Seen.{$osK}" />
+          </do_if>
+        </do_for_each>
+        <do_if value="$oweJob == '' or $oweFac == '' or $oweFac == 'player' or not faction.{$oweFac}? or $oweAmt le 0 or ($oweKind != 'supply' and $oweKind != 'reparation' and $oweKind != 'errand')">
+          <debug_text text="'AIC CONTRACT owed REFUSED: ' + $oweAmt + ' Cr from [' + $oweFac + '] (' + $oweKind + ', job ' + $oweJob + ') - not a faction debt to the player'" filter="general" />
+        </do_if>
+        <do_elseif value="Contract_dues.$Seen.{'$' + $oweJob}?">
+          <debug_text text="'AIC CONTRACT owed ' + $oweJob + ' ignored: that debt is recorded already (a repeated hour or installment)'" filter="general" />
+        </do_elseif>
+        <do_else>
+          <set_value name="Contract_dues.$Seen.{'$' + $oweJob}" exact="player.age" />
+          <do_if value="$oweKind == 'errand'"><set_value name="Contract_dues.$SeenErrands.{'$' + $oweJob}" exact="1"/></do_if>
+          <include_actions ref="Contract_owe" />
+          <set_value name="Contract_dues.$Due.{'$' + $oweId}.$stand" exact="1" />
+          <set_value name="Contract_dues.$Due.{'$' + $oweId}.$ask" exact="1" />
+          <set_value name="Contract_dues.$Due.{'$' + $oweId}.$ans" exact="0" />
+        </do_else>
+      </actions>
+    </cue>
+    <cue name="Contract_dues" namespace="this">
+      <conditions>
+        <check_any>
+          <event_game_started />
+          <event_game_loaded />
+        </check_any>
+      </conditions>
+      <actions>
+        <do_if value="not Contract_dues.$Due?">
+          <set_value name="Contract_dues.$Due" exact="table[]" />
+        </do_if>
+      </actions>
+    </cue>
+    <cue name="Contract_dues_resend" instantiate="true" namespace="this" checkinterval="5min">
+      <!-- a debt still open after 2 min is asked for again (after a load Lua has forgotten it); one open 30 min is announced once -->
+      <conditions>
+        <check_value value="Contract_dues.$Due? and Contract_dues.$Due.keys.count gt 0" />
+      </conditions>
+      <actions>
+        <do_for_each name="$rdK" in="Contract_dues.$Due.keys.list">
+          <set_value name="$rdD" exact="Contract_dues.$Due.{$rdK}" />
+          <do_if value="$rdD.$ik? and $rdD.$ik.$state == 'COLLECTING'"><continue/></do_if>
+          <do_if value="player.age - $rdD.$t gt 2min">
+            <!-- CONSERVATION P1: a standing debt whose last ask was answered (paid in part, or nothing) is asked again once its hour is
+                 up, under a NEW ask (Contract_pay pays each ask once); an open ask is asked again carrying its number -->
+            <do_if value="$rdD.$stand? and $rdD.$ans == $rdD.$ask">
+              <do_if value="player.age ge $rdD.$next">
+                <set_value name="$rdA" exact="$rdD.$ask + 1" />
+                <set_value name="Contract_dues.$Due.{$rdK}.$ask" exact="$rdA" />
+                <set_value name="Contract_dues.$Due.{$rdK}.$next" exact="player.age + 1h" />
+                <raise_lua_event name="'AIChat.contract_due'" param="'due=' + $rdD.$id + '|job=' + $rdD.$job + '|fac=' + $rdD.$fac + '|amt=' + $rdD.$amt + '|kind=' + $rdD.$kind + '|ask=' + $rdA + '|title=' + $rdD.$title" />
+              </do_if>
+            </do_if>
+            <do_else>
+            <raise_lua_event name="'AIChat.contract_due'" param="'due=' + $rdD.$id + '|job=' + $rdD.$job + '|fac=' + $rdD.$fac + '|amt=' + $rdD.$amt + '|kind=' + $rdD.$kind + (if $rdD.$ask? then '|ask=' + $rdD.$ask else '') + '|title=' + $rdD.$title" />
+            <do_if value="$rdD.$said == 0 and player.age - $rdD.$t gt 30min">
+              <set_value name="Contract_dues.$Due.{$rdK}.$said" exact="1" />
+              <set_value name="$rdN" exact="if faction.{$rdD.$fac}? then faction.{$rdD.$fac}.knownname else 'The issuer'" />
+              <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                <param name="title" value="'Payment delayed: ' + $rdD.$title"/>
+                <param name="body" value="$rdN + ' still owes you ' + $rdD.$amt + ' Cr for ' + (if $rdD.$kind == 'retainer' then 'the retainer on ' + $rdD.$title else $rdD.$title) + '. The debt stands until it is paid.'"/>
+                <param name="cat" value="'missions'"/>
+                <param name="tab" value="'econ'"/>
+                <param name="sender" value="$rdN"/>
+              </run_actions>
+              <show_notification text="$rdN + ' has not yet paid the ' + $rdD.$amt + ' Cr it owes you - the debt stands'" />
+            </do_if>
+            </do_else>
+          </do_if>
+        </do_for_each>
+        <debug_text text="'AIC CONTRACT ' + Contract_dues.$Due.keys.count + ' debt(s) open (each over 2 min asked again)'" filter="general" />
+      </actions>
+    </cue>
+    <!-- A CONTRACT IS PAID BY THE FACTION THAT ISSUED IT. aic_reward.lua answered AIChat.contract_due with the cap the issuer's treasury
+         can bear. PAID ONCE: only a debt MD recorded is paid, with MD's own figures (Lua sends only the cap), and it is settled whatever
+         is paid (a repeat finds nothing owed). From a real account capped to what it holds, or - a dummy account - capped to its
+         SPEC-618 reserve; no cap means nothing is paid, whatever the Faction treasuries setting (the law). Moved FROM the faction
+         (transfer_money - nothing minted), read back on the player's balance, on the #784 ledger and in the logbook with the amount
+         REALLY paid; a shortfall (the 5M ceiling too) is announced; returned to Lua so the issuer's reserve falls by what was paid. -->
+    <cue name="Contract_pay" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'contract_pay'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'contract_pay'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <run_actions ref="md.aic_contracts.InKind_init"/>
+        <set_value name="$cpId" exact="if event.param3.$due? then event.param3.$due else ''"/>
+        <set_value name="$cpCap" exact="if event.param3.$cap? then event.param3.$cap else 0"/>
+        <set_value name="$cpAskN" exact="if event.param3.$ask? then event.param3.$ask else 1"/>
+        <do_if value="not Contract_dues.$Due?">
+          <set_value name="Contract_dues.$Due" exact="table[]"/>
+        </do_if>
+        <do_if value="$cpId == '' or not Contract_dues.$Due.{'$' + $cpId}?">
+          <debug_text text="'AIC CONTRACT payment ' + $cpId + ' ignored: nothing is owed on it (already settled)'" filter="general"/>
+        </do_if>
+        <!-- CONSERVATION P1 (rulings check 18): a debt that STANDS until it is paid (Owe_signal: a supply premium, a reparation owed to
+             the player) is recorded again with what is left after each payment, so it is paid at most ONCE PER ASK: the answer must
+             carry the ask MD raised last, and an ask already answered pays nothing (a repeated or a late answer) -->
+        <do_elseif value="Contract_dues.$Due.{'$' + $cpId}.$ik? and Contract_dues.$Due.{'$' + $cpId}.$ik.$state == 'COLLECTING'">
+          <debug_text text="'AIC CONTRACT payment held during accepted goods collection: ' + $cpId" filter="general"/>
+        </do_elseif>
+        <do_elseif value="Contract_dues.$Due.{'$' + $cpId}.$stand? and (Contract_dues.$Due.{'$' + $cpId}.$ask != $cpAskN or Contract_dues.$Due.{'$' + $cpId}.$ans == $cpAskN)">
+          <debug_text text="'AIC CONTRACT payment ' + $cpId + ' ask ' + $cpAskN + ' ignored: not the open ask on that debt (answered already, or superseded)'" filter="general"/>
+        </do_elseif>
+        <do_else>
+          <set_value name="$cpD" exact="Contract_dues.$Due.{'$' + $cpId}"/>
+          <set_value name="$cpF" exact="$cpD.$fac"/>
+          <set_value name="$cpA" exact="$cpD.$amt"/>
+          <set_value name="$cpJob" exact="$cpD.$job"/>
+          <set_value name="$cpKind" exact="if $cpD.$kind == 'retainer' or $cpD.$kind == 'supply' or $cpD.$kind == 'reparation' or $cpD.$kind == 'errand' then $cpD.$kind else 'reward'"/>
+          <set_value name="$cpT" exact="$cpD.$title"/>
+          <set_value name="$cpStand" exact="if $cpD.$stand? then 1 else 0"/>
+          <set_value name="$cpArr" exact="if $cpD.$arr? then 1 else 0"/>
+          <set_value name="$cpT0" exact="$cpD.$t"/>
+          <set_value name="$cpPrev" exact="if $cpD.$paid? then $cpD.$paid else 0"/>
+          <!-- the payment id (the conservation fix review, finding 4): this debt, this ask, its birth - unique even if the ids restart -->
+          <set_value name="$cpPid" exact="'cp_' + $cpId + '_' + $cpAskN + '_' + ($cpT0 / 1s)i"/>
+          <remove_value name="Contract_dues.$Due.{'$' + $cpId}"/>
+          <set_value name="$cpWhy" exact="if $cpKind == 'retainer' then 'compensation for a revoked contract' else 'a contract reward'"/>
+          <!-- the ledger's reason keys: a supply premium keeps the one Supply_pay wrote (#787); a reparation is its own -->
+          <do_if value="$cpKind == 'supply'">
+            <set_value name="$cpWhy" exact="'supply contract premium'"/>
+          </do_if>
+          <do_elseif value="$cpKind == 'reparation'">
+            <set_value name="$cpWhy" exact="'war reparations'"/>
+          </do_elseif>
+          <!-- CODEX ERRAND-PAY-1: the actual paid delta has its own in-world ledger reason. -->
+          <do_if value="$cpKind == 'errand'"><set_value name="$cpWhy" exact="'delivery errand top-up'"/></do_if>
+          <set_value name="$cpWhat" exact="if $cpKind == 'retainer' then 'the retainer on ' + $cpT else $cpT"/>
+          <set_value name="$cpN" exact="if $cpF != '' and faction.{$cpF}? then faction.{$cpF}.knownname else 'The issuer'"/>
+          <set_value name="$cpAsk" exact="$cpA"/>
+          <do_if value="$cpA gt 5000000">
+            <set_value name="$cpA" exact="5000000"/>
+          </do_if>
+          <set_value name="$cpPaid" exact="0"/>
+          <set_value name="$cpAcct" exact="0"/>
+          <do_if value="$cpF != '' and $cpF != 'player' and faction.{$cpF}? and $cpA gt 0">
+            <do_if value="faction.{$cpF}.hasownaccount">
+              <set_value name="$cpAcct" exact="1"/>
+              <do_if value="faction.{$cpF}.money lt $cpA * 1Cr">
+                <set_value name="$cpA" exact="(faction.{$cpF}.money / 1Cr)i"/>
+              </do_if>
+            </do_if>
+            <do_elseif value="$cpCap lt $cpA">
+              <set_value name="$cpA" exact="if $cpCap gt 0 then $cpCap else 0"/>
+            </do_elseif>
+            <!-- Earned debts and reserve draws are whole credits: leave fractional cash with its owner. -->
+          <set_value name="$cpA" exact="($cpA)i"/>
+          <do_if value="$cpA gt 0">
+              <set_value name="$mlB" exact="player.money"/>   <!-- #784 the ledger: the real delta, read back -->
+              <transfer_money from="faction.{$cpF}" to="faction.player" amount="$cpA * 1Cr"/>
+              <run_actions ref="md.ai_influence_chat.Money_log">
+                <param name="why" value="$cpWhy"/>
+                <param name="who" value="$cpN"/>
+                <param name="before" value="$mlB"/>
+              </run_actions>
+              <set_value name="$cpPaid" exact="(player.money - $mlB) / 1Cr"/>
+            </do_if>
+          </do_if>
+          <!-- CONSERVATION P1: what a STANDING debt's payer could not pay stands - recorded again under the same id with what is left,
+               asked again an hour on (Contract_dues_resend), never written off. Said once when it first falls short; a later ask
+               that pays nothing is logged only; any payment is in the logbook. -->
+          <do_if value="$cpD.$ik? and $cpPaid gt 0">
+            <set_value name="$cpD.$amt" exact="[$cpAsk - ($cpPaid)i, 0].max"/>
+            <run_actions ref="md.aic_contracts.InKind_close"><param name="d" value="$cpD"/><param name="reason" value="'A cash payment changed the debt; the previous goods terms were withdrawn.'"/></run_actions>
+          </do_if>
+          <set_value name="$cpLeft" exact="0"/>
+          <do_if value="$cpStand == 1 and $cpF != '' and $cpF != 'player' and faction.{$cpF}?">
+            <set_value name="$cpLeft" exact="[$cpAsk - ($cpPaid)i, 0].max"/>
+            <do_if value="$cpLeft gt 0">
+              <set_value name="Contract_dues.$Due.{'$' + $cpId}" exact="table[$id = $cpId, $job = $cpJob, $fac = $cpF, $amt = $cpLeft, $kind = $cpKind, $title = $cpT, $t = $cpT0, $said = 1, $stand = 1, $ask = $cpAskN, $ans = $cpAskN, $arr = 1, $next = player.age + 1h, $paid = $cpPrev + ($cpPaid)i]"/>
+              <set_value name="$newDebt" exact="Contract_dues.$Due.{'$' + $cpId}"/>
+              <do_if value="$cpD.$ikquiet?"><set_value name="$newDebt.$ikquiet" exact="$cpD.$ikquiet"/></do_if>
+              <do_if value="$cpPaid == 0 and $cpD.$ik?"><set_value name="$newDebt.$ik" exact="$cpD.$ik"/></do_if>
+            </do_if>
+          </do_if>
+          <do_if value="$cpStand == 1 and ($cpLeft gt 0 or $cpPaid gt 0)">
+            <!-- one notice an hour per payer (the conservation fix review): a poor payer's standing debts asked together, or a large one
+                 paid in part each hour, do not each notify; every payment still goes in the logbook -->
+            <do_if value="not Contract_dues.$Told?">
+              <set_value name="Contract_dues.$Told" exact="table[]"/>
+            </do_if>
+            <set_value name="$cpTell" exact="if Contract_dues.$Told.{'$' + $cpF}? and player.age - Contract_dues.$Told.{'$' + $cpF} lt 1h then 0 else 1"/>
+            <do_if value="$cpPaid gt 0 and $cpLeft le 0">
+              <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                <param name="title" value="'Payment received: ' + $cpT"/>
+                <param name="body" value="$cpN + ' pays you ' + ($cpPaid)i + ' Cr from its treasury for ' + $cpWhat + (if $cpArr == 1 then ' - the debt is settled.' else '.')"/>
+                <param name="cat" value="'missions'"/>
+                <param name="tab" value="'econ'"/>
+                <param name="sender" value="$cpN"/>
+              </run_actions>
+            </do_if>
+            <do_elseif value="$cpPaid gt 0">
+              <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                <param name="title" value="'Payment short: ' + $cpT"/>
+                <param name="body" value="$cpN + ' pays you ' + ($cpPaid)i + ' Cr of the ' + $cpAsk + ' Cr it owes you for ' + $cpWhat + '. The remaining ' + $cpLeft + ' Cr stands as its debt to you.'"/>
+                <param name="cat" value="'missions'"/>
+                <param name="tab" value="'econ'"/>
+                <param name="sender" value="$cpN"/>
+              </run_actions>
+              <do_if value="$cpTell == 1">
+                <set_value name="Contract_dues.$Told.{'$' + $cpF}" exact="player.age"/>
+                <show_notification text="$cpN + ' paid you ' + ($cpPaid)i + ' of the ' + $cpAsk + ' Cr it owes - the rest stands as its debt'"/>
+              </do_if>
+            </do_elseif>
+            <do_elseif value="$cpArr == 0 and $cpTell == 1">
+              <set_value name="Contract_dues.$Told.{'$' + $cpF}" exact="player.age"/>
+              <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                <param name="title" value="'Payment delayed: ' + $cpT"/>
+                <param name="body" value="$cpN + ' cannot pay the ' + $cpAsk + ' Cr it owes you for ' + $cpWhat + ' yet. The debt stands until it is paid.'"/>
+                <param name="cat" value="'missions'"/>
+                <param name="tab" value="'econ'"/>
+                <param name="sender" value="$cpN"/>
+              </run_actions>
+              <show_notification text="$cpN + ' cannot pay you the ' + $cpAsk + ' Cr it owes yet - the debt stands'"/>
+            </do_elseif>
+          </do_if>
+          <do_elseif value="$cpPaid gt 0 and $cpPaid ge $cpAsk">
+            <run_actions ref="md.ai_influence_galaxynews.Log_write">
+              <param name="title" value="'Payment received: ' + $cpT"/>
+              <param name="body" value="$cpN + ' pays you ' + ($cpPaid)i + ' Cr from its treasury for ' + $cpWhat + '.'"/>
+              <param name="cat" value="'missions'"/>
+              <param name="tab" value="'econ'"/>
+              <param name="sender" value="$cpN"/>
+            </run_actions>
+          </do_elseif>
+          <do_elseif value="$cpPaid gt 0">
+            <run_actions ref="md.ai_influence_galaxynews.Log_write">
+              <param name="title" value="'Payment short: ' + $cpT"/>
+              <param name="body" value="$cpN + ' pays you ' + ($cpPaid)i + ' Cr of the ' + $cpAsk + ' Cr agreed for ' + $cpWhat + ' - its treasury cannot bear the rest.'"/>
+              <param name="cat" value="'missions'"/>
+              <param name="tab" value="'econ'"/>
+              <param name="sender" value="$cpN"/>
+            </run_actions>
+            <show_notification text="$cpN + ' paid you ' + ($cpPaid)i + ' of the ' + $cpAsk + ' Cr agreed - its treasury ran short'"/>
+          </do_elseif>
+          <do_else>
+            <run_actions ref="md.ai_influence_galaxynews.Log_write">
+              <param name="title" value="'Payment refused: ' + $cpT"/>
+              <param name="body" value="$cpN + ' cannot pay the ' + $cpAsk + ' Cr agreed for ' + $cpWhat + ' - its treasury has nothing to pay it with.'"/>
+              <param name="cat" value="'missions'"/>
+              <param name="tab" value="'econ'"/>
+              <param name="sender" value="$cpN"/>
+              <param name="high" value="true"/>
+            </run_actions>
+            <show_notification text="$cpN + ' cannot pay you the ' + $cpAsk + ' Cr agreed - its treasury is empty'"/>
+          </do_else>
+          <debug_text text="'AIC CONTRACT ' + $cpKind + ' from ' + $cpF + ': asked ' + $cpAsk + ', paid ' + $cpPaid + ' Cr (job ' + $cpJob + (if $cpLeft gt 0 then ', ' + $cpLeft + ' Cr stands as debt ' + $cpId + ', asked again in an hour)' else ', debt ' + $cpId + ' settled)')" filter="general"/>
+          <!-- THE DRAW IS ACKNOWLEDGED (the conservation fix review, finding 4): a payment from a dummy account is KEPT until Lua answers
+               contract_drawn - it drew the payer's reserve, or had drawn it already (the id is saved with the reserve). A save, a
+               /reloadui or a Lua error between this payment and the draw no longer leaves the credits with the player and the reserve
+               whole: Contract_drawn_resend raises it again (the receipts lane's Pay_ack / Pay_resend). -->
+          <!-- CODEX ERRAND-PAY-1: a real-account errand also waits for persisted booking, never for another draw. -->
+          <do_if value="$cpPaid gt 0 and ($cpAcct == 0 or $cpKind == 'errand')">
+            <do_if value="not Contract_dues.$Drawn?">
+              <set_value name="Contract_dues.$Drawn" exact="table[]"/>
+            </do_if>
+            <set_value name="Contract_dues.$Drawn.{'$' + $cpPid}" exact="table[$w = 'due=' + $cpId + '|job=' + $cpJob + '|fac=' + $cpF + '|paid=' + $cpPaid + '|asked=' + $cpAsk + '|kind=' + $cpKind + '|acct=' + $cpAcct + '|pid=' + $cpPid + '|left=' + $cpLeft, $t = player.age, $n = 0, $f = $cpF, $a = ($cpPaid)i]"/>
+            <do_if value="$cpKind == 'errand'">
+              <set_value name="Contract_dues.$Drawn.{'$' + $cpPid}.$errand" exact="1"/>
+              <set_value name="Contract_dues.$Drawn.{'$' + $cpPid}.$reserveAck" exact="$cpAcct"/>
+              <set_value name="Contract_dues.$Drawn.{'$' + $cpPid}.$bookAck" exact="0"/>
+            </do_if>
+          </do_if>
+          <raise_lua_event name="'AIChat.contract_paid'" param="'due=' + $cpId + '|job=' + $cpJob + '|fac=' + $cpF + '|paid=' + $cpPaid + '|asked=' + $cpAsk + '|kind=' + $cpKind + '|acct=' + $cpAcct + '|pid=' + $cpPid + '|left=' + $cpLeft"/>
+          <run_actions ref="md.aic_contracts.InKind_snapshot"/>
+        </do_else>
+      </actions>
+    </cue>
+    <!-- Lua drew the payer's reserve for a payment (or had drawn it already): it is no longer kept -->
+    <cue name="Contract_drawn" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'contract_drawn'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'contract_drawn'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$cdK" exact="if event.param3.$pid? and event.param3.$pid != '' then '$' + event.param3.$pid else ''"/>
+        <do_if value="$cdK != '' and Contract_dues.$Drawn? and Contract_dues.$Drawn.{$cdK}?">
+          <!-- CODEX ERRAND-PAY-1: reserve ACK alone cannot discard an unbooked errand receipt. Legacy rows keep one ACK. -->
+          <do_if value="Contract_dues.$Drawn.{$cdK}.$errand?">
+            <set_value name="Contract_dues.$Drawn.{$cdK}.$reserveAck" exact="1"/>
+            <do_if value="Contract_dues.$Drawn.{$cdK}.$bookAck == 1"><remove_value name="Contract_dues.$Drawn.{$cdK}"/></do_if>
+          </do_if>
+          <do_else><remove_value name="Contract_dues.$Drawn.{$cdK}"/></do_else>
+          <debug_text text="'AIC CONTRACT draw acknowledged ' + event.param3.$pid" filter="general"/>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- CODEX ERRAND-PAY-1: Claude sends this only after its saved, idempotent booking. It moves no money. -->
+    <cue name="Errand_paid_ack" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'errand_paid_ack'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'errand_paid_ack'"/></check_any></conditions>
+      <actions>
+        <set_value name="$epK" exact="if event.param3.$pid? and event.param3.$pid != '' then '$' + event.param3.$pid else ''"/>
+        <do_if value="$epK != '' and Contract_dues.$Drawn? and Contract_dues.$Drawn.{$epK}? and Contract_dues.$Drawn.{$epK}.$errand?">
+          <set_value name="Contract_dues.$Drawn.{$epK}.$bookAck" exact="1"/>
+          <do_if value="Contract_dues.$Drawn.{$epK}.$reserveAck == 1"><remove_value name="Contract_dues.$Drawn.{$epK}"/></do_if>
+          <debug_text text="'AIC ERRAND booking acknowledged ' + event.param3.$pid" filter="general"/>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- CODEX ERRAND-PAY-1: only a resend may carry MD's saved reserve ACK; payment facts/acct/pid remain unchanged. -->
+    <library name="Contract_receipt" purpose="run_actions">
+      <params><param name="receipt"/></params>
+      <actions>
+        <do_if value="$receipt.$errand? and $receipt.$reserveAck == 1">
+          <raise_lua_event name="'AIChat.contract_paid'" param="$receipt.$w + '|reserve_drawn=1'"/>
+        </do_if>
+        <do_else><raise_lua_event name="'AIChat.contract_paid'" param="$receipt.$w"/></do_else>
+      </actions>
+    </library>
+    <!-- Claude's consumer raises this after its saved reach record is hydrated, once per UI load. -->
+    <cue name="Errand_ready" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'errand_ready'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'errand_ready'"/></check_any></conditions>
+      <actions>
+        <do_if value="Contract_dues.$Drawn?">
+          <do_for_each name="$erK" in="Contract_dues.$Drawn.keys.list">
+            <set_value name="$erV" exact="Contract_dues.$Drawn.{$erK}"/>
+            <do_if value="$erV.$errand? and ($erV.$bookAck == 0 or $erV.$reserveAck == 0)">
+              <set_value name="Contract_dues.$Drawn.{$erK}.$n" exact="0"/>
+              <set_value name="Contract_dues.$Drawn.{$erK}.$t" exact="player.age"/>
+              <remove_value name="Contract_dues.$Drawn.{$erK}.$parked"/>
+              <run_actions ref="md.aic_contracts.Contract_receipt"><param name="receipt" value="$erV"/></run_actions>
+              <debug_text text="'AIC ERRAND receipt consumer ready: re-sent ' + $erK" filter="general"/>
+            </do_if>
+          </do_for_each>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- a payment Lua has not acknowledged (a load, /reloadui, the treasury not read yet, an error) is raised again every minute; the
+         payment id makes a repeat draw nothing. 20 tries unanswered = given up, an [=ERROR=] line (never silent). -->
+    <cue name="Contract_drawn_resend" instantiate="true" namespace="this" checkinterval="60s">
+      <conditions>
+        <check_value value="Contract_dues.$Drawn? and Contract_dues.$Drawn.keys.count gt 0"/>
+      </conditions>
+      <actions>
+        <do_for_each name="$drK" in="Contract_dues.$Drawn.keys.list">
+          <set_value name="$drV" exact="Contract_dues.$Drawn.{$drK}"/>
+          <!-- CODEX ERRAND-PAY-1: parked errand custody survives; its diagnostic is emitted only once per retry cycle. -->
+          <do_if value="$drV.$parked? and $drV.$parked == 1"><continue/></do_if>
+          <do_if value="player.age gt $drV.$t + 30s">
+            <do_if value="$drV.$n ge 20">
+              <do_if value="$drV.$errand?">
+                <set_value name="Contract_dues.$Drawn.{$drK}.$parked" exact="1"/>
+                <debug_text text="'[=ERROR=] AIC CONTRACT draw NEVER acknowledged - errand receipt ' + $drK + ' retained after20 tries (reserve ACK ' + $drV.$reserveAck + ', booking ACK ' + $drV.$bookAck + '); waits for its consumer to be ready'" filter="general"/>
+              </do_if>
+              <do_else>
+                <remove_value name="Contract_dues.$Drawn.{$drK}"/>
+                <debug_text text="'[=ERROR=] AIC CONTRACT draw NEVER acknowledged - ' + $drV.$a + ' Cr paid to the player by ' + $drV.$f + ' and its reserve not drawn (' + $drK + ', given up after 20 tries)'" filter="general"/>
+              </do_else>
+            </do_if>
+            <do_else>
+              <set_value name="$drN" exact="$drV.$n + 1"/>
+              <set_value name="Contract_dues.$Drawn.{$drK}.$n" exact="$drN"/>
+              <run_actions ref="md.aic_contracts.Contract_receipt"><param name="receipt" value="$drV"/></run_actions>
+              <debug_text text="'AIC CONTRACT draw re-sent ' + $drK + ' (' + $drV.$a + ' Cr from ' + $drV.$f + ', try ' + $drN + ')'" filter="general"/>
+            </do_else>
+          </do_if>
+        </do_for_each>
+      </actions>
+    </cue>
+    <cue name="Withdraw_contract" instantiate="true" namespace="this">
+      <conditions>
+        <event_object_signalled object="player.entity" param="'aic_rt'" param2="'contract_withdraw'"/>
+      </conditions>
+      <actions>
+        <set_value name="$d" exact="event.param3" />
+        <set_value name="$job" exact="if $d.$job_id? then $d.$job_id else ''" />
+        <set_value name="$key" exact="'$' + $job" />
+        <!-- NEVER tear down an ACCEPTED contract: Accepted removes the registry key, but guard $accepted too
+             (same-tick race) — cancel_cue on an accepted mission's cue kills the player's active mission.
+             The stored cue may be DEAD (stale-on-load cleanup ran first): @-silent .exists gates the
+             teardown; a dead ref still clears its registry slot. -->
+        <do_if value="$job != '' and Registry.$ByJob? and Registry.$ByJob.{$key}?">
+          <do_if value="@Registry.$ByJob.{$key}.exists and not @Registry.$ByJob.{$key}.$accepted">
+            <!-- audit rank 2: the withdrawn offer's hold on its issuer's funds is released -->
+            <raise_lua_event name="'AIChat.contract_released'" param="'job=' + $job" />
+            <remove_offer cue="Registry.$ByJob.{$key}" />
+            <cancel_cue cue="Registry.$ByJob.{$key}" />
+            <remove_value name="Registry.$ByJob.{$key}" />
+            <debug_text text="'AIC contract withdrawn job=' + $job" filter="general" />
+          </do_if>
+          <do_if value="not @Registry.$ByJob.{$key}.exists">
+            <remove_value name="Registry.$ByJob.{$key}" />
+            <debug_text text="'AIC contract withdrawn (cue already dead) job=' + $job" filter="general" />
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- #900 Goods settlement. MD owns debt, observed packages and accepted terms.
+         No stock is reserved: offers describe collection subject to actual stock. -->
+    <library name="InKind_init" purpose="run_actions">
+      <actions>
+        <do_if value="not Contract_dues.$Due?"><set_value name="Contract_dues.$Due" exact="table[]"/></do_if>
+        <do_for_each name="$mk" in="Contract_dues.$Due.keys.list">
+          <set_value name="$m" exact="Contract_dues.$Due.{$mk}"/>
+          <do_if value="not $m.$stand? and $m.$fac != 'player' and faction.{$m.$fac}?">
+            <set_value name="$m.$stand" exact="1"/><set_value name="$m.$ask" exact="1"/><set_value name="$m.$ans" exact="0"/>
+          </do_if>
+        </do_for_each>
+      </actions>
+    </library>
+    <library name="InKind_reach" purpose="run_actions">
+      <params><param name="fac"/></params>
+      <actions>
+        <set_value name="$mode" exact="if md.ai_influence_backend.Toggles.$range? then md.ai_influence_backend.Toggles.$range else 0"/>
+        <set_value name="$reach" exact="$mode == 0 or (player.sector and player.sector.owner == faction.{$fac})"/>
+        <do_if value="not $reach and $mode == 2 and player.sector">
+          <find_station name="$relay" space="player.sector" owner="faction.{$fac}" multiple="false"/>
+          <set_value name="$reach" exact="$relay != null"/>
+        </do_if>
+        <return value="$reach"/>
+      </actions>
+    </library>
+    <library name="InKind_snapshot" purpose="run_actions">
+      <actions>
+        <run_actions ref="md.aic_contracts.InKind_init"/>
+        <raise_lua_event name="'AIChat.inkind_begin'"/>
+        <do_for_each name="$sk" in="Contract_dues.$Due.keys.list">
+          <set_value name="$s" exact="Contract_dues.$Due.{$sk}"/>
+          <do_if value="$s.$arr? and $s.$amt gt 0">
+            <raise_lua_event name="'AIChat.inkind_debt'" param="'due=' + $s.$id + '|fac=' + $s.$fac + '|left=' + $s.$amt + '|kind=' + $s.$kind + '|state=' + (if $s.$ik? then $s.$ik.$state else '') + '|offer=' + (if $s.$ik? then $s.$ik.$id else '') + '|t=' + (player.age / 1s) + '|quiet=' + (if $s.$ikquiet? then ($s.$ikquiet / 1s) else 0)"/>
+            <do_if value="$s.$ik?">
+              <set_value name="$p" exact="$s.$ik"/>
+              <raise_lua_event name="'AIChat.inkind_package'" param="'due=' + $s.$id + '|id=' + $p.$id + '|sid=' + $p.$sid + '|wid=' + $p.$wid + '|qty=' + $p.$qty + '|unit=' + $p.$unit + '|got=' + $p.$got + '|until=' + ($p.$until / 1s) + '|heard=' + (if $p.$heard then 1 else 0) + '|name=' + $p.$label"/>
+            </do_if>
+            <do_elseif value="$s.$ikscan? and player.age - $s.$ikscan lt 1h and $s.$ikpkgs?">
+              <do_for_each name="$p" in="$s.$ikpkgs">
+                <raise_lua_event name="'AIChat.inkind_package'" param="'due=' + $s.$id + '|id=' + $p.$id + '|sid=' + $p.$sid + '|wid=' + $p.$wid + '|qty=' + $p.$qty + '|unit=' + $p.$unit + '|got=0|until=' + (($s.$ikscan + 1h) / 1s) + '|heard=0|name=' + $p.$label"/>
+              </do_for_each>
+            </do_elseif>
+          </do_if>
+        </do_for_each>
+        <do_if value="Contract_dues.$IkLast?">
+          <do_for_each name="$hf" in="Contract_dues.$IkLast.keys.list"><raise_lua_event name="'AIChat.inkind_history'" param="Contract_dues.$IkLast.{$hf}"/></do_for_each>
+        </do_if>
+        <raise_lua_event name="'AIChat.inkind_end'"/>
+      </actions>
+    </library>
+    <library name="InKind_notices" purpose="run_actions">
+      <actions>
+        <do_if value="Contract_dues.$IkMail?">
+          <do_for_each name="$mk" in="Contract_dues.$IkMail.keys.list">
+            <set_value name="$mail" exact="Contract_dues.$IkMail.{$mk}"/>
+            <run_actions ref="md.aic_contracts.InKind_reach" result="$reachable"><param name="fac" value="$mail.$fac"/></run_actions>
+            <do_if value="$reachable">
+              <run_actions ref="md.ai_influence_galaxynews.Comms_write">
+                <param name="title" value="'GOODS SETTLEMENT - ' + faction.{$mail.$fac}.knownname"/><param name="body" value="$mail.$body"/>
+                <param name="sender" value="faction.{$mail.$fac}.knownname"/><param name="high" value="true"/><param name="cship" value="null"/>
+              </run_actions>
+              <remove_value name="Contract_dues.$IkMail.{$mk}"/>
+            </do_if>
+          </do_for_each>
+        </do_if>
+      </actions>
+    </library>
+    <library name="InKind_close" purpose="run_actions">
+      <params><param name="d"/><param name="reason"/></params>
+      <actions>
+        <set_value name="$old" exact="$d.$ik"/>
+        <do_if value="$old.$heard">
+          <do_if value="not Contract_dues.$IkMail?"><set_value name="Contract_dues.$IkMail" exact="table[]"/></do_if>
+          <set_value name="Contract_dues.$IkMail.{'$' + $d.$id}" exact="table[$fac=$d.$fac,$body=$reason + ' Received ' + $old.$got + ' ' + $old.$ware.name + '. Remaining debt: ' + $d.$amt + ' Cr. No credits moved for these goods.']"/>
+          <run_actions ref="md.aic_contracts.InKind_notices"/>
+        </do_if>
+        <do_if value="not Contract_dues.$IkLast?"><set_value name="Contract_dues.$IkLast" exact="table[]"/></do_if>
+        <set_value name="Contract_dues.$IkLast.{'$' + $d.$fac}" exact="'fac=' + $d.$fac + '|t=' + (player.age / 1s) + '|left=' + $d.$amt + '|why=' + $reason + ' Received ' + $old.$got + ' ' + $old.$ware.name + '; no credits moved for these goods.'"/>
+        <raise_lua_event name="'AIChat.inkind_outcome'" param="'due=' + $d.$id + '|fac=' + $d.$fac + '|left=' + $d.$amt + '|why=' + $reason"/>
+        <debug_text text="'AIC INKIND CLOSED ' + $d.$id + ': ' + $reason + ' left=' + $d.$amt" filter="general"/>
+        <remove_value name="$d.$ik"/><remove_value name="$d.$ikpkgs"/><remove_value name="$d.$ikscan"/>
+        <set_value name="$d.$ikquiet" exact="player.age + 24h"/><set_value name="$d.$next" exact="player.age + 1h"/>
+        <do_if value="$d.$amt le 0"><remove_value name="Contract_dues.$Due.{'$' + $d.$id}"/></do_if>
+      </actions>
+    </library>
+    <library name="InKind_deliver_offer" purpose="run_actions">
+      <params><param name="d"/></params>
+      <actions>
+        <run_actions ref="md.aic_contracts.InKind_reach" result="$reachable"><param name="fac" value="$d.$fac"/></run_actions>
+        <do_if value="$reachable and not $d.$ik.$heard">
+          <set_value name="$d.$ik.$heard" exact="true"/>
+          <set_value name="$p" exact="$d.$ik"/>
+          <run_actions ref="md.ai_influence_galaxynews.Comms_write">
+            <param name="title" value="'GOODS IN PAYMENT - ' + faction.{$d.$fac}.knownname"/>
+            <param name="sender" value="$p.$by"/><param name="high" value="true"/><param name="cship" value="null"/>
+            <param name="body" value="$p.$said + ' We owe you ' + $d.$amt + ' Cr. We offer collection of up to ' + $p.$qty + ' ' + $p.$ware.name + ' from ' + $p.$st.knownname + ' in ' + $p.$st.sector.knownname + ', valued at ' + $p.$unit + ' Cr each (' + ($p.$qty * $p.$unit) + ' Cr total). Stock is not reserved and may change. Accept or decline in CORPS, Orders of the Day. Accepted collection lasts ' + $p.$hours + ' hours. Only goods actually received reduce the debt; the rest remains owed.'"/>
+          </run_actions>
+        </do_if>
+      </actions>
+    </library>
+    <library name="InKind_collect" purpose="run_actions">
+      <params><param name="d"/></params>
+      <actions>
+        <set_value name="$p" exact="$d.$ik"/>
+        <set_value name="$st" exact="$p.$st"/><set_value name="$w" exact="$p.$ware"/>
+        <do_if value="not $st or not $st.exists or not $st.isoperational or $st.isplayerowned or $st.trueowner != faction.{$d.$fac}">
+          <run_actions ref="md.aic_contracts.InKind_close"><param name="d" value="$d"/><param name="reason" value="'The station is no longer available from this debtor.'"/></run_actions>
+        </do_if>
+        <do_elseif value="player.age ge $p.$until or faction.{$d.$fac}.relationto.{faction.player} le -0.1">
+          <run_actions ref="md.aic_contracts.InKind_close"><param name="d" value="$d"/><param name="reason" value="'The collection window ended or hostilities interrupted it.'"/></run_actions>
+        </do_elseif>
+        <do_else>
+          <find_ship name="$ships" space="$st.sector" owner="faction.player" recursive="true" multiple="true" checkoperational="true"/>
+          <do_for_each name="$s" in="$ships">
+            <do_if value="$d.$ik? and $s.isplayerowned and $s.isoperational and (@$s.dock.container == $st or @$s.parkedat == $st)">
+              <set_value name="$n" exact="[$p.$qty - $p.$got, $st.cargo.{$w}.count, ($s.cargo.free.{$w.transporttag} / $w.volume)i, ($d.$amt / $p.$unit)i].min"/>
+              <do_if value="$n gt 0">
+                <set_value name="$before" exact="$s.cargo.{$w}.count"/>
+                <remove_cargo object="$st" ware="$w" exact="$n" result="$removed"/>
+                <do_if value="$removed gt 0">
+                  <add_cargo object="$s" ware="$w" exact="$removed" result="$added"/>
+                  <set_value name="$received" exact="[$added, [$s.cargo.{$w}.count - $before, 0].max, $removed].min"/>
+                  <do_if value="$removed gt $received"><add_cargo object="$st" ware="$w" exact="$removed - $received"/></do_if>
+                  <do_if value="$received gt 0">
+                    <set_value name="$value" exact="$received * $p.$unit"/>
+                    <set_value name="$p.$got" exact="$p.$got + $received"/>
+                    <set_value name="$d.$amt" exact="$d.$amt - $value"/>
+                    <set_value name="$p.$seq" exact="$p.$seq + 1"/>
+                    <raise_lua_event name="'AIChat.ledger'" param="'d=0|ik=' + $value + '|day=' + (player.age / 1h)i + '|t=' + (player.age / 1s) + '|why=goods received in settlement|who=' + faction.{$d.$fac}.knownname + '|tag=ik:' + $p.$id + ':' + $p.$seq + '|what=' + $received + ' ' + $w.name + ' to ' + $s.idcode + '; debt remaining ' + $d.$amt + ' Cr'"/>
+                    <raise_lua_event name="'AIChat.contract_inkind'" param="'due=' + $d.$id + '|job=' + (if $d.$job? then $d.$job else '') + '|fac=' + $d.$fac + '|kind=' + (if $d.$kind? then $d.$kind else '') + '|value=' + $value + '|left=' + $d.$amt + '|tag=ik:' + $p.$id + ':' + $p.$seq"/>
+                    <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                      <param name="title" value="'Goods received in settlement'"/>
+                      <param name="body" value="'[Settlement] ' + $received + ' ' + $w.name + ' taken aboard ' + $s.knownname + ', valued at ' + $value + ' Cr. ' + faction.{$d.$fac}.knownname + ' still owes you ' + $d.$amt + ' Cr. No credits moved.'"/>
+                      <param name="cat" value="'missions'"/>
+                      <param name="tab" value="'econ'"/>
+                      <param name="sender" value="faction.{$d.$fac}.knownname"/>
+                    </run_actions>
+                    <show_notification text="'[Settlement] ' + $received + ' ' + $w.name + ' received aboard ' + $s.knownname + '; ' + $d.$amt + ' Cr still owed.'"/>
+                    <debug_text text="'AIC INKIND RECEIVED ' + $d.$id + ' ' + $s.idcode + ' n=' + $received + ' value=' + $value + ' left=' + $d.$amt" filter="general"/>
+                    <do_if value="$p.$got ge $p.$qty or $d.$amt lt $p.$unit">
+                      <run_actions ref="md.aic_contracts.InKind_close"><param name="d" value="$d"/><param name="reason" value="'The agreed goods collection is complete.'"/></run_actions>
+                    </do_if>
+                  </do_if>
+                </do_if>
+              </do_if>
+              <do_elseif value="not $p.$noRoom?">
+                <set_value name="$p.$noRoom" exact="true"/>
+                <show_notification text="'[Settlement] ' + $s.knownname + ' cannot collect ' + $w.name + ' now: ' + (if $st.cargo.{$w}.count le 0 then 'the station has no stock' else 'no compatible free cargo space') + '. The unpaid balance remains owed.'"/>
+              </do_elseif>
+            </do_if>
+          </do_for_each>
+        </do_else>
+      </actions>
+    </library>
+    <cue name="InKind_sync" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'inkind_sync'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'inkind_sync'"/></check_any></conditions>
+      <actions><run_actions ref="md.aic_contracts.InKind_snapshot"/></actions>
+    </cue>
+    <cue name="InKind_scan" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'inkind_scan'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'inkind_scan'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.aic_contracts.InKind_init"/>
+        <set_value name="$id" exact="if event.param3.$due? then event.param3.$due else ''"/>
+        <do_if value="Contract_dues.$Due.{'$' + $id}? and (if md.ai_influence_backend.Toggles.$inkind? then md.ai_influence_backend.Toggles.$inkind else 1) == 1">
+          <set_value name="$d" exact="Contract_dues.$Due.{'$' + $id}"/>
+          <do_if value="$d.$arr? and not $d.$ik? and (not $d.$ikquiet? or player.age ge $d.$ikquiet) and (not $d.$ikscan? or player.age - $d.$ikscan ge 1h) and $d.$amt ge 50000 and $d.$fac != 'player' and faction.{$d.$fac}? and faction.{$d.$fac}.relationto.{faction.player} gt -0.1">
+            <set_value name="$d.$ikscan" exact="player.age"/><set_value name="$d.$ikpkgs" exact="[]"/>
+            <set_value name="$share" exact="if md.ai_influence_backend.Toggles.$ikshare? then md.ai_influence_backend.Toggles.$ikshare else 50"/>
+            <find_station name="$stations" space="player.galaxy" owner="faction.{$d.$fac}" knownto="faction.player" multiple="true"/>
+            <do_all exact="[$stations.count, 40].min" counter="$si">
+              <set_value name="$st" exact="$stations.{$si}"/>
+              <do_if value="$st.exists and $st.isoperational and $st.isknown and $st.trueowner == faction.{$d.$fac} and $st.hasrelation.dock.{faction.player}">
+                <!-- FIX CONTRACTS-PRODUCTS-1 (#171): container.products is a warelist; iterate .list under .count gt 0 per vanilla md/genericmissions.xml:266. -->
+                <do_if value="$st.products.count gt 0">
+                  <do_for_each name="$w" in="$st.products.list">
+                    <do_if value="$w.iscargo and not $st.products.{$w}.intermediate and not $w.illegal and $w.volume gt 0 and $w.averageprice ge 1Cr">
+                      <set_value name="$unit" exact="($w.averageprice / 1Cr)i"/>
+                      <set_value name="$qty" exact="[($st.cargo.{$w}.count * $share / 100)i, ($d.$amt / $unit)i].min"/>
+                      <do_if value="$qty gt 0 and $qty * $unit ge [50000, $d.$amt * 0.25].max">
+                        <set_value name="$pkg" exact="table[$id=$id + '_' + (player.age / 1s)i + '_' + $st.idcode + '_' + $w.id,$st=$st,$ware=$w,$qty=$qty,$unit=$unit,$debt=$d.$amt,$share=$share,$sid=$st.idcode,$wid=$w.id,$label=$w.name + ' at ' + $st.knownname + ' (' + $st.sector.knownname + ')']"/>
+                        <do_if value="$d.$ikpkgs.count lt 2"><append_to_list name="$d.$ikpkgs" exact="$pkg"/></do_if>
+                        <do_else>
+                          <set_value name="$low" exact="if $d.$ikpkgs.{1}.$qty * $d.$ikpkgs.{1}.$unit le $d.$ikpkgs.{2}.$qty * $d.$ikpkgs.{2}.$unit then 1 else 2"/>
+                          <do_if value="$qty * $unit gt $d.$ikpkgs.{$low}.$qty * $d.$ikpkgs.{$low}.$unit"><set_value name="$d.$ikpkgs.{$low}" exact="$pkg"/></do_if>
+                        </do_else>
+                      </do_if>
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+              </do_if>
+            </do_all>
+            <debug_text text="'AIC INKIND SCAN ' + $id + ' packages=' + $d.$ikpkgs.count + ' share=' + $share" filter="general"/>
+          </do_if>
+        </do_if>
+        <run_actions ref="md.aic_contracts.InKind_snapshot"/>
+      </actions>
+    </cue>
+    <cue name="InKind_propose" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'inkind_propose'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'inkind_propose'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.aic_contracts.InKind_init"/>
+        <set_value name="$id" exact="if event.param3.$due? then event.param3.$due else ''"/>
+        <set_value name="$pkgid" exact="if event.param3.$pkg? then event.param3.$pkg else ''"/>
+        <do_if value="Contract_dues.$Due.{'$' + $id}? and (if md.ai_influence_backend.Toggles.$inkind? then md.ai_influence_backend.Toggles.$inkind else 1) == 1">
+          <set_value name="$d" exact="Contract_dues.$Due.{'$' + $id}"/>
+          <do_if value="not $d.$ik? and $d.$ikpkgs? and player.age - $d.$ikscan lt 1h and faction.{$d.$fac}.relationto.{faction.player} gt -0.1">
+            <do_for_each name="$p" in="$d.$ikpkgs">
+              <do_if value="$p.$id == $pkgid and $p.$share le (if md.ai_influence_backend.Toggles.$ikshare? then md.ai_influence_backend.Toggles.$ikshare else 50) and $p.$debt == $d.$amt and $p.$st.exists and $p.$st.trueowner == faction.{$d.$fac}">
+                <set_value name="$hours" exact="if md.ai_influence_backend.Toggles.$ikhours? then md.ai_influence_backend.Toggles.$ikhours else 6"/>
+                <set_value name="$d.$ik" exact="table[$id=$p.$id,$st=$p.$st,$ware=$p.$ware,$qty=$p.$qty,$unit=$p.$unit,$sid=$p.$sid,$wid=$p.$wid,$label=$p.$label,$debt=$d.$amt,$got=0,$seq=0,$state='OFFERED',$heard=false,$until=player.age + 24h,$hours=$hours,$by=(if event.param3.$by? then event.param3.$by else faction.{$d.$fac}.knownname),$said=(if event.param3.$said? then event.param3.$said else '')]"/>
+                <remove_value name="$d.$ikpkgs"/>
+                <run_actions ref="md.aic_contracts.InKind_deliver_offer"><param name="d" value="$d"/></run_actions>
+                <break/>
+              </do_if>
+            </do_for_each>
+          </do_if>
+        </do_if>
+        <run_actions ref="md.aic_contracts.InKind_snapshot"/>
+      </actions>
+    </cue>
+    <cue name="InKind_answer" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'inkind_answer'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'inkind_answer'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.aic_contracts.InKind_init"/>
+        <set_value name="$id" exact="if event.param3.$due? then event.param3.$due else ''"/>
+        <do_if value="Contract_dues.$Due.{'$' + $id}?">
+          <set_value name="$d" exact="Contract_dues.$Due.{'$' + $id}"/>
+          <do_if value="$d.$ik? and $d.$ik.$id == event.param3.$offer and $d.$ik.$heard and ($d.$ik.$state == 'OFFERED' or $d.$ik.$state == 'COLLECTING')">
+            <run_actions ref="md.aic_contracts.InKind_reach" result="$reach"><param name="fac" value="$d.$fac"/></run_actions>
+            <do_if value="not $reach"><show_notification text="'Your answer has not reached them. Try again when you are within their comms.'"/></do_if>
+            <do_elseif value="event.param3.$answer == 'withdraw' and $d.$ik.$state == 'COLLECTING' and $d.$ik.$got == 0">
+              <run_actions ref="md.aic_contracts.InKind_close"><param name="d" value="$d"/><param name="reason" value="'You withdrew from collection before receiving any goods.'"/></run_actions>
+            </do_elseif>
+            <do_elseif value="event.param3.$answer == 'decline' and $d.$ik.$state == 'OFFERED'">
+              <run_actions ref="md.aic_contracts.InKind_close"><param name="d" value="$d"/><param name="reason" value="'The goods offer was declined.'"/></run_actions>
+            </do_elseif>
+            <do_elseif value="event.param3.$answer == 'accept' and $d.$ik.$state == 'OFFERED' and player.age lt $d.$ik.$until and $d.$amt == $d.$ik.$debt and (if md.ai_influence_backend.Toggles.$inkind? then md.ai_influence_backend.Toggles.$inkind else 1) == 1">
+              <set_value name="$d.$ik.$state" exact="'COLLECTING'"/>
+              <set_value name="$d.$ik.$until" exact="player.age + $d.$ik.$hours * 1h"/>
+              <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                <param name="title" value="'Goods collection accepted'"/>
+                <param name="body" value="'Up to ' + $d.$ik.$qty + ' ' + $d.$ik.$ware.name + ' are available for collection at ' + $d.$ik.$st.knownname + ' for ' + $d.$ik.$hours + ' hours. Stock is not reserved and may change. Dock a ship with compatible cargo space; what you do not collect stays owed.'"/>
+                <param name="cat" value="'missions'"/>
+                <param name="tab" value="'econ'"/>
+                <param name="sender" value="if $d.$fac? and faction.{$d.$fac}? then faction.{$d.$fac}.knownname else $d.$ik.$st.knownname"/>
+              </run_actions>
+              <show_notification text="'Goods collection accepted. Dock a ship with compatible cargo space at the named station. Nothing is paid until goods arrive.'"/>
+              <run_actions ref="md.aic_contracts.InKind_collect"><param name="d" value="$d"/></run_actions>
+            </do_elseif>
+          </do_if>
+        </do_if>
+        <run_actions ref="md.aic_contracts.InKind_snapshot"/>
+      </actions>
+    </cue>
+    <cue name="InKind_watch" instantiate="true" namespace="this" checkinterval="10s">
+      <conditions><check_value value="(Contract_dues.$Due? and Contract_dues.$Due.keys.count gt 0) or (Contract_dues.$IkMail? and Contract_dues.$IkMail.keys.count gt 0)"/></conditions>
+      <actions>
+        <run_actions ref="md.aic_contracts.InKind_init"/>
+        <run_actions ref="md.aic_contracts.InKind_notices"/>
+        <do_for_each name="$k" in="Contract_dues.$Due.keys.list">
+          <set_value name="$d" exact="Contract_dues.$Due.{$k}"/>
+          <do_if value="$d.$ik?">
+            <do_if value="$d.$ik.$state == 'COLLECTING'">
+              <run_actions ref="md.aic_contracts.InKind_collect"><param name="d" value="$d"/></run_actions>
+            </do_if>
+            <do_elseif value="player.age ge $d.$ik.$until or $d.$amt != $d.$ik.$debt or not $d.$ik.$st.exists or $d.$ik.$st.trueowner != faction.{$d.$fac} or faction.{$d.$fac}.relationto.{faction.player} le -0.1 or (if md.ai_influence_backend.Toggles.$inkind? then md.ai_influence_backend.Toggles.$inkind else 1) != 1">
+              <run_actions ref="md.aic_contracts.InKind_close"><param name="d" value="$d"/><param name="reason" value="'The unaccepted goods offer no longer stands.'"/></run_actions>
+            </do_elseif>
+            <do_else><run_actions ref="md.aic_contracts.InKind_deliver_offer"><param name="d" value="$d"/></run_actions></do_else>
+          </do_if>
+        </do_for_each>
+        <run_actions ref="md.aic_contracts.InKind_snapshot"/>
+      </actions>
+    </cue>
+
+  </cues>
+</mdscript>

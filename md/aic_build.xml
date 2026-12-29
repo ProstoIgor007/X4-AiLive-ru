@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_build" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- THE SYSTEMS (MD) BUILD MARKER, one owner (Claude). Ken 2026-11-05: "never work inside the same file" - the marker that was
+       bumped on every MD deploy lived in md/ai_influence_chat.xml (Codex's). The conversation reads it through this library each
+       time a channel opens (mdbuild= in its open parameter); DEBUG shows it as "Systems build". deploy.py refuses an MD change without
+       a bump here. A library is read again on /refreshmd, so the value is always the loaded bytes'. -->
+  <cues>
+    <library name="Mdbuild" purpose="run_actions">
+      <actions>
+        <return value="'#1222b1229'"/>
+      </actions>
+    </library>
+    <!-- live 264: after /refreshmd + /reloadui DEBUG read "Systems build: not reported yet" until a channel opened. aic_build.lua
+         asks at load; this answers with the library above (the bytes /refreshmd loaded). -->
+    <cue name="Mdbuild_req" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'mdbuild_req'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'mdbuild_req'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <run_actions ref="Mdbuild" result="$mdbAns"/>
+        <raise_lua_event name="'AIChat.mdbuild'" param="$mdbAns"/>
+        <set_value name="global.$aicUiSeen" exact="player.age"/>
+      </actions>
+    </cue>
+    <!-- HEALTH-DIAG-1 (Ken 2026-11-17: "explain if an issue is probably caused by protected UI mode"). With X4's Protected UI Mode on,
+         the interface files never run, so the SYSTEMS HEALTH page that would explain it never appears either - the player only sees
+         characters who never answer. This side runs regardless: the interface asks for the Systems build at load and on its first
+         game ping (aic_build.lua), and Mdbuild_req stamps global.$aicUiSeen. No ask within 90 s of a load = the interface did not
+         start, and the player is told so in the logbook, with the most likely cause and what to do. -->
+    <cue name="Ui_watch" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_game_loaded/>
+          <event_game_started/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$loadAt" exact="player.age"/>
+      </actions>
+      <cues>
+        <cue name="Ui_watch_check">
+          <delay exact="90s"/>
+          <actions>
+            <do_if value="not global.$aicUiSeen? or global.$aicUiSeen lt $loadAt">
+              <write_to_logbook category="alerts" title="'AiLive: the interface did not start'" text="'AiLive could not start its interface, so its characters cannot talk. Most likely the Protected UI Mode of X4 is on: turn it off in the Extensions settings of X4 and restart the game. If it is already off, replace the whole x4_ai_influence folder with the one from the release zip.'"/>
+              <show_notification text="'AiLive: the interface did not start - see your logbook'"/>
+              <debug_text text="'AIC UI WATCH: no interface ask in 90 s since load - Protected UI Mode is probably on'" filter="general"/>
+            </do_if>
+            <do_else>
+              <debug_text text="'AIC UI WATCH: the interface answered after the load'" filter="general"/>
+            </do_else>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

@@ -1,0 +1,14 @@
+x4 AiLive - install
+===================
+
+1. Install and start Player2 (https://player2.game). The mod talks to it on http://127.0.0.1:4315.
+2. Copy the x4_ai_influence folder from this zip into:
+       <Steam>/steamapps/common/X4 Foundations/extensions/
+   Keep the folder name exactly x4_ai_influence - it is the extension ID.
+3. Start X4, check Extensions shows "x4 AiLive" enabled, load a game, open a comm with any NPC
+   and choose "Speak to AI".
+
+No other mod is needed.
+The three library files in the lua3p folder are explained here, with their source and checksums:
+    https://github.com/KennyG1990/AiLive/blob/main/docs/ABOUT-THE-DLLS.md
+Releases, guide and issues: https://github.com/KennyG1990/AiLive

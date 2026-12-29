@@ -1,0 +1,262 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_surrender" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- GEMINI SPEC-SURRENDER-1 S1: crippled hostile ship surrender hail bridge, apply, escort ceasefire & safe-passage promise watch.
+       Standalone non-vanilla MD module; only additive Surrender_wire hooks sit in md/ai_influence_chat.xml. -->
+  <cues>
+    <cue name="Surrender" namespace="this">
+      <actions>
+        <set_value name="$Cooldown" exact="table[]"/>
+        <set_value name="$ByCode" exact="table[]"/>
+        <set_value name="$Promises" exact="[]"/>
+        <set_value name="$N" exact="0"/>
+        <set_value name="$On" exact="1"/>
+        <debug_text text="'AIC SURRENDER ready'" filter="general"/>
+      </actions>
+      <cues>
+        <cue name="Ready" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_game_started/>
+              <event_game_loaded/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not md.aic_surrender.Surrender.$Cooldown?">
+              <set_value name="md.aic_surrender.Surrender.$Cooldown" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_surrender.Surrender.$ByCode?">
+              <set_value name="md.aic_surrender.Surrender.$ByCode" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_surrender.Surrender.$Promises?">
+              <set_value name="md.aic_surrender.Surrender.$Promises" exact="[]"/>
+            </do_if>
+            <do_if value="not md.aic_surrender.Surrender.$N?">
+              <set_value name="md.aic_surrender.Surrender.$N" exact="0"/>
+            </do_if>
+            <do_if value="not md.aic_surrender.Surrender.$On?">
+              <set_value name="md.aic_surrender.Surrender.$On" exact="1"/>
+            </do_if>
+            <debug_text text="'AIC SURRENDER ready (loaded)'" filter="general"/>
+          </actions>
+        </cue>
+
+        <cue name="Surrender_cfg" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'surrender_cfg_1'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'surrender_cfg_1'"/>
+              <event_ui_triggered screen="'ai_influence'" control="'surrender_cfg_0'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'surrender_cfg_0'"/>
+              <event_ui_triggered screen="'ai_influence'" control="'surrender_cfg'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'surrender_cfg'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="md.aic_surrender.Surrender.$On" exact="if event.param2 == 'surrender_cfg_1' then 1 else if event.param2 == 'surrender_cfg_0' then 0 else if event.param3? and event.param3.$on? then (if event.param3.$on then 1 else 0) else 1"/>
+            <debug_text text="'AIC SURRENDER cfg on=' + md.aic_surrender.Surrender.$On" filter="general"/>
+          </actions>
+        </cue>
+
+        <!-- Library called by Open_chat and Ctx_refresh to expose surrender telemetry in context without touching combat orders -->
+        <library name="Surrender_wire" purpose="run_actions">
+          <params>
+            <param name="ship" default="null"/>
+            <param name="npc" default="null"/>
+          </params>
+          <actions>
+            <set_value name="$sOk" exact="0"/>
+            <set_value name="$sMorale" exact="0"/>
+            <set_value name="$sClass" exact="''"/>
+            <set_value name="$sCrew" exact="0"/>
+            <set_value name="$sCool" exact="0"/>
+            <set_value name="$sOn" exact="if md.aic_surrender.Surrender.$On? then md.aic_surrender.Surrender.$On else 1"/>
+            <do_if value="$ship and $ship.exists and $ship.isclass.ship and $ship.isoperational and not $ship.isunit and not $ship.isclass.spacesuit and $ship.idcode?">
+              <do_if value="not md.aic_surrender.Surrender.$ByCode?">
+                <set_value name="md.aic_surrender.Surrender.$ByCode" exact="table[]"/>
+              </do_if>
+              <set_value name="md.aic_surrender.Surrender.$ByCode.{'$' + $ship.idcode}" exact="$ship"/>
+              <do_if value="$ship.isclass.ship_s">
+                <set_value name="$sClass" exact="'s'"/>
+              </do_if>
+              <do_elseif value="$ship.isclass.ship_m">
+                <set_value name="$sClass" exact="'m'"/>
+              </do_elseif>
+              <do_elseif value="$ship.isclass.ship_l">
+                <set_value name="$sClass" exact="'l'"/>
+              </do_elseif>
+              <do_elseif value="$ship.isclass.ship_xl">
+                <set_value name="$sClass" exact="'xl'"/>
+              </do_elseif>
+              <set_value name="$sCrew" exact="if $ship.people.count? then $ship.people.count else 0"/>
+              <do_if value="$npc and $npc.exists and $npc.skill.morale?">
+                <set_value name="$sMorale" exact="$npc.skill.morale"/>
+              </do_if>
+              <do_elseif value="$ship.pilot? and $ship.pilot.exists and $ship.pilot.skill.morale?">
+                <set_value name="$sMorale" exact="$ship.pilot.skill.morale"/>
+              </do_elseif>
+              <set_value name="$ck" exact="'$' + $ship.idcode"/>
+              <do_if value="md.aic_surrender.Surrender.$Cooldown? and md.aic_surrender.Surrender.$Cooldown.{$ck}? and md.aic_surrender.Surrender.$Cooldown.{$ck} gt player.age">
+                <set_value name="$sCool" exact="((md.aic_surrender.Surrender.$Cooldown.{$ck} - player.age) / 1min)i + 1"/>
+              </do_if>
+              <do_if value="$sOn == 1 and not $ship.isplayerowned and $ship.iscapturable and $sClass != '' and $sCool == 0 and $ship.owner and $ship.owner != faction.player and $ship.owner != faction.xenon and $ship.owner != faction.khaak and not $ship.ismission and not ($ship.pilot? and $ship.pilot.exists and $ship.pilot.ismissionactor) and not ($npc and $npc.exists and $npc.ismissionactor) and $ship.ishostileto.{faction.player} and $ship.hullpercentage lt 25">
+                <set_value name="$sOk" exact="1"/>
+              </do_if>
+            </do_if>
+            <return value="'|surr_ok=' + $sOk + '|surr_morale=' + $sMorale + '|surr_class=' + $sClass + '|surr_crew=' + $sCrew + '|surr_cool=' + $sCool"/>
+          </actions>
+        </library>
+
+        <cue name="Surrender_cooldown" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'surrender_cooldown'"/>
+          </conditions>
+          <actions>
+            <set_value name="$sid" exact="if event.param3? and event.param3.$shipid? then '' + event.param3.$shipid else ''"/>
+            <set_value name="$mins" exact="if event.param3? and event.param3.$mins? then (event.param3.$mins)i else 30"/>
+            <do_if value="$mins lt 1">
+              <set_value name="$mins" exact="30"/>
+            </do_if>
+            <do_if value="$sid != ''">
+              <do_if value="not md.aic_surrender.Surrender.$Cooldown?">
+                <set_value name="md.aic_surrender.Surrender.$Cooldown" exact="table[]"/>
+              </do_if>
+              <set_value name="md.aic_surrender.Surrender.$Cooldown.{'$' + $sid}" exact="player.age + ($mins * 60)s"/>
+              <debug_text text="'AIC SURRENDER cooldown ship=' + $sid + ' mins=' + $mins" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Surrender_apply" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'surrender_apply'"/>
+          </conditions>
+          <actions>
+            <set_value name="$sid" exact="if event.param3? and event.param3.$shipid? then '' + event.param3.$shipid else ''"/>
+            <set_value name="$wantPromise" exact="if event.param3? and event.param3.$promise? and event.param3.$promise then 1 else 0"/>
+            <set_value name="$byName" exact="if event.param3? and event.param3.$by? then '' + event.param3.$by else ''"/>
+            <set_value name="$sOn" exact="if md.aic_surrender.Surrender.$On? then md.aic_surrender.Surrender.$On else 1"/>
+            <set_value name="$target" exact="null"/>
+            <do_if value="md.ai_influence_conversation.State.$current_npc? and md.ai_influence_conversation.State.$current_npc.exists and md.ai_influence_conversation.State.$current_npc.ship? and md.ai_influence_conversation.State.$current_npc.ship.exists and md.ai_influence_conversation.State.$current_npc.ship.idcode? and ($sid == '' or md.ai_influence_conversation.State.$current_npc.ship.idcode == $sid)">
+              <set_value name="$target" exact="md.ai_influence_conversation.State.$current_npc.ship"/>
+            </do_if>
+            <do_elseif value="$sid != '' and md.aic_surrender.Surrender.$ByCode? and md.aic_surrender.Surrender.$ByCode.{'$' + $sid}?">
+              <set_value name="$target" exact="md.aic_surrender.Surrender.$ByCode.{'$' + $sid}"/>
+            </do_elseif>
+            <set_value name="$coolHit" exact="false"/>
+            <do_if value="$sid != '' and md.aic_surrender.Surrender.$Cooldown? and md.aic_surrender.Surrender.$Cooldown.{'$' + $sid}? and md.aic_surrender.Surrender.$Cooldown.{'$' + $sid} gt player.age">
+              <set_value name="$coolHit" exact="true"/>
+            </do_if>
+            <set_value name="$eligible" exact="($sOn == 1) and not $coolHit and $target and $target.exists and $target.isoperational and $target.isclass.ship and not $target.isunit and not $target.isclass.spacesuit and not $target.isplayerowned and $target.iscapturable and $target.owner and $target.owner != faction.player and $target.owner != faction.xenon and $target.owner != faction.khaak and not $target.ismission and not ($target.pilot? and $target.pilot.exists and $target.pilot.ismissionactor) and $target.ishostileto.{faction.player} and $target.hullpercentage lt 25"/>
+            <do_if value="not $eligible">
+              <debug_text text="'AIC SURRENDER apply refused ship=' + $sid + ' reason=ineligible'" filter="general"/>
+              <raise_lua_event name="'AIChat.surrender_done'" param="'ok=0|shipid=' + $sid + '|reason=ineligible'"/>
+            </do_if>
+            <do_else>
+              <set_value name="$origFac" exact="$target.owner"/>
+              <set_value name="$origFacId" exact="$origFac.id"/>
+              <set_value name="$origFacName" exact="if $origFac.knownname? then $origFac.knownname else $origFac.id"/>
+              <set_value name="$shipName" exact="if $target.knownname? then $target.knownname else $sid"/>
+              <set_value name="$crewCnt" exact="if $target.people.count? then $target.people.count else 0"/>
+              <set_value name="$sector" exact="if $target.sector? and $target.sector.exists then $target.sector else null"/>
+              <set_value name="$secName" exact="if $sector and $sector.knownname? then $sector.knownname else ''"/>
+
+              <cease_fire object="$target"/>
+              <do_if value="player.occupiedship and player.occupiedship.exists and player.occupiedship != $target">
+                <cease_fire object="player.occupiedship"/>
+                <reset_relation_boost object="$target" otherobject="player.occupiedship"/>
+              </do_if>
+              <remove_object_commander object="$target"/>
+              <reset_relation_boost object="$target" faction="faction.player"/>
+              <set_owner object="$target" faction="faction.player" overridenpc="true"/>
+              <run_actions ref="md.aic_order_priority.Orders_cancel_when_clear"><param name="object" value="$target"/></run_actions>
+              <reinitialise_control_entities object="$target"/>
+
+              <!-- Sweep friendly player escorts in-sector so they do not keep shooting the surrendered prize -->
+              <set_value name="$escortStops" exact="0"/>
+              <do_if value="$sector">
+                <find_ship name="$surrEscorts" space="$sector" owner="faction.player" multiple="true" checkoperational="true"/>
+                <do_for_each name="$es" in="$surrEscorts">
+                  <do_if value="$es != $target and $es.isoperational">
+                    <set_value name="$stopped" exact="false"/>
+                    <do_if value="$es.order? and $es.order.exists and ['Attack', 'Attack_Player', 'AttackInRange'].indexof.{$es.order.id} gt 0 and (@$es.order.$primarytarget == $target or @$es.order.$target == $target)">
+                      <cease_fire object="$es"/>
+                      <run_actions ref="md.aic_order_priority.Order_cancel_when_clear"><param name="order" value="$es.order"/></run_actions>
+                      <set_value name="$stopped" exact="true"/>
+                    </do_if>
+                    <do_if value="$es.orders?">
+                      <do_for_each name="$eord" in="$es.orders.clone">
+                        <do_if value="$eord.exists and ['Attack', 'Attack_Player', 'AttackInRange'].indexof.{$eord.id} gt 0 and (@$eord.$primarytarget == $target or @$eord.$target == $target)">
+                          <do_if value="not $stopped">
+                            <cease_fire object="$es"/>
+                          </do_if>
+                          <run_actions ref="md.aic_order_priority.Order_cancel_when_clear"><param name="order" value="$eord"/></run_actions>
+                          <set_value name="$stopped" exact="true"/>
+                        </do_if>
+                      </do_for_each>
+                    </do_if>
+                    <do_if value="$stopped">
+                      <set_value name="$escortStops" operation="add"/>
+                    </do_if>
+                  </do_if>
+                </do_for_each>
+              </do_if>
+
+              <do_if value="$origFac">
+                <do_if value="not faction.player.isdiplomacyexcluded.{$origFac} and not $origFac.isdiplomacyexcluded.{faction.player}">
+                  <add_faction_relation faction="faction.player" otherfaction="$origFac" value="-0.02" reason="relationchangereason.illegalplot"/>
+                </do_if>
+              </do_if>
+
+              <set_value name="$okNow" exact="if ($target.exists and $target.owner == faction.player) then 1 else 0"/>
+              <do_if value="$okNow == 1 and $wantPromise == 1">
+                <do_if value="not md.aic_surrender.Surrender.$N?">
+                  <set_value name="md.aic_surrender.Surrender.$N" exact="0"/>
+                </do_if>
+                <set_value name="md.aic_surrender.Surrender.$N" operation="add"/>
+                <do_if value="not md.aic_surrender.Surrender.$Promises?">
+                  <set_value name="md.aic_surrender.Surrender.$Promises" exact="[]"/>
+                </do_if>
+                <append_to_list name="md.aic_surrender.Surrender.$Promises" exact="table[$id = md.aic_surrender.Surrender.$N, $ship = $target, $shipid = $sid, $shipName = $shipName, $origFac = $origFacId, $origFacName = $origFacName, $by = $byName, $crew = $crewCnt, $deadline = player.age + 7200s]"/>
+              </do_if>
+              <debug_text text="'AIC SURRENDER apply ship=' + $sid + ' (' + $shipName + ') from=' + $origFacId + ' ok=' + $okNow + ' promise=' + $wantPromise + ' escorts_stopped=' + $escortStops" filter="general"/>
+              <raise_lua_event name="'AIChat.surrender_done'" param="'ok=' + $okNow + '|shipid=' + $sid + '|ship=' + $shipName + '|fac=' + $origFacId + '|fname=' + $origFacName + '|by=' + $byName + '|crew=' + $crewCnt + '|promise=' + $wantPromise + '|sector=' + $secName + '|t=' + ((player.age)i)"/>
+            </do_else>
+          </actions>
+        </cue>
+
+        <cue name="Surrender_promise_watch" instantiate="true" checkinterval="30s" namespace="this">
+          <conditions>
+            <check_value value="md.aic_surrender.Surrender.$Promises? and md.aic_surrender.Surrender.$Promises.count gt 0"/>
+          </conditions>
+          <actions>
+            <set_value name="$keep" exact="[]"/>
+            <do_for_each name="$p" in="md.aic_surrender.Surrender.$Promises">
+              <set_value name="$resolved" exact="false"/>
+              <do_if value="$p.$ship and $p.$ship.exists and $p.$ship.isoperational and $p.$ship.isplayerowned">
+                <do_if value="@$p.$ship.dock.exists">
+                  <set_value name="$resolved" exact="true"/>
+                  <debug_text text="'AIC SURRENDER promise kept ship=' + $p.$shipid + ' (' + $p.$shipName + ')'" filter="general"/>
+                  <raise_lua_event name="'AIChat.surrender_promise'" param="'status=kept|shipid=' + $p.$shipid + '|ship=' + $p.$shipName + '|fac=' + $p.$origFac + '|fname=' + $p.$origFacName + '|crew=' + $p.$crew + '|t=' + ((player.age)i)"/>
+                </do_if>
+                <do_elseif value="player.age ge $p.$deadline">
+                  <set_value name="$resolved" exact="true"/>
+                  <debug_text text="'AIC SURRENDER promise broken (expired) ship=' + $p.$shipid + ' (' + $p.$shipName + ')'" filter="general"/>
+                  <raise_lua_event name="'AIChat.surrender_promise'" param="'status=broken|shipid=' + $p.$shipid + '|ship=' + $p.$shipName + '|fac=' + $p.$origFac + '|fname=' + $p.$origFacName + '|crew=' + $p.$crew + '|t=' + ((player.age)i)"/>
+                </do_elseif>
+              </do_if>
+              <do_else>
+                <set_value name="$resolved" exact="true"/>
+                <debug_text text="'AIC SURRENDER promise broken (ship lost) ship=' + $p.$shipid + ' (' + $p.$shipName + ')'" filter="general"/>
+                <raise_lua_event name="'AIChat.surrender_promise'" param="'status=broken|shipid=' + $p.$shipid + '|ship=' + $p.$shipName + '|fac=' + $p.$origFac + '|fname=' + $p.$origFacName + '|crew=' + $p.$crew + '|t=' + ((player.age)i)"/>
+              </do_else>
+              <do_if value="not $resolved">
+                <append_to_list name="$keep" exact="$p"/>
+              </do_if>
+            </do_for_each>
+            <set_value name="md.aic_surrender.Surrender.$Promises" exact="$keep"/>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

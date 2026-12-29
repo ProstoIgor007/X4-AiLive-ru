@@ -1,0 +1,635 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="AIC_Treaty" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- CODEX SPEC-908 A1. Saved native identity; no relation execution is admitted before the Lua registry agrees. -->
+  <cues>
+    <cue name="Treaty" namespace="this">
+      <actions>
+        <do_if value="not this.$v?">
+          <set_value name="this.$v" exact="1"/>
+          <set_value name="this.$revision" exact="0"/>
+          <set_value name="this.$ids" exact="[]"/>
+          <set_value name="this.$Pairs" exact="[]"/>
+          <set_value name="this.$members" exact="table[]"/>
+          <set_value name="this.$transactions" exact="table[]"/>
+          <set_value name="this.$bonds" exact="table[]"/>
+          <set_value name="this.$next" exact="1"/>
+        </do_if>
+        <!-- Never reset an unread/future native registry. A new interface must perform its own scoped handshake. -->
+        <set_value name="this.$epoch" exact="''"/>
+        <set_value name="this.$Ready" exact="false"/>
+      </actions>
+    </cue>
+    <!-- Dynamic treaty table keys are MD properties: '$' + the wire id. A native key from keys.list is already prefixed. -->
+    <!-- A1's typed absolute relation owner only. Its key param is the native property. Legacy writers move here in A2. -->
+    <cue name="Rel" namespace="this">
+      <actions>
+        <do_if value="not this.$v?"><set_value name="this.$v" exact="1"/><set_value name="this.$Expect" exact="[]"/></do_if>
+      </actions>
+    </cue>
+    <library name="Rel_write" purpose="run_actions">
+      <params><param name="key"/><param name="reverse" default="false"/><param name="op" default="'BAND'"/></params>
+      <actions>
+        <do_if value="not Treaty.$v? or Treaty.$v != 1 or not Treaty.$Ready or not Treaty.$play? or not Treaty.$branch? or Treaty.$play != ('' + md.ai_influence_chat.Cards.$playId) or Treaty.$branch != ('' + md.ai_influence_chat.Cards.$branch) or not Treaty.$transactions? or not Treaty.$transactions.{$key}? or not Rel.$v? or Rel.$v != 1 or not Rel.$Expect?"><return value="table[$ok = false, $why = 'registry is not acknowledged']"/></do_if>
+        <set_value name="$rwTx" exact="Treaty.$transactions.{$key}"/>
+        <do_if value="($op != 'BAND' and $op != 'ROLLBACK' and $op != 'EXIT') or ($op == 'BAND' and $rwTx.$state != 'PREPARED') or ($op == 'ROLLBACK' and $rwTx.$state != 'FAILED') or ($op == 'EXIT' and ($rwTx.$state != 'COMMITTED' or not Treaty.$leaving? or Treaty.$leaving.$key != $key or not Treaty.$notices.{'$' + $rwTx.$id}? or (player.age / 1s) lt Treaty.$notices.{'$' + $rwTx.$id}.$ends))"><return value="table[$ok = false, $why = 'transaction does not own this operation']"/></do_if>
+        <do_if value="not $rwTx.$a? or not $rwTx.$b? or not $rwTx.$ab? or not $rwTx.$ba?"><return value="table[$ok = false, $why = 'transaction parties are unread']"/></do_if>
+        <set_value name="$rwDir" exact="if $reverse then $rwTx.$ba else $rwTx.$ab"/>
+        <do_if value="not $rwDir.$a? or not $rwDir.$b? or $rwDir.$a != (if $reverse then $rwTx.$b else $rwTx.$a) or $rwDir.$b != (if $reverse then $rwTx.$a else $rwTx.$b)"><return value="table[$ok = false, $why = 'direction does not match the signed parties']"/></do_if>
+        <do_if value="not $rwDir or not $rwDir.$a? or not $rwDir.$b? or not $rwDir.$pre? or $rwDir.$a == $rwDir.$b or $rwDir.$a == 'player' or $rwDir.$b == 'player' or $rwDir.$a == 'xenon' or $rwDir.$a == 'khaak' or $rwDir.$b == 'xenon' or $rwDir.$b == 'khaak'"><return value="table[$ok = false, $why = 'not a lifted AI pair']"/></do_if>
+        <do_if value="$op == 'EXIT' and (not $rwDir.$lifted? or $rwDir.$lifted != 0.6 or $rwDir.$pre lt -0.01 or $rwDir.$pre ge 0.6)">
+          <return value="table[$ok = true, $why = 'the Accord did not lift this direction']"/>
+        </do_if>
+        <set_value name="$rwA" exact="$rwDir.$a"/>
+        <set_value name="$rwB" exact="$rwDir.$b"/>
+        <do_if value="not faction.{$rwA}? or not faction.{$rwB}? or not faction.{$rwA}.isactive or not faction.{$rwB}.isactive or faction.{$rwA}.isrelationlocked or faction.{$rwB}.isrelationlocked"><return value="table[$ok = false, $why = 'a party is inactive or locked']"/></do_if>
+        <!-- STORY-PAIR: native pair protection applies before custody or any relation write, including rollback. -->
+        <do_if value="faction.{$rwA}.isdiplomacyexcluded.{faction.{$rwB}} or faction.{$rwB}.isdiplomacyexcluded.{faction.{$rwA}}"><return value="table[$ok = false, $why = 'diplomacy is currently excluded for this pair by the game']"/></do_if>
+        <set_value name="$rwOld" exact="faction.{$rwA}.relationto.{faction.{$rwB}}"/>
+        <set_value name="$rwTarget" exact="$rwOld"/>
+        <do_if value="$op == 'BAND'">
+          <do_if value="$rwOld lt -0.01 or $rwDir.$pre lt -0.01 or $rwDir.$pre gt 1 or $rwOld != $rwDir.$pre"><return value="table[$ok = false, $why = 'relations changed or are hostile']"/></do_if>
+          <set_value name="$rwTarget" exact="[$rwOld, 0.6].max"/>
+        </do_if>
+        <do_elseif value="$op == 'EXIT'">
+          <set_value name="$rwTarget" exact="[$rwOld, $rwDir.$pre].min"/>
+        </do_elseif>
+        <do_else>
+          <do_if value="not $rwDir.$lifted? or $rwDir.$lifted != 0.6 or $rwDir.$pre lt -0.01 or $rwDir.$pre ge 0.6"><return value="table[$ok = true, $why = 'no lifted direction']"/></do_if>
+          <do_if value="$rwOld == $rwDir.$pre"><return value="table[$ok = true, $why = 'the prior value already stands']"/></do_if>
+          <do_if value="[$rwOld, $rwDir.$lifted].max - [$rwOld, $rwDir.$lifted].min gt 0.000001"><return value="table[$ok = false, $foreign = true, $why = 'relations shifted; their new value stands']"/></do_if>
+          <set_value name="$rwTarget" exact="$rwDir.$pre"/>
+        </do_else>
+        <do_if value="$rwTarget != $rwOld">
+          <!-- Retain ownership and the expected event before invoking the engine, including a failed read-back. -->
+          <do_if value="$op == 'BAND'"><set_value name="$rwDir.$lifted" exact="$rwTarget"/></do_if>
+          <set_value name="$rwKeep" exact="[]"/>
+          <do_for_each name="$rwE" in="Rel.$Expect">
+            <do_if value="$rwE.$t le (player.age / 1s) and (player.age / 1s) - $rwE.$t le 5"><append_to_list name="$rwKeep" exact="$rwE"/></do_if>
+          </do_for_each>
+          <append_to_list name="$rwKeep" exact="table[$a = $rwA, $b = $rwB, $value = $rwTarget, $t = (player.age / 1s), $tx = $key, $op = $op]"/>
+          <set_value name="Rel.$Expect" exact="$rwKeep"/>
+          <do_if value="not faction.{$rwA}.isdiplomacyexcluded.{faction.{$rwB}} and not faction.{$rwB}.isdiplomacyexcluded.{faction.{$rwA}}">
+            <set_faction_relation faction="faction.{$rwA}" otherfaction="faction.{$rwB}" value="$rwTarget"/>
+          </do_if>
+          <do_else><debug_text text="'AIC STORY-PAIR relation change held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+        </do_if>
+        <set_value name="$rwActual" exact="faction.{$rwA}.relationto.{faction.{$rwB}}"/>
+        <do_if value="[$rwActual, $rwTarget].max - [$rwActual, $rwTarget].min gt 0.000001">
+          <debug_text text="'AIC TREATY APPLY FAIL ' + $key + ' ' + $rwA + ' -> ' + $rwB + ' expected=' + $rwTarget + ' actual=' + $rwActual" filter="general"/>
+          <return value="table[$ok = false, $why = 'relation did not read back', $old = $rwOld, $expected = $rwTarget, $actual = $rwActual]"/>
+        </do_if>
+        <return value="table[$ok = true, $old = $rwOld, $expected = $rwTarget, $actual = $rwActual]"/>
+      </actions>
+    </library>
+    <library name="Treaty_wire" purpose="run_actions">
+      <params><param name="text"/></params>
+      <actions>
+        <set_value name="$tw" exact="$text"/>
+        <substitute_text text="$tw"><replace string="'%'" with="'%25'"/><replace string="'|'" with="'%7C'"/><replace string="'='" with="'%3D'"/><replace string="'~'" with="'%7E'"/><replace string="'^'" with="'%5E'"/></substitute_text>
+        <return value="$tw"/>
+      </actions>
+    </library>
+    <library name="Treaty_request_ok" purpose="run_actions">
+      <params><param name="p"/></params>
+      <actions>
+        <return value="$p and $p.$epoch? and $p.$play? and $p.$branch? and Treaty.$epoch == $p.$epoch and Treaty.$play? and Treaty.$branch? and Treaty.$play == $p.$play and Treaty.$branch == $p.$branch and $p.$play == ('' + md.ai_influence_chat.Cards.$playId) and $p.$branch == ('' + md.ai_influence_chat.Cards.$branch)"/>
+      </actions>
+    </library>
+    <!-- The same existing HQ query as aic_politics; fitted station value is an existing real station reading. -->
+    <library name="Treaty_seat" purpose="run_actions">
+      <params><param name="a"/><param name="b"/></params>
+      <actions>
+        <do_for_each name="$thF" in="[$a, $b]">
+          <find_station name="$thHQ" factionheadquarters="true" owner="faction.{$thF}" space="player.galaxy" checkoperational="true"/>
+          <do_if value="$thHQ and $thHQ.exists and $thHQ.sector?"><return value="table[$station = $thHQ, $host = $thF]"/></do_if>
+          <find_station name="$thList" owner="faction.{$thF}" space="player.galaxy" multiple="true" checkoperational="true"/>
+          <set_value name="$thBest" exact="null"/>
+          <set_value name="$thValue" exact="-1Cr"/>
+          <do_for_each name="$thSt" in="$thList">
+            <do_if value="not $thSt.value?"><return value="null"/></do_if>
+            <do_if value="$thSt.exists and $thSt.sector? and $thSt.value gt $thValue"><set_value name="$thBest" exact="$thSt"/><set_value name="$thValue" exact="$thSt.value"/></do_if>
+          </do_for_each>
+          <do_if value="$thBest"><return value="table[$station = $thBest, $host = $thF]"/></do_if>
+        </do_for_each>
+        <return value="null"/>
+      </actions>
+    </library>
+    <library name="Treaty_result" purpose="run_actions">
+      <params><param name="key"/></params>
+      <actions>
+        <do_if value="not Treaty.$transactions.{'$' + $key}?"><return/></do_if>
+        <set_value name="$tr" exact="Treaty.$transactions.{'$' + $key}"/>
+        <do_if value="$tr.$state == 'REFUSED'">
+          <run_actions ref="Treaty_wire" result="$trBad"><param name="text" value="$tr.$why"/></run_actions>
+          <raise_lua_event name="'AIChat.treaty_result'" param="'epoch=' + Treaty.$epoch + '|play=' + md.ai_influence_chat.Cards.$playId + '|branch=' + md.ai_influence_chat.Cards.$branch + '|key=' + $key + '|state=FAILED|a=' + $tr.$a + '|b=' + $tr.$b + '|body=' + $tr.$body + '|unresolved=0|why=' + $trBad"/>
+          <return/>
+        </do_if>
+        <run_actions ref="Treaty_wire" result="$trName"><param name="text" value="if $tr.$seatName? then $tr.$seatName else ''"/></run_actions>
+        <run_actions ref="Treaty_wire" result="$trWhy"><param name="text" value="if $tr.$why? then $tr.$why else ''"/></run_actions>
+        <raise_lua_event name="'AIChat.treaty_result'" param="'epoch=' + Treaty.$epoch + '|play=' + md.ai_influence_chat.Cards.$playId + '|branch=' + md.ai_influence_chat.Cards.$branch + '|key=' + $key + '|state=' + $tr.$state + '|id=' + $tr.$id + '|a=' + $tr.$a + '|b=' + $tr.$b + '|at=' + $tr.$at + '|revision=' + $tr.$revision + '|body=' + $tr.$body + '|preAB=' + $tr.$ab.$pre + '|preBA=' + $tr.$ba.$pre + '|liftAB=' + (if $tr.$ab.$lifted? then $tr.$ab.$lifted else '') + '|liftBA=' + (if $tr.$ba.$lifted? then $tr.$ba.$lifted else '') + '|actualAB=' + faction.{$tr.$a}.relationto.{faction.{$tr.$b}} + '|actualBA=' + faction.{$tr.$b}.relationto.{faction.{$tr.$a}} + '|seat=' + (if $tr.$seat? then $tr.$seat else '') + '|sector=' + (if $tr.$sector? then $tr.$sector else '') + '|seatName=' + $trName + '|host=' + (if $tr.$host? then $tr.$host else '') + '|unresolved=' + (if $tr.$unresolved? and $tr.$unresolved then 1 else 0) + '|why=' + $trWhy"/>
+      </actions>
+    </library>
+    <library name="Treaty_cleanup" purpose="run_actions">
+      <params><param name="key"/></params>
+      <actions>
+        <set_value name="$tc" exact="Treaty.$transactions.{'$' + $key}"/>
+        <do_if value="$tc.$state != 'FAILED'"><return/></do_if>
+        <run_actions ref="Rel_write" result="$tcAB"><param name="key" value="'$' + $key"/><param name="op" value="'ROLLBACK'"/></run_actions>
+        <run_actions ref="Rel_write" result="$tcBA"><param name="key" value="'$' + $key"/><param name="reverse" value="true"/><param name="op" value="'ROLLBACK'"/></run_actions>
+        <set_value name="$tc.$unresolved" exact="(not $tcAB.$ok and not ($tcAB.$foreign? and $tcAB.$foreign)) or (not $tcBA.$ok and not ($tcBA.$foreign? and $tcBA.$foreign))"/>
+        <do_if value="($tcAB.$foreign? and $tcAB.$foreign) or ($tcBA.$foreign? and $tcBA.$foreign)">
+          <do_if value="not $tc.$driftAnnounced? or not $tc.$driftAnnounced">
+            <show_notification text="'[Accord] The charter was not signed. Relations shifted during the talks; those changes stand.'"/>
+            <set_value name="$tc.$driftAnnounced" exact="true"/>
+          </do_if>
+        </do_if>
+      </actions>
+    </library>
+    <library name="Treaty_refuse" purpose="run_actions">
+      <params><param name="p"/><param name="why"/></params>
+      <actions>
+        <!-- A valid live request that never prepared is still fenced: later recovery must not turn it into a fresh signing. -->
+        <do_if value="not Treaty.$transactions.{'$' + $p.$key}?">
+          <set_value name="Treaty.$transactions.{'$' + $p.$key}" exact="table[$state = 'REFUSED', $a = $p.$a, $b = $p.$b, $body = $p.$body, $at = (player.age / 1s), $revision = Treaty.$revision, $why = $why]"/>
+        </do_if>
+        <do_if value="not Treaty.$transactions.{'$' + $p.$key}?">
+          <set_value name="Treaty.$Ready" exact="false"/>
+          <run_actions ref="Treaty_wire" result="$trBad"><param name="text" value="$why"/></run_actions>
+          <raise_lua_event name="'AIChat.treaty_result'" param="'epoch=' + Treaty.$epoch + '|play=' + md.ai_influence_chat.Cards.$playId + '|branch=' + md.ai_influence_chat.Cards.$branch + '|key=' + $p.$key + '|state=FAILED|a=' + $p.$a + '|b=' + $p.$b + '|body=' + $p.$body + '|unresolved=1|why=' + $trBad"/>
+          <return/>
+        </do_if>
+        <run_actions ref="Treaty_result"><param name="key" value="$p.$key"/></run_actions>
+      </actions>
+    </library>
+    <library name="Treaty_found_apply" purpose="run_actions">
+      <params><param name="p"/></params>
+      <actions>
+        <run_actions ref="Treaty_request_ok" result="$tfScope"><param name="p" value="$p"/></run_actions>
+        <do_if value="not $tfScope or not $p.$key? or $p.$key == '' or not $p.$a? or not $p.$b? or not $p.$body?"><return/></do_if>
+        <!-- Exact replay returns the retained outcome. It never repeats a relation action or consumes a fresh id. -->
+        <do_if value="Treaty.$transactions.{'$' + $p.$key}?">
+          <set_value name="$tfOld" exact="Treaty.$transactions.{'$' + $p.$key}"/>
+          <do_if value="$tfOld.$a == $p.$a and $tfOld.$b == $p.$b and $tfOld.$body == $p.$body"><run_actions ref="Treaty_result"><param name="key" value="$p.$key"/></run_actions></do_if>
+          <return/>
+        </do_if>
+        <do_if value="not Treaty.$Ready or not $p.$revision? or $p.$revision != Treaty.$revision or not Treaty.$aiFound? or not Treaty.$playerParty?"><run_actions ref="Treaty_refuse"><param name="p" value="$p"/><param name="why" value="'the registry is not ready to sign'"/></run_actions><return/></do_if>
+        <set_value name="$tfA" exact="$p.$a"/><set_value name="$tfB" exact="$p.$b"/>
+        <do_if value="$tfA == $tfB or $tfA == 'xenon' or $tfB == 'xenon' or $tfA == 'khaak' or $tfB == 'khaak' or not faction.{$tfA}? or not faction.{$tfB}? or not faction.{$tfA}.isactive or not faction.{$tfB}.isactive or faction.{$tfA}.isrelationlocked or faction.{$tfB}.isrelationlocked or Treaty.$members.{'$' + $tfA}? or Treaty.$members.{'$' + $tfB}?"><run_actions ref="Treaty_refuse"><param name="p" value="$p"/><param name="why" value="'a party is unavailable or already bound'"/></run_actions><return/></do_if>
+        <do_if value="(($tfA == 'player' or $tfB == 'player') and not Treaty.$playerParty) or ($tfA != 'player' and $tfB != 'player' and not Treaty.$aiFound)"><run_actions ref="Treaty_refuse"><param name="p" value="$p"/><param name="why" value="'these Accords are disabled'"/></run_actions><return/></do_if>
+        <set_value name="$tfAB" exact="faction.{$tfA}.relationto.{faction.{$tfB}}"/><set_value name="$tfBA" exact="faction.{$tfB}.relationto.{faction.{$tfA}}"/>
+        <do_if value="$tfAB lt -0.01 or $tfBA lt -0.01"><run_actions ref="Treaty_refuse"><param name="p" value="$p"/><param name="why" value="'the parties must first be at peace'"/></run_actions><return/></do_if>
+        <do_if value="Treaty.$leaving? or (Treaty.$life? and not Treaty.$life.$stored) or (Treaty.$cool? and Treaty.$cool.{'$' + $tfA + '>' + $tfB}? and (player.age / 1s) lt Treaty.$cool.{'$' + $tfA + '>' + $tfB})">
+          <run_actions ref="Treaty_refuse"><param name="p" value="$p"/><param name="why" value="'a withdrawal is still taking effect'"/></run_actions><return/>
+        </do_if>
+        <do_for_each name="$tfK" in="Treaty.$transactions.keys.list">
+          <do_if value="Treaty.$transactions.{$tfK}.$state == 'PREPARED' or (Treaty.$transactions.{$tfK}.$state == 'COMMITTED' and (not Treaty.$transactions.{$tfK}.$stored? or not Treaty.$transactions.{$tfK}.$stored)) or (Treaty.$transactions.{$tfK}.$state == 'FAILED' and (not Treaty.$transactions.{$tfK}.$unresolved? or Treaty.$transactions.{$tfK}.$unresolved))"><run_actions ref="Treaty_refuse"><param name="p" value="$p"/><param name="why" value="'another signing is awaiting confirmation'"/></run_actions><return/></do_if>
+        </do_for_each>
+        <run_actions ref="Treaty_seat" result="$tfSeat"><param name="a" value="$tfA"/><param name="b" value="$tfB"/></run_actions>
+        <do_if value="not $tfSeat"><run_actions ref="Treaty_refuse"><param name="p" value="$p"/><param name="why" value="'no operational seat could be read'"/></run_actions><return/></do_if>
+        <set_value name="$tfId" exact="'T' + Treaty.$next"/>
+        <set_value name="$tfKey" exact="'$' + $p.$key"/>
+        <!-- Native pre-values and the exact saved recipe exist BEFORE either engine action. -->
+        <set_value name="Treaty.$transactions.{$tfKey}" exact="table[$state = 'PREPARED', $id = $tfId, $a = $tfA, $b = $tfB, $at = (player.age / 1s), $revision = Treaty.$revision, $body = $p.$body, $ab = table[$a = $tfA, $b = $tfB, $pre = $tfAB], $ba = table[$a = $tfB, $b = $tfA, $pre = $tfBA], $seat = $tfSeat.$station.idcode, $sector = $tfSeat.$station.sector.macro.id, $seatName = $tfSeat.$station.sector.knownname, $host = $tfSeat.$host]"/>
+        <do_if value="not Treaty.$transactions.{$tfKey}?">
+          <run_actions ref="Treaty_refuse"><param name="p" value="$p"/><param name="why" value="'the charter could not be recorded'"/></run_actions>
+          <return/>
+        </do_if>
+        <set_value name="Treaty.$next" exact="Treaty.$next + 1"/>
+        <set_value name="$tfTx" exact="Treaty.$transactions.{$tfKey}"/>
+        <set_value name="$tfGood" exact="true"/>
+        <do_if value="$tfA != 'player' and $tfB != 'player'">
+          <run_actions ref="Rel_write" result="$tfR1"><param name="key" value="$tfKey"/></run_actions>
+          <do_if value="$tfR1.$ok">
+            <run_actions ref="Rel_write" result="$tfR2"><param name="key" value="$tfKey"/><param name="reverse" value="true"/></run_actions>
+            <set_value name="$tfGood" exact="$tfR2.$ok"/>
+            <do_if value="not $tfR2.$ok"><set_value name="$tfTx.$why" exact="$tfR2.$why"/></do_if>
+          </do_if>
+          <do_else><set_value name="$tfGood" exact="false"/><set_value name="$tfTx.$why" exact="$tfR1.$why"/></do_else>
+        </do_if>
+        <do_if value="$tfGood">
+          <set_value name="Treaty.$members.{'$' + $tfA}" exact="$tfId"/>
+          <set_value name="Treaty.$members.{'$' + $tfB}" exact="$tfId"/>
+          <set_value name="$tfGood" exact="Treaty.$members.{'$' + $tfA}? and Treaty.$members.{'$' + $tfB}? and Treaty.$members.{'$' + $tfA} == $tfId and Treaty.$members.{'$' + $tfB} == $tfId"/>
+          <do_if value="not $tfGood">
+            <do_if value="Treaty.$members.{'$' + $tfA}? and Treaty.$members.{'$' + $tfA} == $tfId"><remove_value name="Treaty.$members.{'$' + $tfA}"/></do_if>
+            <do_if value="Treaty.$members.{'$' + $tfB}? and Treaty.$members.{'$' + $tfB} == $tfId"><remove_value name="Treaty.$members.{'$' + $tfB}"/></do_if>
+            <set_value name="$tfTx.$why" exact="'the two memberships could not be confirmed'"/>
+          </do_if>
+        </do_if>
+        <do_if value="not $tfGood">
+          <set_value name="$tfTx.$state" exact="'FAILED'"/>
+          <run_actions ref="Treaty_cleanup"><param name="key" value="$p.$key"/></run_actions>
+          <debug_text text="'AIC TREATY APPLY FAIL ' + $tfId + ': ' + $tfTx.$why" filter="general"/>
+        </do_if>
+        <do_else>
+          <set_value name="$tfTx.$state" exact="'COMMITTED'"/>
+          <set_value name="Treaty.$revision" exact="Treaty.$revision + 1"/>
+          <set_value name="$tfTx.$revision" exact="Treaty.$revision"/>
+          <append_to_list name="Treaty.$ids" exact="$tfId"/>
+          <do_if value="$tfA != 'player' and $tfB != 'player'">
+            <append_to_list name="Treaty.$Pairs" exact="table[$id = $tfId, $dir = $tfTx.$ab]"/>
+            <append_to_list name="Treaty.$Pairs" exact="table[$id = $tfId, $dir = $tfTx.$ba]"/>
+          </do_if>
+          <set_value name="Treaty.$Ready" exact="false"/>
+          <debug_text text="'AIC TREATY FOUND ' + $tfId + ' ' + $tfA + '+' + $tfB + ' seat=' + $tfTx.$seat + ' readback=' + faction.{$tfA}.relationto.{faction.{$tfB}} + '/' + faction.{$tfB}.relationto.{faction.{$tfA}}" filter="general"/>
+        </do_else>
+        <run_actions ref="Treaty_result"><param name="key" value="$p.$key"/></run_actions>
+        <run_actions ref="Treaty_status"/>
+      </actions>
+    </library>
+    <library name="Treaty_recover_apply" purpose="run_actions">
+      <params><param name="p"/></params>
+      <actions>
+        <run_actions ref="Treaty_request_ok" result="$tvScope"><param name="p" value="$p"/></run_actions>
+        <do_if value="not $tvScope or not $p.$key? or not $p.$a? or not $p.$b? or not $p.$body? or Treaty.$v != 1"><return/></do_if>
+        <do_if value="not Treaty.$transactions.{'$' + $p.$key}?"><run_actions ref="Treaty_refuse"><param name="p" value="$p"/><param name="why" value="'no signing was recorded for this request'"/></run_actions><return/></do_if>
+        <set_value name="$tv" exact="Treaty.$transactions.{'$' + $p.$key}"/>
+        <do_if value="not $p.$body? or $tv.$body != $p.$body or $tv.$at gt (player.age / 1s)"><return/></do_if>
+        <do_if value="$tv.$state == 'PREPARED'">
+          <!-- A saved incomplete attempt is never guessed complete or re-applied after loading. -->
+          <set_value name="$tv.$state" exact="'FAILED'"/><set_value name="$tv.$why" exact="'the signing was interrupted'"/><set_value name="$tv.$unresolved" exact="true"/>
+        </do_if>
+        <do_if value="$tv.$state == 'FAILED' and Treaty.$Ready"><run_actions ref="Treaty_cleanup"><param name="key" value="$p.$key"/></run_actions></do_if>
+        <run_actions ref="Treaty_result"><param name="key" value="$p.$key"/></run_actions>
+        <run_actions ref="Treaty_status"/>
+      </actions>
+    </library>
+    <cue name="Treaty_found" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'treaty_found'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'treaty_found'"/></check_any></conditions>
+      <actions><run_actions ref="Treaty_found_apply"><param name="p" value="event.param3"/></run_actions></actions>
+    </cue>
+    <cue name="Treaty_recover" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'treaty_recover'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'treaty_recover'"/></check_any></conditions>
+      <actions><run_actions ref="Treaty_recover_apply"><param name="p" value="event.param3"/></run_actions></actions>
+    </cue>
+    <library name="Treaty_ids" purpose="run_actions">
+      <actions>
+        <set_value name="$tiIds" exact="''"/>
+        <do_if value="Treaty.$v? and Treaty.$v == 1 and Treaty.$ids?">
+          <do_for_each name="$tiId" in="Treaty.$ids"><set_value name="$tiIds" exact="$tiIds + (if $tiIds == '' then '' else ',') + $tiId"/></do_for_each>
+        </do_if>
+        <return value="$tiIds"/>
+      </actions>
+    </library>
+    <library name="Treaty_status" purpose="run_actions">
+      <actions>
+        <run_actions ref="Treaty_ids" result="$tsIds"/>
+        <set_value name="$tsPending" exact="0"/>
+        <do_if value="Treaty.$v? and Treaty.$v == 1 and Treaty.$ids? and Treaty.$transactions?">
+          <do_for_each name="$tsKey" in="Treaty.$transactions.keys.list">
+            <do_if value="Treaty.$transactions.{$tsKey}.$state == 'PREPARED' or (Treaty.$transactions.{$tsKey}.$state == 'COMMITTED' and (not Treaty.$transactions.{$tsKey}.$stored? or not Treaty.$transactions.{$tsKey}.$stored)) or (Treaty.$transactions.{$tsKey}.$state == 'FAILED' and (not Treaty.$transactions.{$tsKey}.$unresolved? or Treaty.$transactions.{$tsKey}.$unresolved))">
+              <set_value name="$tsPending" exact="1"/>
+            </do_if>
+          </do_for_each>
+        </do_if>
+        <do_else><set_value name="$tsPending" exact="1"/></do_else>
+        <do_if value="Treaty.$v == 1 and Treaty.$life? and not Treaty.$life.$stored"><set_value name="$tsPending" exact="1"/></do_if>
+        <raise_lua_event name="'AIChat.treaty_status'" param="'v=' + (if Treaty.$v? then Treaty.$v else 0) + '|revision=' + (if Treaty.$revision? then Treaty.$revision else -1) + '|ids=' + $tsIds + '|pending=' + $tsPending + '|ready=' + (if Treaty.$Ready then 1 else 0) + '|at=' + (player.age / 1s) + '|epoch=' + Treaty.$epoch + '|play=' + md.ai_influence_chat.Cards.$playId + '|branch=' + md.ai_influence_chat.Cards.$branch"/>
+      </actions>
+    </library>
+    <!-- One retained lifecycle receipt, replayed until the matching Lua revision is saved. -->
+    <library name="Treaty_life_init" purpose="run_actions">
+      <actions>
+        <do_if value="Treaty.$v? and Treaty.$v == 1">
+          <do_if value="not Treaty.$notices?"><set_value name="Treaty.$notices" exact="table[]"/></do_if>
+          <do_if value="not Treaty.$cool?"><set_value name="Treaty.$cool" exact="table[]"/></do_if>
+        </do_if>
+      </actions>
+    </library>
+    <!-- Article XIII uses the engine's saved charter even while Lua is confirming a notice or exit. -->
+    <library name="Treaty_move_bar" purpose="run_actions">
+      <params><param name="fac"/><param name="target"/><param name="kind"/></params>
+      <actions>
+        <do_if value="$kind != 'break_alliance' and $kind != 'declare_war' and $kind != 'ultimatum' and $kind != 'denounce' and $kind != 'warn_sanction' and $kind != 'impose_sanction' and $kind != 'tighten_sanction'"><return value="''"/></do_if>
+        <do_if value="$fac == $target or not Treaty.$v? or Treaty.$v != 1 or (Treaty.$enabled? and not Treaty.$enabled) or not Treaty.$members? or not Treaty.$play? or not md.ai_influence_chat.Cards.$playId? or Treaty.$play != ('' + md.ai_influence_chat.Cards.$playId)"><return value="''"/></do_if>
+        <do_if value="not Treaty.$members.{'$' + $fac}? or not Treaty.$members.{'$' + $target}? or Treaty.$members.{'$' + $fac} != Treaty.$members.{'$' + $target}"><return value="''"/></do_if>
+        <set_value name="$tmId" exact="Treaty.$members.{'$' + $fac}"/>
+        <do_if value="$kind == 'break_alliance'"><return value="'Give formal notice to leave this Accord'"/></do_if>
+        <do_if value="Treaty.$notices? and Treaty.$notices.{'$' + $tmId}?"><return value="'The Accord forbids hostile action against a member during notice'"/></do_if>
+        <return value="''"/>
+      </actions>
+    </library>
+    <library name="Treaty_life_emit" purpose="run_actions">
+      <actions>
+        <do_if value="not Treaty.$life? or Treaty.$life.$stored"><return/></do_if>
+        <set_value name="$le" exact="Treaty.$life"/>
+        <raise_lua_event name="'AIChat.treaty_life'" param="'epoch=' + Treaty.$epoch + '|play=' + Treaty.$play + '|branch=' + Treaty.$branch + '|id=' + $le.$id + '|fac=' + $le.$fac + '|other=' + $le.$other + '|op=' + $le.$op + '|revision=' + $le.$revision + '|at=' + $le.$at + '|ends=' + $le.$ends + '|cool=' + $le.$cool"/>
+      </actions>
+    </library>
+    <library name="Treaty_active_slot" purpose="run_actions">
+      <params><param name="id"/></params>
+      <actions>
+        <do_for_each name="$taKey" in="Treaty.$transactions.keys.list">
+          <set_value name="$taEntry" exact="Treaty.$transactions.{$taKey}"/>
+          <do_if value="$taEntry.$state == 'COMMITTED' and $taEntry.$id == $id and $taEntry.$stored? and $taEntry.$stored"><return value="$taKey"/></do_if>
+        </do_for_each>
+        <return value="''"/>
+      </actions>
+    </library>
+    <library name="Treaty_notice_apply" purpose="run_actions">
+      <params><param name="p"/></params>
+      <actions>
+        <run_actions ref="Treaty_request_ok" result="$tnOK"><param name="p" value="$p"/></run_actions>
+        <do_if value="not $tnOK or not Treaty.$v? or Treaty.$v != 1 or not Treaty.$Ready or not $p.$id? or not $p.$fac? or not $p.$revision? or $p.$revision != Treaty.$revision or not Treaty.$noticeSeconds?"><return/></do_if>
+        <do_if value="(Treaty.$life? and not Treaty.$life.$stored) or Treaty.$leaving? or not Treaty.$members.{'$' + $p.$fac}? or Treaty.$members.{'$' + $p.$fac} != $p.$id or Treaty.$notices.{'$' + $p.$id}?"><return/></do_if>
+        <run_actions ref="Treaty_active_slot" result="$tnKey"><param name="id" value="$p.$id"/></run_actions>
+        <do_if value="$tnKey == ''"><return/></do_if>
+        <set_value name="$tnTx" exact="Treaty.$transactions.{$tnKey}"/>
+        <do_if value="$tnTx.$a != $p.$fac and $tnTx.$b != $p.$fac"><return/></do_if>
+        <set_value name="$tnOther" exact="if $tnTx.$a == $p.$fac then $tnTx.$b else $tnTx.$a"/>
+        <do_if value="not Treaty.$members.{'$' + $tnOther}? or Treaty.$members.{'$' + $tnOther} != $p.$id"><return/></do_if>
+        <set_value name="$tnAt" exact="player.age / 1s"/>
+        <set_value name="$tnEnds" exact="$tnAt + Treaty.$noticeSeconds"/>
+        <set_value name="Treaty.$notices.{'$' + $p.$id}" exact="table[$fac = $p.$fac, $other = $tnOther, $ends = $tnEnds]"/>
+        <set_value name="Treaty.$revision" exact="Treaty.$revision + 1"/>
+        <set_value name="Treaty.$life" exact="table[$id = $p.$id, $fac = $p.$fac, $other = $tnOther, $op = 'NOTICE', $revision = Treaty.$revision, $at = $tnAt, $ends = $tnEnds, $cool = 0, $stored = false]"/>
+        <set_value name="Treaty.$Ready" exact="false"/>
+        <debug_text text="'AIC TREATY NOTICE ' + $p.$id + ' ' + $p.$fac + ' until=' + $tnEnds" filter="general"/>
+        <run_actions ref="Treaty_life_emit"/>
+        <run_actions ref="Treaty_status"/>
+      </actions>
+    </library>
+    <!-- Direct engine facts. A council offer or a relation written by this Accord is not an accepted separate bond. -->
+    <library name="Treaty_bond_record" purpose="run_actions">
+      <params><param name="p"/></params>
+      <actions>
+        <do_if value="not Treaty.$v? or Treaty.$v != 1 or not $p or not $p.$a? or not $p.$b? or not $p.$op? or $p.$a == $p.$b or $p.$a == 'player' or $p.$b == 'player' or not faction.{$p.$a}? or not faction.{$p.$b}?"><return/></do_if>
+        <do_if value="not Treaty.$members.{'$' + $p.$a}? or not Treaty.$members.{'$' + $p.$b}? or Treaty.$members.{'$' + $p.$a} != Treaty.$members.{'$' + $p.$b}"><return/></do_if>
+        <set_value name="$tbId" exact="Treaty.$members.{'$' + $p.$a}"/>
+        <set_value name="$tbLive" exact="faction.{$p.$a}.relationto.{faction.{$p.$b}} ge 0.5 and faction.{$p.$b}.relationto.{faction.{$p.$a}} ge 0.5"/>
+        <do_if value="$p.$op == 'accept_alliance' and $tbLive">
+          <set_value name="Treaty.$bonds.{'$' + $tbId}" exact="player.age / 1s"/>
+        </do_if>
+        <do_elseif value="($p.$op == 'break_alliance' or $p.$op == 'declare_war') and not $tbLive and Treaty.$bonds.{'$' + $tbId}?">
+          <remove_value name="Treaty.$bonds.{'$' + $tbId}"/>
+        </do_elseif>
+      </actions>
+    </library>
+    <library name="Treaty_live_bond" purpose="run_actions">
+      <params><param name="tx"/></params>
+      <actions>
+        <set_value name="$lbA" exact="$tx.$a"/><set_value name="$lbB" exact="$tx.$b"/>
+        <do_if value="$lbA == 'player' or $lbB == 'player'"><return value="'NONE'"/></do_if>
+        <do_if value="not faction.{$lbA}? or not faction.{$lbB}? or not faction.{$lbA}.isactive or not faction.{$lbB}.isactive"><return value="'INACTIVE'"/></do_if>
+        <do_if value="not md.aic_politics.Politics.$Vassals?"><return value="'UNREAD'"/></do_if>
+        <set_value name="$lbV" exact="md.aic_politics.Politics.$Vassals"/>
+        <do_if value="($lbV.{'$' + $lbA}? and $lbV.{'$' + $lbA}.$s == $lbB) or ($lbV.{'$' + $lbB}? and $lbV.{'$' + $lbB}.$s == $lbA)"><return value="'OATH'"/></do_if>
+        <do_if value="Treaty.$bonds.{'$' + $tx.$id}? and Treaty.$bonds.{'$' + $tx.$id} gt $tx.$at and faction.{$lbA}.relationto.{faction.{$lbB}} ge 0.5 and faction.{$lbB}.relationto.{faction.{$lbA}} ge 0.5"><return value="'ALLIANCE'"/></do_if>
+        <return value="'NONE'"/>
+      </actions>
+    </library>
+    <library name="Treaty_expire_apply" purpose="run_actions">
+      <params><param name="p"/></params>
+      <actions>
+        <run_actions ref="Treaty_request_ok" result="$teOK"><param name="p" value="$p"/></run_actions>
+        <do_if value="not $teOK or not Treaty.$v? or Treaty.$v != 1 or not Treaty.$Ready or not $p.$id? or not $p.$revision? or $p.$revision != Treaty.$revision or not Treaty.$rejoinSeconds?"><return/></do_if>
+        <do_if value="(Treaty.$life? and not Treaty.$life.$stored) or not Treaty.$notices.{'$' + $p.$id}?"><return/></do_if>
+        <set_value name="$teNotice" exact="Treaty.$notices.{'$' + $p.$id}"/>
+        <set_value name="$teAt" exact="player.age / 1s"/>
+        <do_if value="$teAt lt $teNotice.$ends or not Treaty.$members.{'$' + $teNotice.$fac}? or not Treaty.$members.{'$' + $teNotice.$other}? or Treaty.$members.{'$' + $teNotice.$fac} != $p.$id or Treaty.$members.{'$' + $teNotice.$other} != $p.$id"><return/></do_if>
+        <run_actions ref="Treaty_active_slot" result="$teKey"><param name="id" value="$p.$id"/></run_actions>
+        <do_if value="$teKey == ''"><return/></do_if>
+        <set_value name="$teTx" exact="Treaty.$transactions.{$teKey}"/>
+        <do_if value="not (($teTx.$a == $teNotice.$fac and $teTx.$b == $teNotice.$other) or ($teTx.$b == $teNotice.$fac and $teTx.$a == $teNotice.$other))"><return/></do_if>
+        <do_if value="not Treaty.$leaving?"><set_value name="Treaty.$leaving" exact="table[$id = $p.$id, $key = $teKey, $ab = false, $ba = false]"/></do_if>
+        <set_value name="$teWork" exact="Treaty.$leaving"/>
+        <do_if value="$teWork.$id != $p.$id or $teWork.$key != $teKey"><return/></do_if>
+        <run_actions ref="Treaty_live_bond" result="$teBond"><param name="tx" value="$teTx"/></run_actions>
+        <do_if value="$teBond == 'UNREAD'"><return/></do_if>
+        <do_if value="$teBond == 'NONE' and $teTx.$a != 'player' and $teTx.$b != 'player'">
+          <do_if value="not $teWork.$ab">
+            <run_actions ref="Rel_write" result="$teAB"><param name="key" value="$teKey"/><param name="op" value="'EXIT'"/></run_actions>
+            <do_if value="not $teAB.$ok"><return/></do_if>
+            <set_value name="$teWork.$ab" exact="true"/>
+          </do_if>
+          <do_if value="not $teWork.$ba">
+            <run_actions ref="Rel_write" result="$teBA"><param name="key" value="$teKey"/><param name="op" value="'EXIT'"/><param name="reverse" value="true"/></run_actions>
+            <do_if value="not $teBA.$ok"><return/></do_if>
+            <set_value name="$teWork.$ba" exact="true"/>
+          </do_if>
+        </do_if>
+        <set_value name="$teCool" exact="$teAt + Treaty.$rejoinSeconds"/>
+        <set_value name="Treaty.$cool.{'$' + $teTx.$a + '>' + $teTx.$b}" exact="$teCool"/>
+        <set_value name="Treaty.$cool.{'$' + $teTx.$b + '>' + $teTx.$a}" exact="$teCool"/>
+        <set_value name="$tePairs" exact="[]"/>
+        <do_for_each name="$tePair" in="Treaty.$Pairs">
+          <do_if value="$tePair.$id != $p.$id"><append_to_list name="$tePairs" exact="$tePair"/></do_if>
+        </do_for_each>
+        <set_value name="Treaty.$Pairs" exact="$tePairs"/>
+        <set_value name="$teIds" exact="[]"/>
+        <do_for_each name="$teId" in="Treaty.$ids">
+          <do_if value="$teId != $p.$id"><append_to_list name="$teIds" exact="$teId"/></do_if>
+        </do_for_each>
+        <set_value name="Treaty.$ids" exact="$teIds"/>
+        <remove_value name="Treaty.$members.{'$' + $teNotice.$fac}"/>
+        <remove_value name="Treaty.$members.{'$' + $teNotice.$other}"/>
+        <remove_value name="Treaty.$notices.{'$' + $p.$id}"/>
+        <do_if value="Treaty.$bonds.{'$' + $p.$id}?"><remove_value name="Treaty.$bonds.{'$' + $p.$id}"/></do_if>
+        <remove_value name="Treaty.$leaving"/>
+        <set_value name="Treaty.$revision" exact="Treaty.$revision + 1"/>
+        <set_value name="Treaty.$life" exact="table[$id = $p.$id, $fac = $teNotice.$fac, $other = $teNotice.$other, $op = 'EXIT', $revision = Treaty.$revision, $at = $teAt, $ends = $teNotice.$ends, $cool = $teCool, $stored = false]"/>
+        <set_value name="Treaty.$Ready" exact="false"/>
+        <debug_text text="'AIC TREATY LEAVE ' + $p.$id + ' ' + $teNotice.$fac + ' dissolved; retained separate bond=' + $teBond" filter="general"/>
+        <run_actions ref="Treaty_life_emit"/>
+        <run_actions ref="Treaty_status"/>
+      </actions>
+    </library>
+    <cue name="Treaty_bond_seen" instantiate="true" namespace="this">
+      <conditions><event_cue_signalled/></conditions>
+      <actions><run_actions ref="Treaty_bond_record"><param name="p" value="event.param"/></run_actions></actions>
+    </cue>
+    <cue name="Treaty_notice" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'treaty_notice'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'treaty_notice'"/></check_any></conditions>
+      <actions><run_actions ref="Treaty_notice_apply"><param name="p" value="event.param3"/></run_actions></actions>
+    </cue>
+    <cue name="Treaty_expire" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'treaty_expire'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'treaty_expire'"/></check_any></conditions>
+      <actions><run_actions ref="Treaty_expire_apply"><param name="p" value="event.param3"/></run_actions></actions>
+    </cue>
+    <cue name="Treaty_contact_changed" instantiate="true" namespace="this">
+      <conditions><event_faction_representative_changed/></conditions>
+      <actions>
+        <do_if value="Treaty.$v? and Treaty.$v == 1 and event.param? and event.param != faction.player">
+          <set_value name="Treaty.$repRevision" exact="if Treaty.$repRevision? then Treaty.$repRevision + 1 else 1"/>
+          <do_if value="Treaty.$epoch? and Treaty.$epoch != '' and Treaty.$play? and Treaty.$branch? and md.ai_influence_chat.Cards.$playId? and md.ai_influence_chat.Cards.$branch? and Treaty.$play == ('' + md.ai_influence_chat.Cards.$playId) and Treaty.$branch == ('' + md.ai_influence_chat.Cards.$branch)">
+            <raise_lua_event name="'AIChat.treaty_contact_changed'" param="'epoch=' + Treaty.$epoch + '|play=' + Treaty.$play + '|branch=' + Treaty.$branch + '|rep=' + Treaty.$repRevision"/>
+          </do_if>
+        </do_if>
+      </actions>
+    </cue>
+    <library name="Treaty_profile" purpose="run_actions">
+      <params><param name="p"/></params>
+      <actions>
+        <do_if value="Treaty.$v != 1 or not $p.$census? or $p.$census lt 0 or $p.$census gt (player.age / 1s)"><return/></do_if>
+        <set_value name="$tpList" exact="[]"/>
+        <set_value name="$tpGood" exact="true"/>
+        <do_if value="$p.$realmCount?">
+          <do_if value="$p.$realmCount lt 0 or $p.$realmCount gt 64 or $p.$realmCount != ($p.$realmCount)i"><return/></do_if>
+          <do_all exact="($p.$realmCount)i" counter="$tpI">
+            <do_if value="$p.{'$realm' + $tpI}? and ('' + $p.{'$realm' + $tpI}) != ''">
+              <append_to_list name="$tpList" exact="'' + $p.{'$realm' + $tpI}"/>
+            </do_if>
+            <do_else><set_value name="$tpGood" exact="false"/></do_else>
+          </do_all>
+        </do_if>
+        <do_elseif value="$p.$realms?">
+          <do_if value="$p.$realms.count gt 64"><return/></do_if>
+          <set_value name="$tpList" exact="$p.$realms"/>
+        </do_elseif>
+        <do_else><return/></do_else>
+        <set_value name="$tpRows" exact="''"/>
+        <set_value name="$tpN" exact="0"/>
+        <do_for_each name="$tpF" in="$tpList">
+          <do_if value="$tpF == 'player' or $tpF == 'xenon' or $tpF == 'khaak' or not faction.{$tpF}? or not faction.{$tpF}.isactive"><set_value name="$tpGood" exact="false"/></do_if>
+          <do_else>
+            <set_value name="$tpSeed" exact="''"/><set_value name="$tpName" exact="''"/>
+            <set_value name="$tpRep" exact="faction.{$tpF}.representative"/>
+            <do_if value="$tpRep and $tpRep.exists and $tpRep.type? and $tpRep.type == entitytype.factionrepresentative and $tpRep.owner == faction.{$tpF} and $tpRep.seed?">
+              <set_value name="$tpSeed" exact="'' + $tpRep.seed"/>
+              <run_actions ref="Treaty_wire" result="$tpName"><param name="text" value="$tpRep.knownname"/></run_actions>
+            </do_if>
+            <set_value name="$tpRows" exact="$tpRows + (if $tpRows == '' then '' else '^') + $tpF + '~' + faction.player.relationto.{faction.{$tpF}} + '~' + faction.{$tpF}.relationto.{faction.player} + '~' + (if faction.{$tpF}.isrelationlocked then 1 else 0) + '~' + $tpSeed + '~' + $tpName"/>
+            <set_value name="$tpN" exact="$tpN + 1"/>
+          </do_else>
+        </do_for_each>
+        <raise_lua_event name="'AIChat.treaty_profile'" param="'epoch=' + Treaty.$epoch + '|play=' + md.ai_influence_chat.Cards.$playId + '|branch=' + md.ai_influence_chat.Cards.$branch + '|at=' + (player.age / 1s) + '|census=' + $p.$census + '|rep=' + (if Treaty.$repRevision? then Treaty.$repRevision else 0) + '|count=' + $tpN + '|available=' + (if $tpGood then 1 else 0) + '|active=' + (if faction.player.isactive then 1 else 0) + '|locked=' + (if faction.player.isrelationlocked then 1 else 0) + '|rows=' + $tpRows"/>
+      </actions>
+    </library>
+    <library name="Treaty_ceremony_mail" purpose="run_actions">
+      <params><param name="key"/></params>
+      <actions>
+        <do_if value="not Treaty.$ceremonies? or not Treaty.$ceremonies.{'$' + $key}?"><return/></do_if>
+        <set_value name="$cer" exact="Treaty.$ceremonies.{'$' + $key}"/>
+        <do_if value="Treaty.$ceremony and Treaty.$enabled and $cer.$play == ('' + md.ai_influence_chat.Cards.$playId)">
+          <run_actions ref="md.ai_influence_galaxynews.Comms_admit" result="$route">
+            <param name="comm" value="table[$title = $cer.$title, $body = $cer.$line, $sender = $cer.$sender, $once = 1, $ckey = $key]"/>
+          </run_actions>
+          <do_if value="$route == ''"><return/></do_if>
+          <debug_text text="'AIC TREATY CEREMONY ' + $key + ' via ' + $route" filter="general"/>
+        </do_if>
+        <remove_value name="Treaty.$ceremonies.{'$' + $key}"/>
+      </actions>
+    </library>
+    <library name="Treaty_ceremony_offer" purpose="run_actions">
+      <params><param name="id"/><param name="a"/><param name="b"/><param name="kind"/></params>
+      <actions>
+        <do_if value="not Treaty.$ceremony or not Treaty.$enabled or ($a != 'player' and $b != 'player')"><return/></do_if>
+        <set_value name="$ccFac" exact="if $a == 'player' then $b else $a"/>
+        <do_if value="not faction.{$ccFac}? or $ccFac == 'player'"><return/></do_if>
+        <set_value name="$ccKey" exact="'accord_' + Treaty.$play + '_' + $id + '_' + $kind"/>
+        <do_if value="not Treaty.$ceremonies?"><set_value name="Treaty.$ceremonies" exact="table[]"/></do_if>
+        <do_if value="Treaty.$ceremonies.{'$' + $ccKey}?"><return/></do_if>
+        <set_value name="$ccActor" exact="faction.{$ccFac}.representative"/>
+        <set_value name="$ccEntry" exact="table[$fac = $ccFac, $play = Treaty.$play, $expires = (player.age / 1s) + 12, $sender = faction.{$ccFac}.knownname, $title = (if $kind == 'found' then 'Accord signed' else 'Accord ended'), $line = (if $kind == 'found' then 'Our realms have signed the Accord.' else 'The withdrawal notice has run its course and our Accord has ended.')]"/>
+        <set_value name="Treaty.$ceremonies.{'$' + $ccKey}" exact="$ccEntry"/>
+        <signal_cue_instantly cue="Treaty_ceremony_timeout" param="$ccKey"/>
+        <do_if value="player.isinconversation or not $ccActor or not $ccActor.exists or not $ccActor.type? or $ccActor.type != entitytype.factionrepresentative or $ccActor.owner != faction.{$ccFac} or not $ccActor.seed? or ('' + $ccActor.seed) == '0'">
+          <run_actions ref="Treaty_ceremony_mail"><param name="key" value="$ccKey"/></run_actions><return/>
+        </do_if>
+        <run_actions ref="md.ai_influence_galaxynews.In_comms_range" result="$ccRange"><param name="obj" value="$ccActor"/></run_actions>
+        <do_if value="not $ccRange"><run_actions ref="Treaty_ceremony_mail"><param name="key" value="$ccKey"/></run_actions><return/></do_if>
+        <set_value name="$ccEntry.$actor" exact="$ccActor"/>
+        <set_value name="$ccEntry.$seed" exact="'' + $ccActor.seed"/>
+        <start_conversation actor="$ccActor" conversation="aic_accord_ceremony" convparam="$ccKey" type="unqueued"/>
+      </actions>
+    </library>
+    <library name="Treaty_ceremony_present" purpose="run_actions">
+      <params><param name="key"/><param name="actor"/></params>
+      <actions>
+        <do_if value="not Treaty.$ceremony or not Treaty.$enabled or not Treaty.$ceremonies? or not Treaty.$ceremonies.{'$' + $key}?"><return/></do_if>
+        <set_value name="$cer" exact="Treaty.$ceremonies.{'$' + $key}"/>
+        <do_if value="$cer.$opened? or $cer.$play != ('' + md.ai_influence_chat.Cards.$playId) or not $cer.$actor? or $actor != $cer.$actor or not $actor.exists or not faction.{$cer.$fac}? or $actor != faction.{$cer.$fac}.representative or $actor.owner != faction.{$cer.$fac} or not $actor.type? or $actor.type != entitytype.factionrepresentative or (player.age / 1s) ge $cer.$expires"><return/></do_if>
+        <set_value name="$cer.$opened" exact="true"/>
+        <set_value name="md.ai_influence_conversation.State.$current_npc" exact="$actor"/>
+        <raise_lua_event name="'AIChat.npc_skills'" param="$actor"/>
+        <run_actions ref="md.ai_influence_conversation.Npc_state"><param name="npc" value="$actor"/></run_actions>
+        <run_actions ref="md.ai_influence_chat.Open_chat">
+          <param name="faction" value="md.ai_influence_conversation.State.$facname"/>
+          <param name="target" value="md.ai_influence_conversation.State.$npcname"/>
+        </run_actions>
+        <raise_lua_event name="'AIChat.treaty_ceremony'" param="'key=' + $key + '|seed=' + $cer.$seed + '|play=' + Treaty.$play + '|branch=' + Treaty.$branch + '|fac=' + $cer.$fac + '|expires=' + $cer.$expires + '|line=' + $cer.$line"/>
+        <raise_lua_event name="'AIChat.conv_top'"/>
+      </actions>
+    </library>
+    <cue name="Treaty_ceremony_opened" instantiate="true" namespace="this">
+      <conditions><event_conversation_started conversation="aic_accord_ceremony"/></conditions>
+      <actions>
+        <run_actions ref="Treaty_ceremony_present"><param name="key" value="event.param2"/><param name="actor" value="event.object"/></run_actions>
+      </actions>
+    </cue>
+    <cue name="Treaty_ceremony_timeout" instantiate="true" namespace="this">
+      <conditions><event_cue_signalled/></conditions>
+      <delay exact="12s"/>
+      <actions><run_actions ref="Treaty_ceremony_mail"><param name="key" value="event.param"/></run_actions></actions>
+    </cue>
+    <library name="Treaty_ceremony_ack" purpose="run_actions">
+      <params><param name="p"/></params>
+      <actions>
+        <run_actions ref="Treaty_request_ok" result="$ok"><param name="p" value="$p"/></run_actions>
+        <do_if value="not $ok or not $p.$key? or not $p.$seed? or not Treaty.$ceremonies? or not Treaty.$ceremonies.{'$' + $p.$key}?"><return/></do_if>
+        <set_value name="$cer" exact="Treaty.$ceremonies.{'$' + $p.$key}"/>
+        <do_if value="$cer.$opened? and $cer.$seed == $p.$seed and $cer.$play == $p.$play">
+          <remove_value name="Treaty.$ceremonies.{'$' + $p.$key}"/>
+          <raise_lua_event name="'AIChat.treaty_ceremony_done'" param="$p.$key"/>
+          <debug_text text="'AIC TREATY CEREMONY ' + $p.$key + ' shown by ' + $cer.$seed" filter="general"/>
+        </do_if>
+      </actions>
+    </library>
+    <cue name="Treaty_ceremony_acknowledged" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'treaty_ceremony_ack'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'treaty_ceremony_ack'"/></check_any></conditions>
+      <actions><run_actions ref="Treaty_ceremony_ack"><param name="p" value="event.param3"/></run_actions></actions>
+    </cue>
+    <library name="Treaty_sync_apply" purpose="run_actions">
+      <params><param name="p"/></params>
+      <actions>
+        <do_if value="not $p or not $p.$epoch? or $p.$epoch == '' or not $p.$play? or not $p.$branch? or not md.ai_influence_chat.Cards.$playId? or not md.ai_influence_chat.Cards.$branch?"><return/></do_if>
+        <do_if value="$p.$play != ('' + md.ai_influence_chat.Cards.$playId) or $p.$branch != ('' + md.ai_influence_chat.Cards.$branch)"><return/></do_if>
+        <do_if value="Treaty.$epoch != $p.$epoch">
+          <set_value name="Treaty.$epoch" exact="$p.$epoch"/>
+          <set_value name="Treaty.$Ready" exact="false"/>
+        </do_if>
+        <set_value name="Treaty.$play" exact="$p.$play"/>
+        <set_value name="Treaty.$branch" exact="$p.$branch"/>
+        <run_actions ref="Treaty_life_init"/>
+        <run_actions ref="Treaty_ids" result="$tyIds"/>
+        <do_if value="Treaty.$v == 1">
+          <set_value name="Treaty.$enabled" exact="$p.$enabled? and $p.$enabled == 1"/>
+          <set_value name="Treaty.$ceremony" exact="$p.$ceremony? and $p.$ceremony == 1"/>
+        </do_if>
+        <set_value name="Treaty.$Ready" exact="Treaty.$v == 1 and $p.$ack? and $p.$ack == 1 and $p.$revision? and $p.$revision == Treaty.$revision and $p.$ids? and $p.$ids == $tyIds and Treaty.$enabled"/>
+        <do_if value="Treaty.$Ready and $p.$savedKey? and $p.$savedKey != '' and $p.$savedRevision? and Treaty.$transactions.{'$' + $p.$savedKey}?">
+          <set_value name="$tySaved" exact="Treaty.$transactions.{'$' + $p.$savedKey}"/>
+          <do_if value="$tySaved.$state == 'COMMITTED' and $tySaved.$revision == $p.$savedRevision and $p.$savedRevision == Treaty.$revision and (not $tySaved.$stored? or not $tySaved.$stored)">
+            <set_value name="$tySaved.$stored" exact="true"/>
+            <run_actions ref="Treaty_ceremony_offer">
+              <param name="id" value="$tySaved.$id"/><param name="a" value="$tySaved.$a"/><param name="b" value="$tySaved.$b"/><param name="kind" value="'found'"/>
+            </run_actions>
+          </do_if>
+        </do_if>
+        <do_if value="Treaty.$v == 1">
+          <set_value name="Treaty.$noticeSeconds" exact="if $p.$noticeH? and ($p.$noticeH == 3 or $p.$noticeH == 6 or $p.$noticeH == 12 or $p.$noticeH == 24) then $p.$noticeH * 3600 else 21600"/>
+          <set_value name="Treaty.$rejoinSeconds" exact="if $p.$rejoinH? and ($p.$rejoinH == 6 or $p.$rejoinH == 12 or $p.$rejoinH == 24 or $p.$rejoinH == 48) then $p.$rejoinH * 3600 else 43200"/>
+          <do_if value="Treaty.$life? and $p.$lifeRevision? and $p.$lifeRevision == Treaty.$life.$revision and $p.$lifeId? and $p.$lifeId == Treaty.$life.$id and $p.$lifeOp? and $p.$lifeOp == Treaty.$life.$op and $p.$lifeFac? and $p.$lifeFac == Treaty.$life.$fac and $p.$revision? and $p.$revision == Treaty.$revision and $p.$ids? and $p.$ids == $tyIds">
+            <do_if value="not Treaty.$life.$stored">
+              <set_value name="Treaty.$life.$stored" exact="true"/>
+              <do_if value="Treaty.$life.$op == 'EXIT'">
+                <run_actions ref="Treaty_ceremony_offer">
+                  <param name="id" value="Treaty.$life.$id"/><param name="a" value="Treaty.$life.$fac"/><param name="b" value="Treaty.$life.$other"/><param name="kind" value="'leave'"/>
+                </run_actions>
+              </do_if>
+            </do_if>
+          </do_if>
+          <run_actions ref="Treaty_life_emit"/>
+        </do_if>
+        <set_value name="Treaty.$aiFound" exact="$p.$aiFound? and $p.$aiFound == 1"/>
+        <set_value name="Treaty.$playerParty" exact="$p.$playerParty? and $p.$playerParty == 1"/>
+        <do_if value="Treaty.$v == 1"><run_actions ref="Treaty_profile"><param name="p" value="$p"/></run_actions></do_if>
+        <run_actions ref="Treaty_status"/>
+      </actions>
+    </library>
+    <cue name="Treaty_sync" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'treaty_sync'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'treaty_sync'"/></check_any></conditions>
+      <actions><run_actions ref="Treaty_sync_apply"><param name="p" value="event.param3"/></run_actions></actions>
+    </cue>
+  </cues>
+</mdscript>

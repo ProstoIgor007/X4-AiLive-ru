@@ -1,0 +1,513 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="ai_influence_backend" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- config-backend-selection (#209): MD owns the authoritative BYO-backend choice in save-state and pushes it
+       into the serverless Lua on every load (AIChat.backend_config). A menu (or the selftest) persists a new
+       choice via AIChat.backend_persist (Lua -> MD, the event_ui_triggered pattern used by Store_card). Default =
+       player2 so nothing regresses. Mirrors the proven Cards (static holder) + On_LoadProbe (per-load push). -->
+  <cues>
+    <!-- static holder: inits defaults once; the $provider/$base/$model/$key vars persist across save/reload -->
+    <cue name="Backend" namespace="this">
+      <conditions>
+        <check_any>
+          <event_game_started/>
+          <event_game_loaded/>
+        </check_any>
+      </conditions>
+      <actions>
+        <do_if value="not Backend.$provider?">
+          <set_value name="Backend.$provider" exact="'player2'"/>
+          <set_value name="Backend.$base" exact="''"/>
+          <set_value name="Backend.$model" exact="''"/>
+          <set_value name="Backend.$key" exact="''"/>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- per-load push into Lua (fires every load, like On_LoadProbe)
+         #423 ALSO ON SIGNAL. Every push in this file fired ONLY on game start/load, but /reloadui
+         wipes all Lua state without reloading the save - so after a UI reload the mod had no
+         faction-name registry, no toggles, no backend config, and (because the world-event and
+         intel hydrates hang off backend_config) an empty news ledger and an empty intel ledger,
+         until the player reloaded their save. The hub made that visible for the first time: raw
+         faction ids in the Dossier and an empty News tab on a save that plainly had news.
+         Lua now asks for a resync on load; these three answer it. -->
+    <cue name="Backend_push" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_game_started/>
+          <event_game_loaded/>
+          <event_cue_signalled/>
+        </check_any>
+      </conditions>
+      <actions>
+        <raise_lua_event name="'AIChat.backend_config'" param="'provider=' + md.ai_influence_backend.Backend.$provider + '|base=' + md.ai_influence_backend.Backend.$base + '|model=' + md.ai_influence_backend.Backend.$model + '|key=' + md.ai_influence_backend.Backend.$key"/>
+        <debug_text text="'AIC backend_config pushed provider=' + md.ai_influence_backend.Backend.$provider" filter="general"/>
+      </actions>
+    </cue>
+    <!-- Lua -> MD persist: the menu (or the selftest) sets a new choice; store it into save-state -->
+    <cue name="Backend_persist" instantiate="true" namespace="this">
+      <conditions>
+        <event_object_signalled object="player.entity" param="'aic_rt'" param2="'backend_persist'"/>
+      </conditions>
+      <actions>
+        <do_if value="event.param3? and event.param3.$provider?">
+          <set_value name="md.ai_influence_backend.Backend.$provider" exact="event.param3.$provider"/>
+          <set_value name="md.ai_influence_backend.Backend.$base" exact="if event.param3.$base? then event.param3.$base else ''"/>
+          <set_value name="md.ai_influence_backend.Backend.$model" exact="if event.param3.$model? then event.param3.$model else ''"/>
+          <set_value name="md.ai_influence_backend.Backend.$key" exact="if event.param3.$key? then event.param3.$key else ''"/>
+          <debug_text text="'AIC backend persisted provider=' + md.ai_influence_backend.Backend.$provider" filter="general"/>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- #243: persisted feature toggles (dice checks, ship life-stories) - same trio pattern -->
+    <!-- CLAUDE MEMORY-KEEP-1 #271 (AGENT-WAYS): version 2 carries the one-time move of an older save's memory defaults (patch below) -->
+    <cue name="Toggles" namespace="this" version="4">
+      <conditions>
+        <check_any>
+          <event_game_started/>
+          <event_game_loaded/>
+        </check_any>
+      </conditions>
+      <actions>
+        <do_if value="not Toggles.$dnd?">
+          <set_value name="Toggles.$dnd" exact="1"/>
+          <set_value name="Toggles.$obits" exact="1"/>
+        </do_if>
+        <!-- #274: plague flag initialised separately so EXISTING saves (which already pass the
+             dnd guard) still get it minted on load -->
+        <do_if value="not Toggles.$plague?">
+          <set_value name="Toggles.$plague" exact="1"/>
+        </do_if>
+        <!-- #290-s5: espionage is TWO-WAY (AI factions will spy on the player), so the CONFIG-LEDGER
+             requires it be switchable. Minted separately so existing saves - which already pass the
+             dnd guard above - still get the flag on load. -->
+        <do_if value="not Toggles.$esp?">
+          <set_value name="Toggles.$esp" exact="1"/>
+        </do_if>
+        <!-- #625 faction treasuries (SPEC-618, Ken: "or have this as a toggleable setting in our menu"); minted separately
+             so existing saves get it on load -->
+        <do_if value="not Toggles.$treas?">
+          <set_value name="Toggles.$treas" exact="1"/>
+        </do_if>
+        <!-- #627 veterancy and battle honours (SPEC-626, Ken: "This system should be a toggleable system as well") -->
+        <do_if value="not Toggles.$vet?">
+          <set_value name="Toggles.$vet" exact="1"/>
+        </do_if>
+        <!-- #820 comms range (GH #53, SPEC-739): OFF by default - with it off, every NPC answers as before.
+             #822: 0 OFF, 1 ON (your sector), 2 SATELLITE (plus your stations' and satellites' sectors) -->
+        <do_if value="not Toggles.$range?">
+          <set_value name="Toggles.$range" exact="0"/>
+        </do_if>
+        <!-- #840 how long people keep their memories, in game HOURS (gameDay = seconds / 3600; #880 relabelled), default 30; 0 = forever -->
+        <do_if value="not Toggles.$memspan?">
+          <set_value name="Toggles.$memspan" exact="0"/>
+        </do_if>
+        <!-- #880 Long memory (0 OFF / 1 KEYWORD / 2 FULL) and Memory depth (1 LIGHT .. 4 VAST) -->
+        <do_if value="not Toggles.$ltm?">
+          <set_value name="Toggles.$ltm" exact="2"/>
+        </do_if>
+        <do_if value="not Toggles.$memdepth?">
+          <set_value name="Toggles.$memdepth" exact="4"/>
+        </do_if>
+        <!-- CLAUDE MEMORY-KEEP-1 #271: a new save starts at FOREVER / VAST (above); an older save is moved by the patches below -->
+        <set_value name="Toggles.$memKeep1" exact="1"/>
+        <set_value name="Toggles.$memKeep2" exact="1"/>
+        <!-- #884 Recall focus (1 STRICT / 2 NORMAL / 3 LOOSE): how closely archive recall must touch the talk -->
+        <do_if value="not Toggles.$recall?">
+          <set_value name="Toggles.$recall" exact="2"/>
+        </do_if>
+        <!-- #766e/#84 War fronts (md/aic_fronts.xml): 1 ON (default), 0 OFF -->
+        <do_if value="not Toggles.$fronts?">
+          <set_value name="Toggles.$fronts" exact="1"/>
+        </do_if>
+        <!-- SELFDEF standing orders under fire: 0 OFF, 1 RETURN FIRE, 2 ENGAGE IN RANGE (default) -->
+        <do_if value="not Toggles.$selfdef?">
+          <set_value name="Toggles.$selfdef" exact="2"/>
+        </do_if>
+        <!-- #894 SELFDEF slice 2, the officers' initiative under fire: on (1), decision cooldown (s), decisions per 10 min, unless
+             otherwise directed (s; 0 = wait for the player's word), defend allied stations (1 on) -->
+        <do_if value="not Toggles.$sa?">
+          <set_value name="Toggles.$sa" exact="1"/>
+        </do_if>
+        <do_if value="not Toggles.$sacool?">
+          <set_value name="Toggles.$sacool" exact="420"/>
+        </do_if>
+        <do_if value="not Toggles.$sabudget?">
+          <set_value name="Toggles.$sabudget" exact="6"/>
+        </do_if>
+        <do_if value="not Toggles.$saunodir?">
+          <set_value name="Toggles.$saunodir" exact="120"/>
+        </do_if>
+        <do_if value="not Toggles.$saally?">
+          <set_value name="Toggles.$saally" exact="1"/>
+        </do_if>
+        <!-- SETTINGS pass (aic_tune.lua): the values only MD reads, minted at the code's own values so a row changes nothing
+             until the player changes it. aid: distress calls (Aid_distress); govmin: minutes between a governor's reviews
+             (Gov_review); repar: a computed reparation's installment (galaxynews, councils OFF); plaguecap: outbreaks at once -->
+        <do_if value="not Toggles.$aid?">
+          <set_value name="Toggles.$aid" exact="1"/>
+        </do_if>
+        <!-- #84 frontS: fighters (S) in the war fronts' watch (md/aic_fronts.xml Front_watch); 1 ON (default - #84 review: most
+             of a war's losses are fighters, and with them OFF the councils still read 0 fronts; the watch is native finds and one
+             group replace, so ON is the shipped setting), 0 OFF (the performance knob) -->
+        <do_if value="not Toggles.$frontS?">
+          <set_value name="Toggles.$frontS" exact="1"/>
+        </do_if>
+        <!-- CLAUDE AGENT-WAYS 476 (Ken 2026-11-08: 'every 5 minutes to govern is a lot ... 15 or 30 ... a configuration'): 15 / 30* / 60 min;
+             a value from the old 2-15 range becomes 30 once -->
+        <do_if value="not Toggles.$govmin? or Toggles.$govmin lt 15">
+          <set_value name="Toggles.$govmin" exact="30"/>
+        </do_if>
+        <do_if value="not Toggles.$repar?">
+          <set_value name="Toggles.$repar" exact="300000"/>
+        </do_if>
+        <do_if value="not Toggles.$plaguecap?">
+          <set_value name="Toggles.$plaguecap" exact="6"/>
+        </do_if>
+        <!-- #896 insp: "Talk to the officer" at a police stop (the md/conversations.xml diff reads it; missing = ON) -->
+        <do_if value="not Toggles.$insp?">
+          <set_value name="Toggles.$insp" exact="1"/>
+        </do_if>
+        <!-- FX1 field experience (md/ai_influence_combat.xml Fx_credit): on, learning speed, points a day, announce a new star -->
+        <do_if value="not Toggles.$fx?">
+          <set_value name="Toggles.$fx" exact="1"/>
+        </do_if>
+        <do_if value="not Toggles.$fxrate?">
+          <set_value name="Toggles.$fxrate" exact="2"/>
+        </do_if>
+        <!-- FX-Q1 (Ken 2026-10-29): the built rate is 2 (it was 4); a save minted at the old built 4 moves once, announced in the log -->
+        <do_if value="not Toggles.$fxrateV2?">
+          <do_if value="Toggles.$fxrate? and Toggles.$fxrate == 4">
+            <set_value name="Toggles.$fxrate" exact="2"/>
+            <debug_text text="'AIC FX learning rate moved from the old built 4x to 2x (FX-Q1, once)'" filter="general"/>
+          </do_if>
+          <set_value name="Toggles.$fxrateV2" exact="1"/>
+        </do_if>
+        <do_if value="not Toggles.$fxcap?">
+          <set_value name="Toggles.$fxcap" exact="6"/>
+        </do_if>
+        <do_if value="not Toggles.$fxnote?">
+          <set_value name="Toggles.$fxnote" exact="1"/>
+        </do_if>
+        <do_if value="not Toggles.$fxhold?">
+          <set_value name="Toggles.$fxhold" exact="0"/>
+        </do_if>
+        <!-- REPORTS R4: a reflex report comes from the commander over the ships in contact (1) or from the ship (0, as before) -->
+        <do_if value="not Toggles.$crfrom?">
+          <set_value name="Toggles.$crfrom" exact="1"/>
+        </do_if>
+        <!-- GOV-Q1: a governor with no ships asks for security when hostiles are in his sectors (1) or stays silent (0, as before) -->
+        <do_if value="not Toggles.$govask?">
+          <set_value name="Toggles.$govask" exact="1"/>
+        </do_if>
+        <!-- CODEX DEC77: saved choice, including explicit zero on old/new saves. -->
+        <!-- CODEX order priority: 1 newer missions; 0 direct player tasks. Unknown values fail conservatively. -->
+        <do_if value="not Toggles.$orderpriority?"><set_value name="Toggles.$orderpriority" exact="1"/></do_if>
+        <do_elseif value="Toggles.$orderpriority? and [0,1].indexof.{Toggles.$orderpriority} == 0"><set_value name="Toggles.$orderpriority" exact="0"/></do_elseif>
+        <do_if value="not Toggles.$routineresults? or [0,1].indexof.{Toggles.$routineresults} == 0"><set_value name="Toggles.$routineresults" exact="1"/></do_if>
+        <do_if value="not Toggles.$planmaterial? or [0,1].indexof.{Toggles.$planmaterial} == 0"><set_value name="Toggles.$planmaterial" exact="1"/></do_if>
+        <!-- CODEX PLAYBOOK: saved option, including explicit plan review (0). -->
+        <do_if value="not Toggles.$playbook? or [0,1].indexof.{Toggles.$playbook} == 0"><set_value name="Toggles.$playbook" exact="1"/></do_if>
+        <!-- CODEX CAREER-GATES-OFF: saves with no recorded choice retain career requirements. -->
+        <do_if value="not Toggles.$careergates? or [0,1].indexof.{Toggles.$careergates} == 0"><set_value name="Toggles.$careergates" exact="1"/></do_if>
+        <!-- RELIEF-1: these four settings are saved in MD, with independent OFF modes. -->
+        <do_if value="not Toggles.$reliefwithdraw? or [0,1].indexof.{Toggles.$reliefwithdraw} == 0"><set_value name="Toggles.$reliefwithdraw" exact="1"/></do_if>
+        <do_if value="not Toggles.$reliefthreat? or [0,1].indexof.{Toggles.$reliefthreat} == 0"><set_value name="Toggles.$reliefthreat" exact="1"/></do_if>
+        <do_if value="not Toggles.$rescue? or [0,1,2].indexof.{Toggles.$rescue} == 0"><set_value name="Toggles.$rescue" exact="2"/></do_if>
+        <do_if value="not Toggles.$gatepaths? or [0,1].indexof.{Toggles.$gatepaths} == 0"><set_value name="Toggles.$gatepaths" exact="1"/></do_if>
+        <do_if value="not Toggles.$engagereflex? or [0,1].indexof.{Toggles.$engagereflex} == 0"><set_value name="Toggles.$engagereflex" exact="1"/></do_if>
+        <do_if value="not Toggles.$reliefhull? or [20,25,30,35,40,45,50,55,60,65,70].indexof.{Toggles.$reliefhull} == 0"><set_value name="Toggles.$reliefhull" exact="40"/></do_if>
+        <do_if value="not Toggles.$reliefshield? or [0,5,10,15,20,25,30,35,40,45,50,55,60,65,70].indexof.{Toggles.$reliefshield} == 0"><set_value name="Toggles.$reliefshield" exact="35"/></do_if>
+        <do_if value="not Toggles.$childend?"><set_value name="Toggles.$childend" exact="2"/></do_if>
+        <!-- D12-a: a chain order re-forms the vanilla fleet (1) or not (0, as before); a re-formed ship rejoins (0) or stays (1) -->
+        <do_if value="not Toggles.$reform?">
+          <set_value name="Toggles.$reform" exact="1"/>
+        </do_if>
+        <do_if value="not Toggles.$reformkeep?">
+          <set_value name="Toggles.$reformkeep" exact="0"/>
+        </do_if>
+        <!-- D12-c "An order survives the ship defending itself": 1 = a suspension by an override is not an end (an older save's 5 reads ON too); 0 = it is -->
+        <do_if value="not Toggles.$inkind?"><set_value name="Toggles.$inkind" exact="1"/></do_if>
+        <do_if value="not Toggles.$ikshare?"><set_value name="Toggles.$ikshare" exact="50"/></do_if>
+        <do_if value="not Toggles.$ikhours?"><set_value name="Toggles.$ikhours" exact="6"/></do_if>
+        <!-- CLAUDE TACREP (AGENT-WAYS, Codex OK on the board): routine reports 1 = the native Logbook, 2 = Messages as before -->
+        <do_if value="not Toggles.$replog?"><set_value name="Toggles.$replog" exact="1"/></do_if>
+        <do_if value="not Toggles.$armament?">
+          <set_value name="Toggles.$armament" exact="2"/>
+        </do_if>
+        <do_if value="not Toggles.$resume?">
+          <set_value name="Toggles.$resume" exact="1"/>
+        </do_if>
+      </actions>
+      <!-- CLAUDE MEMORY-KEEP-1 #271 (AGENT-WAYS, review NOTE on #271): this cue ran once, when the save began, and is complete -
+           so 1182's move inside the actions never reached an older save (live: span=30 depth=2 after the load). A patch runs
+           once when a save holding an older version of the cue loads (md.xsd cuepatch; default state complete). -->
+      <patch sinceversion="2">
+        <do_if value="not Toggles.$memKeep1?">
+          <set_value name="Toggles.$memKeep1" exact="1"/>
+          <do_if value="(if Toggles.$memspan? then Toggles.$memspan else 0) == 30">
+            <set_value name="Toggles.$memspan" exact="120"/>
+          </do_if>
+          <do_if value="(if Toggles.$memdepth? then Toggles.$memdepth else 0) == 2">
+            <set_value name="Toggles.$memdepth" exact="3"/>
+          </do_if>
+        </do_if>
+      </patch>
+      <!-- CLAUDE MEMORY-KEEP-1 #271 (Ken 2026-12-19: memories must not fade because time passed): a save on a default span
+           (30, or 1182-1183's 120) goes to FOREVER and its depth to VAST, once; a value the player chose is kept -->
+      <patch sinceversion="3">
+        <do_if value="not Toggles.$memKeep2?">
+          <set_value name="Toggles.$memKeep2" exact="1"/>
+          <do_if value="(if Toggles.$memspan? then Toggles.$memspan else 0) == 30 or (if Toggles.$memspan? then Toggles.$memspan else 0) == 120">
+            <set_value name="Toggles.$memspan" exact="0"/>
+          </do_if>
+          <do_if value="(if Toggles.$memdepth? then Toggles.$memdepth else 0) == 2 or (if Toggles.$memdepth? then Toggles.$memdepth else 0) == 3">
+            <set_value name="Toggles.$memdepth" exact="4"/>
+          </do_if>
+        </do_if>
+      </patch>
+      <!-- Ken 2026-12-22 (#277): defending allied stations is ON by default. Every older save holds the old default, 0: turned on
+           there once, by the version (1228 live: the same move inside the actions never reached a save); then the player's word stands -->
+      <patch sinceversion="4">
+        <set_value name="Toggles.$saally" exact="1"/>
+      </patch>
+    </cue>
+    <cue name="Toggles_push" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_game_started/>
+          <event_game_loaded/>
+          <event_cue_signalled/>
+        </check_any>
+      </conditions>
+      <actions>
+        <raise_lua_event name="'AIChat.toggles_config'" param="'dnd=' + (if md.ai_influence_backend.Toggles.$dnd? then md.ai_influence_backend.Toggles.$dnd else 1) + '|obits=' + (if md.ai_influence_backend.Toggles.$obits? then md.ai_influence_backend.Toggles.$obits else 1) + '|plague=' + (if Toggles.$plague? then Toggles.$plague else 1) + '|esp=' + (if Toggles.$esp? then Toggles.$esp else 1) + '|treas=' + (if Toggles.$treas? then Toggles.$treas else 1) + '|vet=' + (if Toggles.$vet? then Toggles.$vet else 1) + '|range=' + (if Toggles.$range? then Toggles.$range else 0) + '|memspan=' + (if Toggles.$memspan? then Toggles.$memspan else 30) + '|ltm=' + (if Toggles.$ltm? then Toggles.$ltm else 2) + '|memdepth=' + (if Toggles.$memdepth? then Toggles.$memdepth else 2) + '|recall=' + (if Toggles.$recall? then Toggles.$recall else 2) + '|fronts=' + (if Toggles.$fronts? then Toggles.$fronts else 1) + '|selfdef=' + (if Toggles.$selfdef? then Toggles.$selfdef else 2) + '|sa=' + (if Toggles.$sa? then Toggles.$sa else 1) + '|sacool=' + (if Toggles.$sacool? then Toggles.$sacool else 420) + '|sabudget=' + (if Toggles.$sabudget? then Toggles.$sabudget else 6) + '|saunodir=' + (if Toggles.$saunodir? then Toggles.$saunodir else 120) + '|saally=' + (if Toggles.$saally? then Toggles.$saally else 1)"/>
+        <debug_text text="'AIC toggles pushed dnd=' + (if md.ai_influence_backend.Toggles.$dnd? then md.ai_influence_backend.Toggles.$dnd else 1) + ' obits=' + (if md.ai_influence_backend.Toggles.$obits? then md.ai_influence_backend.Toggles.$obits else 1)" filter="general"/>
+        <!-- CODEX DEC98: mint on the per-load push so old saves and a UI resync get the same native default.
+             A saved zero is a real BY COMMS choice and must survive. -->
+        <do_if value="not Toggles.$oprelay?"><set_value name="Toggles.$oprelay" exact="1"/></do_if>
+        <do_if value="not Toggles.$opchain? or [0,1].indexof.{Toggles.$opchain} == 0"><set_value name="Toggles.$opchain" exact="1"/></do_if>
+        <!-- CODEX DEC-194: initialize only the absent courier setting before saved readback. -->
+        <do_if value="not Toggles.$courierhome?"><set_value name="Toggles.$courierhome" exact="1"/></do_if>
+        <do_if value="not Toggles.$newsevery?"><set_value name="Toggles.$newsevery" exact="6"/></do_if>   <!-- CLAUDE 802 NEWS-EVERY (AGENT-WAYS) -->
+        <do_if value="not Toggles.$warneedwide?"><set_value name="Toggles.$warneedwide" exact="1"/></do_if>
+        <do_if value="not Toggles.$chainconsult?"><set_value name="Toggles.$chainconsult" exact="1"/></do_if>
+        <!-- SETTINGS pass: the MD-read rows travel on their own event (aic_tune.lua applies them), with galactic politics'
+             own switch (aic_politics Politics.$Enabled, set by pol_on / pol_off) -->
+        <!-- CODEX PLAYBOOK: publish the saved choice without moving the courier key from the end. -->
+        <raise_lua_event name="'AIChat.tune_md'" param="'aid=' + (if Toggles.$aid? then Toggles.$aid else 1) + '|govmin=' + (if Toggles.$govmin? then Toggles.$govmin else 30) + '|repar=' + (if Toggles.$repar? then Toggles.$repar else 300000) + '|plaguecap=' + (if Toggles.$plaguecap? then Toggles.$plaguecap else 6) + '|pol=' + (if md.aic_politics.Politics.$Enabled? then md.aic_politics.Politics.$Enabled else 1) + '|insp=' + (if Toggles.$insp? then Toggles.$insp else 1) + '|frontS=' + (if Toggles.$frontS? then Toggles.$frontS else 1) + '|fx=' + (if Toggles.$fx? then Toggles.$fx else 1) + '|fxrate=' + (if Toggles.$fxrate? then Toggles.$fxrate else 2) + '|fxcap=' + (if Toggles.$fxcap? then Toggles.$fxcap else 6) + '|fxnote=' + (if Toggles.$fxnote? then Toggles.$fxnote else 1) + '|fxhold=' + (if Toggles.$fxhold? then Toggles.$fxhold else 0) + '|crfrom=' + (if Toggles.$crfrom? then Toggles.$crfrom else 1) + '|govask=' + (if Toggles.$govask? then Toggles.$govask else 1) + '|orderpriority=' + (if Toggles.$orderpriority? then Toggles.$orderpriority else 1) + '|routineresults=' + (if Toggles.$routineresults? then Toggles.$routineresults else 1) + '|planmaterial=' + (if Toggles.$planmaterial? then Toggles.$planmaterial else 1) + '|reliefwithdraw=' + (if Toggles.$reliefwithdraw? then Toggles.$reliefwithdraw else 1) + '|reliefthreat=' + (if Toggles.$reliefthreat? then Toggles.$reliefthreat else 1) + '|engagereflex=' + (if Toggles.$engagereflex? then Toggles.$engagereflex else 1) + '|rescue=' + (if Toggles.$rescue? then Toggles.$rescue else 2) + '|reliefhull=' + (if Toggles.$reliefhull? then Toggles.$reliefhull else 40) + '|reliefshield=' + (if Toggles.$reliefshield? then Toggles.$reliefshield else 35) + '|reliefhullset=' + (if Toggles.$reliefhullset? then Toggles.$reliefhullset else -1) + '|reliefshieldset=' + (if Toggles.$reliefshieldset? then Toggles.$reliefshieldset else -1) + '|childend=' + (if Toggles.$childend? then Toggles.$childend else 2) + '|oprelay=' + (if Toggles.$oprelay? then Toggles.$oprelay else 1) + '|opchain=' + (if Toggles.$opchain? then Toggles.$opchain else 1) + '|reform=' + (if Toggles.$reform? then Toggles.$reform else 1) + '|reformkeep=' + (if Toggles.$reformkeep? then Toggles.$reformkeep else 0) + '|armament=' + (if Toggles.$armament? then Toggles.$armament else 2) + '|resume=' + (if Toggles.$resume? then Toggles.$resume else 1) + '|inkind=' + (if Toggles.$inkind? then Toggles.$inkind else 1) + '|ikshare=' + (if Toggles.$ikshare? then Toggles.$ikshare else 50) + '|ikhours=' + (if Toggles.$ikhours? then Toggles.$ikhours else 6) + '|replog=' + (if Toggles.$replog? then Toggles.$replog else 1) + '|warneedwide=' + (if Toggles.$warneedwide? then Toggles.$warneedwide else 1) + '|playbook=' + (if Toggles.$playbook? then Toggles.$playbook else 1) + '|careergates=' + (if Toggles.$careergates? then Toggles.$careergates else 1) + '|gatepaths=' + (if Toggles.$gatepaths? then Toggles.$gatepaths else 1) + '|chainconsult=' + (if Toggles.$chainconsult? then Toggles.$chainconsult else 1) + '|newsevery=' + (if Toggles.$newsevery? then Toggles.$newsevery else 6) + '|courierhome=' + (if Toggles.$courierhome? then Toggles.$courierhome else 1)"/>
+      </actions>
+    </cue>
+    <cue name="Toggles_persist" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'toggles_persist'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'toggles_persist'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <do_if value="event.param3?">
+          <do_if value="event.param3.$dnd?">
+            <set_value name="md.ai_influence_backend.Toggles.$dnd" exact="event.param3.$dnd"/>
+          </do_if>
+          <do_if value="event.param3.$obits?">
+            <set_value name="md.ai_influence_backend.Toggles.$obits" exact="event.param3.$obits"/>
+          </do_if>
+          <do_if value="event.param3.$plague?">
+            <set_value name="md.ai_influence_backend.Toggles.$plague" exact="event.param3.$plague"/>
+          </do_if>
+          <do_if value="event.param3.$esp?">
+            <set_value name="md.ai_influence_backend.Toggles.$esp" exact="event.param3.$esp"/>
+          </do_if>
+          <do_if value="event.param3.$treas?">
+            <set_value name="md.ai_influence_backend.Toggles.$treas" exact="event.param3.$treas"/>
+          </do_if>
+          <do_if value="event.param3.$vet?">
+            <set_value name="md.ai_influence_backend.Toggles.$vet" exact="event.param3.$vet"/>
+          </do_if>
+          <do_if value="event.param3.$range?">
+            <set_value name="md.ai_influence_backend.Toggles.$range" exact="event.param3.$range"/>
+          </do_if>
+          <do_if value="event.param3.$memspan?">
+            <set_value name="md.ai_influence_backend.Toggles.$memspan" exact="event.param3.$memspan"/>
+          </do_if>
+          <do_if value="event.param3.$ltm?">
+            <set_value name="md.ai_influence_backend.Toggles.$ltm" exact="event.param3.$ltm"/>
+          </do_if>
+          <do_if value="event.param3.$memdepth?">
+            <set_value name="md.ai_influence_backend.Toggles.$memdepth" exact="event.param3.$memdepth"/>
+          </do_if>
+          <do_if value="event.param3.$recall?">
+            <set_value name="md.ai_influence_backend.Toggles.$recall" exact="event.param3.$recall"/>
+          </do_if>
+          <do_if value="event.param3.$fronts?">
+            <set_value name="md.ai_influence_backend.Toggles.$fronts" exact="event.param3.$fronts"/>
+          </do_if>
+          <do_if value="event.param3.$selfdef?">
+            <set_value name="md.ai_influence_backend.Toggles.$selfdef" exact="event.param3.$selfdef"/>
+          </do_if>
+          <!-- #894 SELFDEF slice 2 (aic_sa.lua SaSet) -->
+          <do_if value="event.param3.$sa?">
+            <set_value name="md.ai_influence_backend.Toggles.$sa" exact="event.param3.$sa"/>
+          </do_if>
+          <do_if value="event.param3.$sacool?">
+            <set_value name="md.ai_influence_backend.Toggles.$sacool" exact="event.param3.$sacool"/>
+          </do_if>
+          <do_if value="event.param3.$sabudget?">
+            <set_value name="md.ai_influence_backend.Toggles.$sabudget" exact="event.param3.$sabudget"/>
+          </do_if>
+          <do_if value="event.param3.$saunodir?">
+            <set_value name="md.ai_influence_backend.Toggles.$saunodir" exact="event.param3.$saunodir"/>
+          </do_if>
+          <do_if value="event.param3.$saally?">
+            <set_value name="md.ai_influence_backend.Toggles.$saally" exact="event.param3.$saally"/>
+          </do_if>
+          <!-- SETTINGS pass (aic_tune.lua) -->
+          <do_if value="event.param3.$aid?">
+            <set_value name="md.ai_influence_backend.Toggles.$aid" exact="event.param3.$aid"/>
+          </do_if>
+          <do_if value="event.param3.$frontS?">
+            <set_value name="md.ai_influence_backend.Toggles.$frontS" exact="event.param3.$frontS"/>
+          </do_if>
+          <do_if value="event.param3.$govmin?">
+            <set_value name="md.ai_influence_backend.Toggles.$govmin" exact="event.param3.$govmin"/>
+          </do_if>
+          <do_if value="event.param3.$repar?">
+            <set_value name="md.ai_influence_backend.Toggles.$repar" exact="event.param3.$repar"/>
+          </do_if>
+          <do_if value="event.param3.$plaguecap?">
+            <set_value name="md.ai_influence_backend.Toggles.$plaguecap" exact="event.param3.$plaguecap"/>
+          </do_if>
+          <do_if value="event.param3.$insp?">
+            <set_value name="md.ai_influence_backend.Toggles.$insp" exact="event.param3.$insp"/>
+          </do_if>
+          <!-- FX1 field experience -->
+          <do_if value="event.param3.$fx?">
+            <set_value name="md.ai_influence_backend.Toggles.$fx" exact="event.param3.$fx"/>
+          </do_if>
+          <do_if value="event.param3.$fxrate?">
+            <set_value name="md.ai_influence_backend.Toggles.$fxrate" exact="event.param3.$fxrate"/>
+          </do_if>
+          <do_if value="event.param3.$fxcap?">
+            <set_value name="md.ai_influence_backend.Toggles.$fxcap" exact="event.param3.$fxcap"/>
+          </do_if>
+          <do_if value="event.param3.$fxnote?">
+            <set_value name="md.ai_influence_backend.Toggles.$fxnote" exact="event.param3.$fxnote"/>
+          </do_if>
+          <do_if value="event.param3.$fxhold?">
+            <set_value name="md.ai_influence_backend.Toggles.$fxhold" exact="event.param3.$fxhold"/>
+          </do_if>
+          <do_if value="event.param3.$crfrom?">
+            <set_value name="md.ai_influence_backend.Toggles.$crfrom" exact="event.param3.$crfrom"/>
+          </do_if>
+          <do_if value="event.param3.$govask?">
+            <set_value name="md.ai_influence_backend.Toggles.$govask" exact="event.param3.$govask"/>
+          </do_if>
+          <!-- CODEX DEC77: reject malformed/out-of-range persisted choices. -->
+          <!-- CODEX order priority -->
+          <do_if value="event.param3.$orderpriority? and [0,1].indexof.{event.param3.$orderpriority} gt 0"><set_value name="md.ai_influence_backend.Toggles.$orderpriority" exact="event.param3.$orderpriority"/></do_if>
+          <do_if value="event.param3.$routineresults? and [0,1].indexof.{event.param3.$routineresults} gt 0"><set_value name="md.ai_influence_backend.Toggles.$routineresults" exact="event.param3.$routineresults"/></do_if>
+          <do_if value="event.param3.$planmaterial? and [0,1].indexof.{event.param3.$planmaterial} gt 0"><set_value name="md.ai_influence_backend.Toggles.$planmaterial" exact="event.param3.$planmaterial"/></do_if>
+          <!-- CODEX PLAYBOOK: accept only the two paired SETTINGS values. -->
+          <do_if value="event.param3.$playbook? and [0,1].indexof.{event.param3.$playbook} gt 0"><set_value name="md.ai_influence_backend.Toggles.$playbook" exact="event.param3.$playbook"/></do_if>
+          <do_if value="event.param3.$careergates? and [0,1].indexof.{event.param3.$careergates} gt 0"><set_value name="md.ai_influence_backend.Toggles.$careergates" exact="event.param3.$careergates"/></do_if>
+          <do_if value="event.param3.$reliefwithdraw? and [0,1].indexof.{event.param3.$reliefwithdraw} gt 0"><set_value name="md.ai_influence_backend.Toggles.$reliefwithdraw" exact="event.param3.$reliefwithdraw"/></do_if>
+          <do_if value="event.param3.$reliefthreat? and [0,1].indexof.{event.param3.$reliefthreat} gt 0"><set_value name="md.ai_influence_backend.Toggles.$reliefthreat" exact="event.param3.$reliefthreat"/></do_if>
+          <do_if value="event.param3.$rescue? and [0,1,2].indexof.{event.param3.$rescue} gt 0"><set_value name="md.ai_influence_backend.Toggles.$rescue" exact="event.param3.$rescue"/></do_if>
+          <do_if value="event.param3.$gatepaths? and [0,1].indexof.{event.param3.$gatepaths} gt 0"><set_value name="md.ai_influence_backend.Toggles.$gatepaths" exact="event.param3.$gatepaths"/></do_if>
+          <do_if value="event.param3.$engagereflex? and [0,1].indexof.{event.param3.$engagereflex} gt 0"><set_value name="md.ai_influence_backend.Toggles.$engagereflex" exact="event.param3.$engagereflex"/></do_if>
+          <do_if value="event.param3.$reliefhull? and [20,25,30,35,40,45,50,55,60,65,70].indexof.{event.param3.$reliefhull} gt 0"><set_value name="md.ai_influence_backend.Toggles.$reliefhull" exact="event.param3.$reliefhull"/></do_if>
+          <do_if value="event.param3.$reliefshield? and [0,5,10,15,20,25,30,35,40,45,50,55,60,65,70].indexof.{event.param3.$reliefshield} gt 0"><set_value name="md.ai_influence_backend.Toggles.$reliefshield" exact="event.param3.$reliefshield"/></do_if>
+          <!-- CLAUDE (Gemini offline) DOCTRINE-2 phase 2: the SETTINGS row says whether the number was set (1, kept exact) or RESET (0) -->
+          <do_if value="event.param3.$reliefhullset? and [0,1].indexof.{event.param3.$reliefhullset} gt 0"><set_value name="md.ai_influence_backend.Toggles.$reliefhullset" exact="event.param3.$reliefhullset"/></do_if>
+          <do_if value="event.param3.$reliefshieldset? and [0,1].indexof.{event.param3.$reliefshieldset} gt 0"><set_value name="md.ai_influence_backend.Toggles.$reliefshieldset" exact="event.param3.$reliefshieldset"/></do_if>
+          <do_if value="event.param3.$childend? and [0,1,2].indexof.{event.param3.$childend} gt 0"><set_value name="md.ai_influence_backend.Toggles.$childend" exact="event.param3.$childend"/></do_if>
+          <!-- CODEX DEC98: only the two player-selectable routes can be saved. -->
+          <do_if value="event.param3.$oprelay? and [0,1].indexof.{event.param3.$oprelay} gt 0"><set_value name="md.ai_influence_backend.Toggles.$oprelay" exact="event.param3.$oprelay"/></do_if>
+          <do_if value="event.param3.$opchain? and [0,1].indexof.{event.param3.$opchain} gt 0"><set_value name="md.ai_influence_backend.Toggles.$opchain" exact="event.param3.$opchain"/></do_if>
+          <!-- CODEX DEC-194: return to post or stay with the commander. -->
+          <do_if value="event.param3.$courierhome? and [0,1].indexof.{event.param3.$courierhome} gt 0"><set_value name="md.ai_influence_backend.Toggles.$courierhome" exact="event.param3.$courierhome"/></do_if>
+          <do_if value="event.param3.$newsevery? and [3,6,12].indexof.{event.param3.$newsevery} gt 0"><set_value name="md.ai_influence_backend.Toggles.$newsevery" exact="event.param3.$newsevery"/></do_if>   <!-- CLAUDE 802 NEWS-EVERY (AGENT-WAYS) -->
+          <do_if value="event.param3.$warneedwide? and [0,1].indexof.{event.param3.$warneedwide} gt 0"><set_value name="md.ai_influence_backend.Toggles.$warneedwide" exact="event.param3.$warneedwide"/></do_if>
+          <do_if value="event.param3.$chainconsult? and [0,1,2].indexof.{event.param3.$chainconsult} gt 0"><set_value name="md.ai_influence_backend.Toggles.$chainconsult" exact="event.param3.$chainconsult"/></do_if>
+          <do_if value="event.param3.$reform?">
+            <set_value name="md.ai_influence_backend.Toggles.$reform" exact="event.param3.$reform"/>
+          </do_if>
+          <do_if value="event.param3.$reformkeep?">
+            <set_value name="md.ai_influence_backend.Toggles.$reformkeep" exact="event.param3.$reformkeep"/>
+          </do_if>
+          <do_if value="event.param3.$inkind? and [0,1].indexof.{event.param3.$inkind} gt 0"><set_value name="md.ai_influence_backend.Toggles.$inkind" exact="event.param3.$inkind"/></do_if>
+          <do_if value="event.param3.$ikshare? and [25,50,75].indexof.{event.param3.$ikshare} gt 0"><set_value name="md.ai_influence_backend.Toggles.$ikshare" exact="event.param3.$ikshare"/></do_if>
+          <do_if value="event.param3.$ikhours? and [2,4,6,8,10,12].indexof.{event.param3.$ikhours} gt 0"><set_value name="md.ai_influence_backend.Toggles.$ikhours" exact="event.param3.$ikhours"/></do_if>
+          <do_if value="event.param3.$replog? and [1,2,3].indexof.{event.param3.$replog} gt 0"><set_value name="md.ai_influence_backend.Toggles.$replog" exact="event.param3.$replog"/></do_if>   <!-- GEMINI INBOX-1: accept 1 LOGBOOK, 2 MESSAGES, 3 AILIVE INBOX -->
+          <do_if value="event.param3.$armament?">
+            <do_if value="[0,1,2].indexof.{event.param3.$armament} gt 0">
+              <set_value name="md.ai_influence_backend.Toggles.$armament" exact="event.param3.$armament"/>
+            </do_if>
+          </do_if>
+          <do_if value="event.param3.$resume?">
+            <set_value name="md.ai_influence_backend.Toggles.$resume" exact="event.param3.$resume"/>
+          </do_if>
+          <debug_text text="'AIC toggles persisted dnd=' + (if md.ai_influence_backend.Toggles.$dnd? then md.ai_influence_backend.Toggles.$dnd else 1) + ' obits=' + (if md.ai_influence_backend.Toggles.$obits? then md.ai_influence_backend.Toggles.$obits else 1)" filter="general"/>
+        </do_if>
+      </actions>
+    </cue>
+    <!-- #304b FACTION NAME REGISTRY. Lua had no id -> display-name map at all, so nothing on the Lua side
+         could name a faction in prose. MD can (faction.{$id}.knownname), and its answer is LOCALISED and
+         DLC-correct, which a hardcoded English table in Lua would not be. Pushed on every load via the
+         same static-holder/per-load-push pattern Backend and Toggles already use.
+         Canonical id set = the #296 universal list; each is guarded with faction.{$id}? so a missing DLC
+         simply contributes no entry. -->
+    <cue name="Faction_names_push" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_game_started/>
+          <event_game_loaded/>
+          <event_cue_signalled/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$fids" exact="['argon', 'antigone', 'alliance', 'hatikvah', 'teladi', 'ministry', 'paranid', 'holyorder', 'split', 'freesplit', 'fallensplit', 'boron', 'terran', 'pioneers', 'scaleplate', 'buccaneers', 'court', 'yaki', 'kaori', 'loanshark', 'trinity', 'scavenger', 'xenon', 'khaak']"/>
+        <set_value name="$fnames" exact="''"/>
+        <set_value name="$fcount" exact="0"/>
+        <do_for_each name="$fid" in="$fids">
+          <do_if value="faction.{$fid}?">
+            <set_value name="$fnames" exact="$fnames + $fid + '=' + faction.{$fid}.knownname + '|'"/>
+            <set_value name="$fcount" operation="add"/>
+          </do_if>
+        </do_for_each>
+        <raise_lua_event name="'AIChat.faction_names'" param="$fnames"/>
+        <!-- #314: was `$fnames.length`, which does not exist - MD's `.length` is a SPATIAL property
+             (bounding-box Z / distance from origin), not string length. Count while building instead,
+             which is what this line wanted to report anyway. -->
+        <debug_text text="'AIC faction_names pushed entries=' + $fcount" filter="general"/>
+      </actions>
+    </cue>
+    <!-- #423 RESYNC ON LUA LOAD. Lua raises this from init(), which runs on a real game load AND on
+         /reloadui. On a game load the three pushes have already fired and re-firing them is a
+         no-op with identical values; after /reloadui it is the only thing that repopulates them.
+         Cheap enough to be unconditional: three string builds and three raise_lua_event calls. -->
+    <cue name="Resync" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'resync'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'resync'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <signal_cue cue="md.ai_influence_backend.Backend_push"/>
+        <signal_cue cue="md.ai_influence_backend.Toggles_push"/>
+        <signal_cue cue="md.ai_influence_backend.Faction_names_push"/>
+        <debug_text text="'AIC resync requested by Lua - re-pushing backend, toggles and faction names'" filter="general"/>
+      </actions>
+    </cue>
+    <!-- GEMINI #59 PERF-8 FIX: flush coalesced LLM budget wallet cleanly when the game saves. -->
+    <cue name="Game_saved_flush" instantiate="true" namespace="this">
+      <conditions>
+        <event_game_saved/>
+      </conditions>
+      <actions>
+        <raise_lua_event name="'AIChat.game_saved'"/>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

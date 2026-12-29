@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<diff>
+  <add sel="//signal_objects[@object='$target'][@param=&quot;'halt'&quot;][@param3=&quot;'piratehalt'&quot;]" pos="before">
+    <!-- GEMINI SPEC-SAFE-PASSAGE-PACTS-1 (#192): additive pirate safe-passage guard; inert when idle/OFF -->
+    <do_if value="global.$aicSafePass? and $target.isclass.ship and $target.owner and this.trueowner and global.$aicSafePass.{'$' + this.trueowner.id}?">
+      <set_value name="$aicSpTab" exact="global.$aicSafePass.{'$' + this.trueowner.id}"/>
+      <set_value name="$aicSpHolder" exact="$target.owner.id"/>
+      <set_value name="$aicSpSkip" exact="false"/>
+      <do_if value="not ($aicSpTab.{'$b_' + $aicSpHolder}? and player.age lt $aicSpTab.{'$b_' + $aicSpHolder})">
+        <set_value name="$aicSpSec" exact="if this.sector and this.sector.macro then '__' + this.sector.macro.id else ''"/>
+        <do_if value="$aicSpTab.{'$ps_' + $aicSpHolder + '__' + $target.idcode}? and player.age lt $aicSpTab.{'$ps_' + $aicSpHolder + '__' + $target.idcode}">
+          <set_value name="$aicSpSkip" exact="true"/>
+        </do_if>
+        <do_elseif value="$aicSpSec != '' and $aicSpTab.{'$ps_' + $aicSpHolder + '__' + $target.idcode + $aicSpSec}? and player.age lt $aicSpTab.{'$ps_' + $aicSpHolder + '__' + $target.idcode + $aicSpSec}">
+          <set_value name="$aicSpSkip" exact="true"/>
+        </do_elseif>
+        <do_elseif value="$aicSpTab.{'$pf_' + $aicSpHolder}? and player.age lt $aicSpTab.{'$pf_' + $aicSpHolder}">
+          <set_value name="$aicSpSkip" exact="true"/>
+        </do_elseif>
+        <do_elseif value="$aicSpSec != '' and $aicSpTab.{'$pf_' + $aicSpHolder + $aicSpSec}? and player.age lt $aicSpTab.{'$pf_' + $aicSpHolder + $aicSpSec}">
+          <set_value name="$aicSpSkip" exact="true"/>
+        </do_elseif>
+        <remove_value name="$aicSpSec"/>
+      </do_if>
+      <do_if value="$aicSpSkip">
+        <debug_text text="'AIC SAFEPASS pirate skip ' + $target.idcode + ' (' + $aicSpHolder + ') by ' + @this.assignedcontrolled.idcode + ' (' + this.trueowner.id + ')'" filter="general"/>
+        <remove_value name="$aicSpTab"/>
+        <remove_value name="$aicSpHolder"/>
+        <remove_value name="$aicSpSkip"/>
+        <wait min="8s" max="15s"/>
+        <resume label="patrol"/>
+      </do_if>
+      <remove_value name="$aicSpTab"/>
+      <remove_value name="$aicSpHolder"/>
+      <remove_value name="$aicSpSkip"/>
+    </do_if>
+  </add>
+</diff>

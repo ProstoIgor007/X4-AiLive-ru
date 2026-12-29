@@ -1,0 +1,392 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_actor_census" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- CLAUDE (Gemini offline) build 979, SPEC-EMERGENCE-1 E4 (#175): "event-triggered decisions for governors, station managers
+       and AI officers (not just the player's)". Live 976-978 had only the player's officers and the realm councils as actors.
+       When a public event happens in a sector, Lua (aic_emergence.lua) asks for the AI station managers there; this cue reads
+       them (at most 6 per ask, operational stations of an AI realm - never the player's, never Xenon or Kha'ak) and answers.
+       Build 989: also the captains of an AI realm's warships there (at most 4). Read-only: nothing is created, moved or changed. -->
+  <cues>
+    <cue name="State" namespace="this">
+      <actions>
+        <set_value name="$aoEnv" exact="null"/>
+      </actions>
+    </cue>
+    <cue name="Census" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'aic_actor_census'"/>
+          <event_ui_triggered screen="'ai_influence'" control="'aic_actor_census'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_actor_census'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$want" exact="if event.param == 'aic_actor_census' then '' + event.param2 else (if event.param3? and event.param3.$sec? then '' + event.param3.$sec else '')"/>
+        <set_value name="$rows" exact="''"/>
+        <set_value name="$n" exact="0"/>
+        <set_value name="$found" exact="0"/>
+        <set_value name="$caps" exact="''"/>
+        <set_value name="$nc" exact="0"/>
+        <set_value name="$odds" exact="''"/>
+        <set_value name="$acFight" exact="null"/>
+        <do_if value="$want != ''">
+          <find_sector name="$acSecs" space="player.galaxy" multiple="true"/>
+          <do_for_each name="$acS" in="$acSecs">
+            <do_if value="$found == 0 and $acS.knownname == $want">
+              <set_value name="$found" exact="1"/>
+              <find_station name="$acSts" space="$acS" multiple="true"/>
+              <do_for_each name="$acSt" in="$acSts">
+                <do_if value="$n lt 6 and $acSt.isoperational and $acSt.owner and $acSt.owner != faction.player and $acSt.owner != faction.xenon and $acSt.owner != faction.khaak">
+                  <set_value name="$acM" exact="@$acSt.controlentity.{controlpost.manager}"/>
+                  <do_if value="$acM and $acM.exists">
+                    <set_value name="$n" exact="$n + 1"/>
+                    <set_value name="$rows" exact="$rows + $acSt.owner.id + '~' + $acM.knownname + '~' + $acSt.idcode + '~' + $acSt.knownname + ';'"/>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+              <!-- build 989 / 1170: the captains of an AI realm's warships here (M, L, XL fighting ships with a pilot; never the player's,
+                   never Xenon or Kha'ak), at most 4 (plus class, hull%, shield% for Jev tactical emergence) -->
+              <find_ship name="$acShips" space="$acS" multiple="true"/>
+              <do_for_each name="$acSh" in="$acShips">
+                <do_if value="$nc lt 4 and $acSh.isoperational and not $acSh.iscommandeered and $acSh.owner and $acSh.owner != faction.player and $acSh.owner != faction.xenon and $acSh.owner != faction.khaak and not $acSh.isplayerowned and $acSh.primarypurpose == purpose.fight and ($acSh.isclass.ship_m or $acSh.isclass.ship_l or $acSh.isclass.ship_xl) and $acSh.pilot and $acSh.pilot.exists">
+                  <set_value name="$nc" exact="$nc + 1"/>
+                  <set_value name="$acCls" exact="if $acSh.isclass.ship_xl then 'XL' else (if $acSh.isclass.ship_l then 'L' else 'M')"/>
+                  <set_value name="$acHull" exact="if $acSh.hullpercentage? then ($acSh.hullpercentage)i else 100"/>
+                  <set_value name="$acShld" exact="if $acSh.shieldpercentage? then ($acSh.shieldpercentage)i else 0"/>
+                  <set_value name="$caps" exact="$caps + $acSh.owner.id + '~' + $acSh.pilot.knownname + '~' + $acSh.idcode + '~' + $acSh.knownname + '~' + $acCls + '~' + $acHull + '~' + $acShld + ';'"/>
+                  <!-- #278: THE ODDS as this captain can know them: warships on his own radar (his foes by the engine's own rule of who may
+                       attack whom; his realm's crewed warships with him, himself included), and, in a sector his realm owns, how many foes
+                       the whole sector holds. Read once per ask for the sector. With more than 300 warships there the count would be
+                       cut short and could call a full sector empty: then no odds are given. Read-only. -->
+                  <do_if value="$acFight == null">
+                    <find_ship name="$acFight" space="$acS" primarypurpose="purpose.fight" class="[class.ship_xl, class.ship_l, class.ship_m, class.ship_s]" checkoperational="true" multiple="true"/>
+                  </do_if>
+                  <set_value name="$oTN" exact="0"/>
+                  <set_value name="$oTB" exact="0"/>
+                  <set_value name="$oTP" exact="0"/>
+                  <set_value name="$oTE" exact="0"/>
+                  <set_value name="$oTD" exact="0"/>
+                  <set_value name="$oON" exact="0"/>
+                  <set_value name="$oOE" exact="$acSh.hull + $acSh.shield"/>
+                  <set_value name="$oOD" exact="$acSh.dps.all"/>
+                  <set_value name="$oSN" exact="0"/>
+                  <set_value name="$oNear" exact="-1m"/>
+                  <set_value name="$oSNear" exact="-1m"/>
+                  <do_for_each name="$acF" in="$acFight">
+                    <do_if value="$acFight.count gt 300">
+                      <break/>
+                    </do_if>
+                    <do_if value="$acF != $acSh and $acF.isoperational and not $acF.isunit and not $acF.ismasstraffic and not $acF.dock">
+                      <set_value name="$oKm" exact="$acSh.distanceto.{$acF}"/>
+                      <do_if value="$acF.mayattack.{$acSh} and $acSh.mayattack.{$acF}">
+                        <set_value name="$oSN" operation="add"/>
+                        <do_if value="$oSNear lt 0m or $oKm lt $oSNear">
+                          <set_value name="$oSNear" exact="$oKm"/>
+                        </do_if>
+                        <do_if value="$oKm le $acSh.maxradarrange and $acF.isradarvisible">
+                          <set_value name="$oTN" operation="add"/>
+                          <do_if value="$acF.isclass.ship_l or $acF.isclass.ship_xl">
+                            <set_value name="$oTB" operation="add"/>
+                          </do_if>
+                          <do_if value="$acF.isplayerowned">
+                            <set_value name="$oTP" operation="add"/>
+                          </do_if>
+                          <set_value name="$oTE" exact="$oTE + $acF.hull + $acF.shield"/>
+                          <set_value name="$oTD" exact="$oTD + $acF.dps.all"/>
+                          <do_if value="$oNear lt 0m or $oKm lt $oNear">
+                            <set_value name="$oNear" exact="$oKm"/>
+                          </do_if>
+                        </do_if>
+                      </do_if>
+                      <do_elseif value="$acF.owner == $acSh.owner and $acF.pilot and $oKm le $acSh.maxradarrange">
+                        <set_value name="$oON" operation="add"/>
+                        <set_value name="$oOE" exact="$oOE + $acF.hull + $acF.shield"/>
+                        <set_value name="$oOD" exact="$oOD + $acF.dps.all"/>
+                      </do_elseif>
+                    </do_if>
+                  </do_for_each>
+                  <do_if value="$acFight.count le 300">
+                    <set_value name="$odds" exact="$odds + $acSh.idcode + '~' + $oTN + '~' + $oTB + '~' + $oTP + '~' + ($oTE)i + '~' + ($oTD)i + '~' + $oON + '~' + ($oOE)i + '~' + ($oOD)i + '~' + (if $oNear ge 0m then ($oNear / 1km)i else -1) + '~' + (if $acS.owner == $acSh.owner then $oSN else -1) + '~' + (if $acS.owner == $acSh.owner and $oSNear ge 0m then ($oSNear / 1km)i else -1) + '~' + (if $acSh.pilot.seed? then $acSh.pilot.seed else '') + ';'"/>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+            </do_if>
+          </do_for_each>
+        </do_if>
+        <debug_text text="'AIC ACTOR CENSUS sec=' + $want + ' found=' + $found + ' managers=' + $n + ' captains=' + $nc" filter="general"/>
+        <raise_lua_event name="'AIChat.actor_census'" param="'sec=' + $want + '|found=' + $found + '|n=' + $n + '|rows=' + $rows + '|nc=' + $nc + '|caps=' + $caps + '|odds=' + $odds"/>
+      </actions>
+    </cue>
+    <!-- CLAUDE (Gemini offline) build 989, SPEC-EMERGENCE-1 E4 (#175): an AI realm's captain holds a post and fights for it. Lua
+         (verb ai_defend_post) names the ship, its realm and the sector; this cue finds that ship in that sector and orders it ONLY if
+         its own realm owns it (never a player ship, never one commandeered), with AiLive's own protect order (aggressive, a 20 km
+         radius, a time limit - the ship's default order resumes after). The receipt says what really happened. -->
+    <library name="Ai_defend_apply" purpose="run_actions">
+      <params>
+        <param name="key" default="''"/>
+        <param name="shipId" default="''"/>
+        <param name="fac" default="''"/>
+        <param name="secName" default="''"/>
+        <param name="dur" default="900"/>
+        <param name="act" default="'defend'"/>
+      </params>
+      <actions>
+        <set_value name="$why" exact="''"/>
+        <set_value name="$adSh" exact="null"/>
+        <set_value name="$adSec" exact="null"/>
+        <do_if value="$shipId == '' or $fac == '' or $secName == '' or $fac == 'player'">
+          <set_value name="$why" exact="'incomplete order'"/>
+        </do_if>
+        <do_else>
+          <find_sector name="$adSecs" space="player.galaxy" multiple="true"/>
+          <do_for_each name="$adS" in="$adSecs">
+            <do_if value="not $adSec and $adS.knownname == $secName">
+              <set_value name="$adSec" exact="$adS"/>
+            </do_if>
+          </do_for_each>
+          <do_if value="not $adSec">
+            <set_value name="$why" exact="'sector not found'"/>
+          </do_if>
+          <do_else>
+            <find_ship name="$adShips" space="$adSec" multiple="true"/>
+            <do_for_each name="$adC" in="$adShips">
+              <do_if value="not $adSh and $adC.idcode? and $adC.idcode == $shipId">
+                <set_value name="$adSh" exact="$adC"/>
+              </do_if>
+            </do_for_each>
+            <do_if value="not $adSh">
+              <set_value name="$why" exact="'ship no longer in the sector'"/>
+            </do_if>
+            <do_elseif value="$adSh.isplayerowned or $adSh.owner == faction.player or $adSh.owner.id != $fac">
+              <set_value name="$why" exact="'not a ship of that realm'"/>
+            </do_elseif>
+            <do_elseif value="$adSh.iscommandeered">
+              <!-- CLAUDE #214 (1155; 1154 witness BAA-145: operational, piloted, commandeered=1 - 49 of ~270 captain orders were refused
+                   this way): the realm's own war command already has the ship; the census no longer offers such captains -->
+              <set_value name="$why" exact="'the ship already has war orders from its realm'"/>
+            </do_elseif>
+            <do_elseif value="not $adSh.isoperational or not $adSh.pilot">
+              <set_value name="$why" exact="'the ship cannot take the order'"/>
+              <!-- CLAUDE #214 (1154; live 1153: CGA-018 and BAA-145 refused while Lua shows a pilot and full hull): name the clause -->
+              <debug_text text="'AIC AI ORDER unable ' + $shipId + ' operational=' + $adSh.isoperational + ' pilot=' + (if $adSh.pilot then 1 else 0) + ' assignedpilot=' + (if $adSh.assignedpilot then 1 else 0) + ' commandeered=' + $adSh.iscommandeered" filter="general"/>
+            </do_elseif>
+          </do_else>
+        </do_else>
+        <!-- CLAUDE #214 slice B (1143): act 'intercept' - the captain sends his own ship against the hostile ships in his
+             sector with vanilla's Attack order (nearest first, the rest as secondary targets). The player's own ships are never
+             named as targets; the ship's default order resumes when the order ends. 1145 (live 1144: "2 hostile farther off" -
+             the verb promises the nearest hostile in the sector, not within 40 km): no distance cap; a ship with no weapons
+             (vanilla maxcombatrange.all) is refused. -->
+        <set_value name="$aiFoes" exact="[]"/>
+        <set_value name="$aiBest" exact="null"/>
+        <set_value name="$aiBestD" exact="0m"/>
+        <do_if value="$why == '' and $act == 'intercept' and $adSh.maxcombatrange.all le 0">
+          <set_value name="$why" exact="'the ship has no weapons to fight with'"/>
+        </do_if>
+        <do_if value="$why == '' and $act == 'intercept'">
+          <find_ship name="$aiCands" space="$adSec" checkoperational="true" multiple="true"/>
+          <do_for_each name="$aiF" in="$aiCands">
+            <do_if value="$aiFoes.count lt 30 and $aiF != $adSh and not $aiF.isplayerowned and $aiF.ishostileto.{$adSh}">
+              <append_to_list name="$aiFoes" exact="$aiF"/>
+              <set_value name="$aiD" exact="$adSh.distanceto.{$aiF}"/>
+              <do_if value="$aiBest == null or $aiD lt $aiBestD">
+                <set_value name="$aiBest" exact="$aiF"/>
+                <set_value name="$aiBestD" exact="$aiD"/>
+              </do_if>
+            </do_if>
+          </do_for_each>
+          <do_if value="$aiBest == null">
+            <!-- 1144 (live 1143: two refusals in Segaris with nothing to check them by): say what the scan saw -->
+            <set_value name="$why" exact="'nothing hostile in the sector (' + $aiCands.count + ' ships seen)'"/>
+          </do_if>
+        </do_if>
+        <!-- CLAUDE #214 slice B (1144): act 'withdraw' - the captain pulls his own ship out through a gate of this sector to
+             a neighbouring sector his realm holds, else to one whose owner will not attack it (vanilla move.flee's test), and
+             it waits there for the order's time (vanilla MoveWait); its default order resumes after. No safe way out = refused. -->
+        <set_value name="$wDest" exact="null"/>
+        <set_value name="$wFall" exact="null"/>
+        <do_if value="$why == '' and $act == 'withdraw'">
+          <find_gate name="$wGates" space="$adSec" active="true" multiple="true"/>
+          <do_for_each name="$wG" in="$wGates">
+            <do_if value="$wG.destination and @$wG.destination.sector and $wG.destination.sector != $adSec">
+              <do_if value="not $wDest and $wG.destination.sector.owner == $adSh.owner">
+                <set_value name="$wDest" exact="$wG.destination"/>
+              </do_if>
+              <do_elseif value="not $wFall and not @$wG.destination.owner.mayattack.{$adSh}">
+                <set_value name="$wFall" exact="$wG.destination"/>
+              </do_elseif>
+            </do_if>
+          </do_for_each>
+          <do_if value="not $wDest and $wFall">
+            <set_value name="$wDest" exact="$wFall"/>
+          </do_if>
+          <do_if value="not $wDest">
+            <set_value name="$why" exact="'no safe way out'"/>
+          </do_if>
+        </do_if>
+        <!-- CLAUDE #214 (1156; live 1155: Fatimah Santiago withdrew GBW-555 14 min into her own hunt; the withdraw went in front, but the
+             hunt stayed queued behind it and would have flown the ship back in): a captain's new order replaces his previous one -
+             each order the mod gives an AI ship is kept in State.$aiOrders by ship and cancelled when the next one is given (1157,
+             live 1156: X4 refuses an order in a ship's own variable - "Failed to set component.$aicAiOrder to value order") -->
+        <do_if value="not @md.aic_actor_census.State.$aiOrders">
+          <set_value name="md.aic_actor_census.State.$aiOrders" exact="table[]"/>
+        </do_if>
+        <do_if value="$why == '' and @md.aic_actor_census.State.$aiOrders.{$adSh}">
+          <set_value name="$aiOld" exact="md.aic_actor_census.State.$aiOrders.{$adSh}"/>
+          <remove_value name="md.aic_actor_census.State.$aiOrders.{$adSh}"/>
+          <do_if value="@$aiOld.exists">
+            <do_if value="not @$aiOld.object.zone.isclass.highway">
+              <cancel_order order="$aiOld"/>
+            </do_if>
+            <do_else>
+              <run_actions ref="md.aic_order_priority.Order_cancel_when_clear"><param name="order" value="$aiOld"/></run_actions>
+            </do_else>
+            <debug_text text="'AIC AI ORDER replaced ' + $shipId + ' (' + $act + ' supersedes the previous order)'" filter="general"/>
+          </do_if>
+        </do_if>
+        <!-- finished orders and lost ships leave the record once it passes 100 entries -->
+        <do_if value="md.aic_actor_census.State.$aiOrders.keys.count gt 100">
+          <do_for_each name="$aiK" in="md.aic_actor_census.State.$aiOrders.keys.list">
+            <do_if value="not @md.aic_actor_census.State.$aiOrders.{$aiK}.exists">
+              <remove_value name="md.aic_actor_census.State.$aiOrders.{$aiK}"/>
+            </do_if>
+          </do_for_each>
+        </do_if>
+        <do_if value="$why == '' and $act == 'withdraw'">
+          <set_value name="$wSec" exact="$wDest.sector"/>
+          <!-- the exit gate's place in that sector; MoveWait (precise=false) finds a safe, varied spot around it itself -->
+          <create_position name="$wPos" space="$wSec" object="$wDest"/>
+          <create_order name="$aiNew" object="$adSh" id="'MoveWait'" immediate="true">
+            <param name="destination" value="[$wSec, $wPos]"/>
+            <param name="timeout" value="$dur * 1s"/>
+          </create_order>
+          <set_value name="md.aic_actor_census.State.$aiOrders.{$adSh}" exact="$aiNew"/>
+          <debug_text text="'AIC AI WITHDRAW ' + $fac + ' ' + $adSh.knownname + ' ' + $shipId + ' leaves ' + $secName + ' for ' + $wSec.knownname + ' key=' + $key" filter="general"/>
+          <raise_lua_event name="'AIChat.ai_order_receipt'" param="'key=' + $key + '|ok=1|act=withdraw|ship=' + $shipId + '|name=' + $adSh.knownname + '|sector=' + $secName + '|to=' + $wSec.knownname"/>
+        </do_if>
+        <do_elseif value="$why == '' and $act == 'intercept'">
+          <!-- CLAUDE #214 (1148; live 1147: GBW-555's queue was empty 30 s after its intercept): the order goes in front of the
+               ship's current one, and the log names the foe, the range and the queue so the engine's handling can be followed -->
+          <set_value name="$aiDist" exact="($adSh.distanceto.{$aiBest} / 1km)i"/>
+          <!-- CLAUDE #214 (1153; 1152 dev trace: OMY-922 closed 47 -> 16 km on the move, then vanilla's capital steering dropped the
+               Attack at once - "disengaging from target out of sight" - the raider had moved on beyond its sensors; 1151: GHA-267's
+               Attack at 79 km ended the same way after ~55 s, and with a primary target set vanilla never looks at the secondaries).
+               A ship fights what it can see: a foe within 15 km gets the Attack; a farther one is hunted - the ship goes to where the
+               hostiles are on its realm's protect order (engage on sight, 20 km, 15 min), fights whatever it finds, then resumes. -->
+          <set_value name="$aiClose" exact="0"/>
+          <do_if value="$aiDist le 15 or not $aiBest.sector">
+            <create_order name="$aiNew" object="$adSh" id="'Attack'" immediate="true">
+              <param name="primarytarget" value="$aiBest"/>
+              <param name="secondarytargets" value="$aiFoes"/>
+              <param name="pursuetargets" value="false"/>
+              <!-- CLAUDE #214 (1149): without pursuit a target beyond pursuedistance (default: radar range) is dropped at once -->
+              <param name="pursuedistance" value="$adSh.distanceto.{$aiBest} + 10km"/>
+              <param name="allowothertargets" value="true"/>
+              <!-- CLAUDE #214 (1151): with the dev toolkit ON vanilla prints its own reasoning (why it drops a target); OFF by default -->
+              <param name="debugchance" value="if @player.entity.$aicDevOn == 1 then 100 else 0"/>
+            </create_order>
+            <set_value name="md.aic_actor_census.State.$aiOrders.{$adSh}" exact="$aiNew"/>
+          </do_if>
+          <do_else>
+            <create_position name="$aiPos" space="$aiBest.sector" object="$aiBest"/>
+            <create_order name="$aiNew" object="$adSh" id="'AICOpordProtect'" immediate="true">
+              <param name="destination" value="[$aiBest.sector, $aiPos]"/>
+              <param name="opordradius" value="20000"/>
+              <param name="aggressive" value="true"/>
+              <param name="leasetag" value="'ai:' + $key"/>
+              <param name="timeout" value="900s"/>
+            </create_order>
+            <set_value name="md.aic_actor_census.State.$aiOrders.{$adSh}" exact="$aiNew"/>
+            <set_value name="$aiClose" exact="1"/>
+          </do_else>
+          <debug_text text="'AIC AI INTERCEPT ' + $fac + ' ' + $adSh.knownname + ' ' + $shipId + ' attacks ' + $aiBest.knownname + ' (' + $aiFoes.count + ' hostile) in ' + $secName + ' key=' + $key + ' foe=' + $aiBest.idcode + ' km=' + $aiDist + ' close=' + $aiClose + ' queue=' + $adSh.orders.count" filter="general"/>
+          <raise_lua_event name="'AIChat.ai_order_receipt'" param="'key=' + $key + '|ok=1|act=intercept|ship=' + $shipId + '|name=' + $adSh.knownname + '|sector=' + $secName + '|foe=' + $aiBest.knownname + '|n=' + $aiFoes.count"/>
+        </do_elseif>
+        <do_elseif value="$why == ''">
+          <create_position name="$adAnchor" space="$adSec" object="$adSh"/>
+          <create_order name="$aiNew" object="$adSh" id="'AICOpordProtect'">
+            <param name="destination" value="[$adSec, $adAnchor]"/>
+            <param name="opordradius" value="20000"/>
+            <param name="aggressive" value="true"/>
+            <param name="leasetag" value="'ai:' + $key"/>
+            <param name="timeout" value="$dur * 1s"/>
+          </create_order>
+          <set_value name="md.aic_actor_census.State.$aiOrders.{$adSh}" exact="$aiNew"/>
+          <debug_text text="'AIC AI DEFEND ' + $fac + ' ' + $adSh.knownname + ' ' + $shipId + ' holds ' + $secName + ' for ' + $dur + ' s key=' + $key" filter="general"/>
+          <raise_lua_event name="'AIChat.ai_order_receipt'" param="'key=' + $key + '|ok=1|ship=' + $shipId + '|name=' + $adSh.knownname + '|sector=' + $secName"/>
+        </do_elseif>
+        <do_else>
+          <debug_text text="'AIC AI ' + (if $act == 'intercept' then 'INTERCEPT' else (if $act == 'withdraw' then 'WITHDRAW' else 'DEFEND')) + ' refused ' + $fac + ' ' + $shipId + ' in ' + $secName + ': ' + $why" filter="general"/>
+          <raise_lua_event name="'AIChat.ai_order_receipt'" param="'key=' + $key + '|ok=0|ship=' + $shipId + '|why=' + $why"/>
+        </do_else>
+      </actions>
+    </library>
+    <cue name="Ai_defend" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'aic_ai_order'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_ai_order'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$key" exact="if event.param3? and event.param3.$key? then '' + event.param3.$key else ''"/>
+        <set_value name="$shipId" exact="if event.param3? and event.param3.$ship? then '' + event.param3.$ship else ''"/>
+        <set_value name="$fac" exact="if event.param3? and event.param3.$fac? then '' + event.param3.$fac else ''"/>
+        <set_value name="$secName" exact="if event.param3? and event.param3.$sec? then '' + event.param3.$sec else ''"/>
+        <set_value name="$dur" exact="900"/>
+        <do_if value="event.param3? and event.param3.$dur?">
+          <set_value name="$dur" exact="[[(event.param3.$dur)i, 300].max, 1800].min"/>
+        </do_if>
+        <run_actions ref="Ai_defend_apply">
+          <param name="key" value="$key"/>
+          <param name="shipId" value="$shipId"/>
+          <param name="fac" value="$fac"/>
+          <param name="secName" value="$secName"/>
+          <param name="dur" value="$dur"/>
+        </run_actions>
+      </actions>
+    </cue>
+    <!-- GEMINI REA70-ENVELOPE-1 (#208): 2-arg FIFO cues for ai_defend_post. -->
+    <!-- CLAUDE #214 slice B (1143): screen aic_ao_kx opens the same envelope for act 'intercept' (one cue, no new listener) -->
+    <cue name="Ai_defend_key" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'aic_ao_key'"/>
+          <event_ui_triggered screen="'aic_ao_kx'"/>
+          <event_ui_triggered screen="'aic_ao_kw'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="md.aic_actor_census.State.$aoEnv" exact="table[$key = '' + event.param2, $act = if event.param == 'aic_ao_kx' then 'intercept' else (if event.param == 'aic_ao_kw' then 'withdraw' else 'defend')]"/>
+      </actions>
+    </cue>
+    <cue name="Ai_defend_ship" instantiate="true" namespace="this">
+      <conditions><event_ui_triggered screen="'aic_ao_ship'"/></conditions>
+      <actions>
+        <do_if value="md.aic_actor_census.State.$aoEnv?"><set_value name="md.aic_actor_census.State.$aoEnv.$ship" exact="'' + event.param2"/></do_if>
+      </actions>
+    </cue>
+    <cue name="Ai_defend_fac" instantiate="true" namespace="this">
+      <conditions><event_ui_triggered screen="'aic_ao_fac'"/></conditions>
+      <actions>
+        <do_if value="md.aic_actor_census.State.$aoEnv?"><set_value name="md.aic_actor_census.State.$aoEnv.$fac" exact="'' + event.param2"/></do_if>
+      </actions>
+    </cue>
+    <cue name="Ai_defend_sec" instantiate="true" namespace="this">
+      <conditions><event_ui_triggered screen="'aic_ao_sec'"/></conditions>
+      <actions>
+        <do_if value="md.aic_actor_census.State.$aoEnv?">
+          <set_value name="$aoP" exact="md.aic_actor_census.State.$aoEnv"/>
+          <remove_value name="md.aic_actor_census.State.$aoEnv"/>
+          <run_actions ref="Ai_defend_apply">
+            <param name="key" value="if $aoP.$key? then $aoP.$key else ''"/>
+            <param name="shipId" value="if $aoP.$ship? then $aoP.$ship else ''"/>
+            <param name="fac" value="if $aoP.$fac? then $aoP.$fac else ''"/>
+            <param name="secName" value="'' + event.param2"/>
+            <param name="dur" value="900"/>
+            <param name="act" value="if $aoP.$act? then $aoP.$act else 'defend'"/>
+          </run_actions>
+        </do_if>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

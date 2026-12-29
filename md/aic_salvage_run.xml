@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_salvage_run" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- CLAUDE build 1207, SPEC-EMERGENCE-1 (#175): after a fight nearby, the captain of a tug or a scrapper of the player's goes for the
+       wrecks on their own. Lua (aic_verbs.lua, order_salvage_run) names the ship and the sector; this script finds a REAL wreck there
+       that this ship can take (the tests of vanilla aiscripts/order.salvage.radius.xml) and gives the vanilla order SalvageInRadius on
+       that spot. A ship that has any order, or was given one by the player in the last half hour, is left alone. The engine does the
+       work and brings the scrap in: nothing is added to a hold here. -->
+  <cues>
+    <cue name="Salvage" instantiate="true" namespace="this">
+      <conditions>
+        <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_salvage_run'"/>
+      </conditions>
+      <actions>
+        <set_value name="$key" exact="event.param3.$key"/>
+        <set_value name="$shipId" exact="event.param3.$ship"/>
+        <set_value name="$place" exact="event.param3.$place"/>
+        <set_value name="$why" exact="''"/>
+        <set_value name="$srShip" exact="null"/>
+        <set_value name="$srSec" exact="null"/>
+        <set_value name="$srWreck" exact="null"/>
+        <find_ship_by_true_owner name="$srAll" faction="faction.player" space="player.galaxy" checkoperational="true" multiple="true"/>
+        <do_for_each name="$srS" in="$srAll">
+          <do_if value="$srS.idcode? and $srS.idcode == $shipId">
+            <set_value name="$srShip" exact="$srS"/>
+            <break/>
+          </do_if>
+        </do_for_each>
+        <find_sector name="$srSecs" space="player.galaxy" multiple="true"/>
+        <do_for_each name="$srC" in="$srSecs">
+          <do_if value="$srC.isknown and $srC.knownname == $place">
+            <set_value name="$srSec" exact="$srC"/>
+            <break/>
+          </do_if>
+        </do_for_each>
+        <do_if value="not $srShip">
+          <set_value name="$why" exact="'the ship was not found'"/>
+        </do_if>
+        <do_elseif value="not $srSec">
+          <set_value name="$why" exact="'that sector is not on the map'"/>
+        </do_elseif>
+        <do_elseif value="$srShip.type != shiptype.tug and $srShip.type != shiptype.compactor">
+          <set_value name="$why" exact="'the ship cannot take wrecks'"/>
+        </do_elseif>
+        <do_elseif value="$srShip.order and not ($srShip.order.id == 'Wait' and $srShip.order == $srShip.defaultorder)">
+          <set_value name="$why" exact="'the ship is under orders'"/>
+        </do_elseif>
+        <do_elseif value="md.ai_influence_combat.State.$PlayerTasked? and md.ai_influence_combat.State.$PlayerTasked.{$srShip}? and player.age lt md.ai_influence_combat.State.$PlayerTasked.{$srShip} + 30min">
+          <set_value name="$why" exact="'the Commander gave the ship an order a short while ago'"/>
+        </do_elseif>
+        <do_else>
+          <!-- 1209: a sector is hundreds of km wide; only enemies near the wreck keep the ship away from it -->
+          <find_ship name="$srAll" space="$srSec" primarypurpose="purpose.fight" checkoperational="true" multiple="true"/>
+          <set_value name="$srFoes" exact="[]"/>
+          <do_for_each name="$srF" in="$srAll">
+            <do_if value="$srF.owner and $srF.ishostileto.{faction.player}">
+              <append_to_list name="$srFoes" exact="$srF"/>
+            </do_if>
+          </do_for_each>
+          <set_value name="$srGuarded" exact="0"/>
+          <do_if value="$srShip.type == shiptype.tug">
+            <find_object name="$srW" space="$srSec" canbetowed="true" checkoperational="false" knownto="faction.player" multiple="true"/>
+          </do_if>
+          <do_else>
+            <find_object name="$srW" space="$srSec" canbedismantled="true" checkoperational="false" knownto="faction.player" multiple="true"/>
+          </do_else>
+          <do_for_each name="$srO" in="$srW">
+            <do_if value="$srO.exists and not @$srO.tugship and not @$srO.dismantlingobject and not @$srO.salvageclaimants.count and @$srO.recyclingwares.remaining.count">
+              <set_value name="$srBad" exact="0"/>
+              <do_for_each name="$srF" in="$srFoes">
+                <do_if value="$srF.distanceto.{$srO} lt 40km">
+                  <set_value name="$srBad" exact="$srBad + 1"/>
+                </do_if>
+              </do_for_each>
+              <do_if value="$srBad lt 3">
+                <set_value name="$srWreck" exact="$srO"/>
+                <break/>
+              </do_if>
+              <set_value name="$srGuarded" exact="$srGuarded + 1"/>
+              <do_if value="$srGuarded ge 12">
+                <break/>
+              </do_if>
+            </do_if>
+          </do_for_each>
+          <do_if value="not $srWreck">
+            <set_value name="$why" exact="if $srGuarded gt 0 then 'enemies are still near the wreck' else 'no wreck there the ship can take'"/>
+          </do_if>
+          <do_else>
+            <create_position name="$srPos" space="$srSec" object="$srWreck"/>
+            <create_order name="$srOrd" object="$srShip" id="'SalvageInRadius'">
+              <param name="destination" value="[$srSec, $srPos]"/>
+              <param name="radius" value="10km"/>
+            </create_order>
+            <do_if value="not $srOrd or not $srOrd.exists or $srShip.orders.indexof.{$srOrd} == 0">
+              <set_value name="$why" exact="'the ship did not take the order'"/>
+            </do_if>
+            <do_else>
+              <show_notification text="$srShip.knownname + ' (' + $srShip.idcode + ') goes to salvage a wreck in ' + $srSec.knownname"/>
+            </do_else>
+          </do_else>
+        </do_else>
+        <debug_text text="'AIC SALVAGE RUN ' + $shipId + ' place=' + $place + ' -> ' + (if $why == '' then ('order given, wreck ' + $srWreck.knownname) else ('REFUSED - ' + $why))" filter="general"/>
+        <raise_lua_event name="'AIChat.salvage_run_done'" param="'key=' + $key + '|ok=' + (if $why == '' then 1 else 0) + '|ship=' + $shipId + '|to=' + $place + '|why=' + $why"/>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

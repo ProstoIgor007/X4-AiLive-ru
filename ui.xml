@@ -1,0 +1,307 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<addon name="ai_influence" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../ui/core/addon.xsd">
+  <environment type="menus">
+    <file name="ui/addons/ai_influence_chat/aic_health.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_http.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_cardcodec.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_uix.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_llmread.lua" /> <!-- CLAUDE LLM-READ-1: shared reader of a model's short decision -->
+    <file name="ui/addons/ai_influence_chat/aic_dicepolicy.lua" /> <!-- CODEX DEC105: existing dice policy; before settings -->
+    <!-- GEMINI #161 Slice 2 -->
+    <file name="ui/addons/ai_influence_chat/aic_constitution.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_standing.lua" />
+    <!-- /GEMINI #161 Slice 2 -->
+    <file name="ui/addons/ai_influence_chat/aic_build.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_memkeep.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_spycraft.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_spydecide.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_utf8.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_memory.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_storeguard.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_journal.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_phrase.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_rank.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_law_data.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_law.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_law_ui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_orders.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_formation.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_reports.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_receipt.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_confidence.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_operations.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_history.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_tracker.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_seen.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_world.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_governor.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_gov_data.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_offices.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_shipbuild.lua" /> <!-- GEMINI GOV-COMMISSION-1 -->
+    <file name="ui/addons/ai_influence_chat/aic_plaintext.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_truthclass.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_compiler.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_providers.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_mode_plans.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_mode_news.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_mode_auto.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_situation.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_replygate.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_clearance.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_clearreview.lua" /> <!-- CODEX CL3 -->
+    <!-- CODEX DEC80: saved office owner, followed by its real controller/projection. -->
+    <file name="ui/addons/ai_influence_chat/aic_directorate.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_directorate_view.lua" /> <!-- CODEX DEC80 real recorded desks/controller -->
+    <file name="ui/addons/ai_influence_chat/aic_newstravel.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_contracts.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_recall.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_transitions.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_honours.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_corps.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_milreq.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_aid.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_ccir.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_remotecomm.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_confirm.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_mandate.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_aiespionage.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_ci.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_facforce.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_clarify.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_warneed.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_strategy.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_sector_roles.lua" /> <!-- GEMINI SECTOR-ROLES-1 -->
+    <file name="ui/addons/ai_influence_chat/aic_bluffcall.lua"/>
+    <file name="ui/addons/ai_influence_chat/aic_influence.lua" />
+    <!-- GEMINI SPEC-EMERGENCE-1 E2 (#175): unified world-event bus after influence/strategy, before claims/ledgers -->
+    <file name="ui/addons/ai_influence_chat/aic_eventbus.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_claims.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_voice.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_conditions.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_doctrine.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_temper.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_gossip.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_rumours.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_patronage.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_peacepay.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_govfit.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_govseat.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_civcommission.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_patchnotes.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_whatsnew.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_crewswap.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_intent.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_storylines.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_storylines_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_proclaim.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_proclaim_card.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_petitions.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_exam.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_school.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_school_course.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_battle.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_exam_battle.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_school_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_school_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_raw.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_moments.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_rivals.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_roe.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_mentor.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_inherit.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_appoint.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_exercise.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_knowledge.lua" />
+    <!-- CODEX SPEC754 shared undertaking owner and existing-action observer. -->
+    <file name="ui/addons/ai_influence_chat/aic_undertakings.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_undertaking_ai.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_service.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_treasury.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_tribute.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_reward.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_reinf.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_negotiate.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_vet.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_battles.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_track.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_table.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_negsign.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_chan.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_hubframe.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_menu.lua" />
+    <!-- per-lane manifest: Codex's settings rows, read by aic_hub.lua -->
+    <file name="ui/addons/ai_influence_chat/aic_rows_codex.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_hub.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_toplevel.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_keys.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_corps_ui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_corps_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_corps_voice.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_career.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_corps_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_fleet_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_fleet_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_campaigns_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_campaigns_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_influence_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_influence_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_dossier_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_dossier_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_intel_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_intel_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_government_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_offices_refui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_erase.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_government_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_world_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_setup_ui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_guide.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_guide_ui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_market.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_people_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_lossfile.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_directorate_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_power_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_power_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_sworn_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_owe_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_pressure_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_trade_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_settings_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_settings_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_offices_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_offices_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_doctrine_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_doctrine_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_ranks_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_debug_board.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_debug_boardui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_truth_ui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_hudnotices.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_callcard.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_hudstrip.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_comm.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_sheet.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_hire.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_ledger.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_supply.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_addon.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_bulletin.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_lossarc.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_bypass.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_reachout.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_errand.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_ground.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_force.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_cargodrones.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_assoc.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_estates.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_people.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_diplo.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_power.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_account.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_upkeep.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_purse.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_upkeep_ui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_courier.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_whereabouts.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_mia.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_search.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_reportcomms.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_envoy.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_treaty.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_treaty_ui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_econ.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_loans.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_sa.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_personnel.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_fronts.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_war_ledger.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_workforce.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_tradewar.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_business.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_profit.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_steward.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_inspect.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_laws.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_traffic.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_encounters.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_harms.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_surrender.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_carrier.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_recon_payoff.lua" />
+    <!-- CLAUDE INBOX-1: AiLive's own inbox (store + listener) and the hub's INBOX tab -->
+    <file name="ui/addons/ai_influence_chat/aic_inbox.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_inbox_boardui.lua" />
+    <!-- CLAUDE LOGTABS-1 (#211): AiLive's own tabs in X4's Logbook, read from the inbox store -->
+    <file name="ui/addons/ai_influence_chat/aic_logtabs.lua" />
+    <!-- CLAUDE SIMPLE-UI-1: the Simplified interface (TODAY) - a view over the Classic stores -->
+    <file name="ui/addons/ai_influence_chat/aic_simple_ui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_budget.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_local.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_layers.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_ordersstep.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_retrieve.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_personal.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_autobio.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_diagnose.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_press_data.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_press_ui.lua" />
+    <!-- CODEX command-priority projection, before settings hydration. -->
+    <file name="ui/addons/ai_influence_chat/aic_order_priority.lua" />
+    <!-- CODEX F7: backend before its settings bindings. -->
+    <file name="ui/addons/ai_influence_chat/aic_officer_calls.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_safepass.lua" />
+    <!-- GEMINI SPEC-BLUEPRINT-THEFT-1 S1: industrial espionage backend before settings bindings. -->
+    <file name="ui/addons/ai_influence_chat/aic_blueprint.lua" />
+    <!-- GEMINI SPEC-SABOTAGE-1 S0: station control-panel engine-proof dev probe (/panels, /hackpanel). -->
+    <!-- GEMINI SPEC-COALITION-1 S0 (#173): power index, per-observer perceived threat & debug readout. -->
+    <file name="ui/addons/ai_influence_chat/aic_coalition.lua" />
+    <!-- GEMINI SPEC-COALITION-1 S1+S2 (#173): coalition wave state machine (murmurs, grievance, entente, ebb) & dossier/envoy getters. -->
+    <file name="ui/addons/ai_influence_chat/aic_coalition_wave.lua" />
+    <!-- GEMINI SPEC-ARTOFWAR-1 S2 (#174): five-factor pre-war assessment & doctrine weights. -->
+    <file name="ui/addons/ai_influence_chat/aic_artofwar.lua" />
+    <!-- GEMINI SPEC-EMERGENCE-1 E3-E5 (#175): shared verb registry, living world decisions, and multi-step faction operations -->
+    <file name="ui/addons/ai_influence_chat/aic_verbs.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_emergence.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_opord_ops.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_escort.lua" />
+    <!-- CLAUDE #214 slice A: the player hears of AI actors' acts (a hail nearby, the news far away) -->
+    <file name="ui/addons/ai_influence_chat/aic_emergence_voice.lua" />
+    <!-- GEMINI SPEC-P2-API-2: Player2 v0.10.97 transport helpers before telemetry, Jev and Codex settings -->
+    <file name="ui/addons/ai_influence_chat/aic_p2.lua" />
+    <!-- per-lane manifest: Codex's settings bindings, read by aic_tune.lua -->
+    <file name="ui/addons/ai_influence_chat/aic_telemetry.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_promise.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_jev.lua" />
+    <!-- GEMINI #196 SPEC-TXLOG-1: AiLive payment details inside vanilla Transaction Log -->
+    <file name="ui/addons/ai_influence_chat/aic_txlog.lua" />
+    <!-- GEMINI #193 SPEC-SURVEY-BROKER-1: negotiable resource survey packets and derelict hull leads -->
+    <file name="ui/addons/ai_influence_chat/aic_survey.lua" />
+    <!-- CLAUDE COMPANION-1 #261 SPEC-SHIPMATES-1: who serves aboard and in the wing -->
+    <file name="ui/addons/ai_influence_chat/aic_shipmates.lua" />
+    <!-- CLAUDE COMPANION-1 #263 SPEC-BOND-DEEDS-1 -->
+    <file name="ui/addons/ai_influence_chat/aic_deeds.lua" />
+    <!-- CLAUDE MEMORY-KEEP-1 (#271): what you two share always comes along (aic_providers.lua facts step) -->
+    <file name="ui/addons/ai_influence_chat/aic_bondcore.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_memwords.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_companion.lua" />
+    <!-- CLAUDE MEMORY-QUALITY-1 (#272) slice 3: reports are briefed as duty, apart from what they remember of you -->
+    <file name="ui/addons/ai_influence_chat/aic_dutylog.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_past.lua" />
+    <!-- CLAUDE SPEC-ROMANCE-1 (#274): court and marry one of your people, asked in conversation -->
+    <file name="ui/addons/ai_influence_chat/aic_romance.lua" />
+    <!-- CLAUDE SPEC-PRIVATE-1 (#274): a private conversation on the player's own model, off by default -->
+    <file name="ui/addons/ai_influence_chat/aic_private.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_private_ui.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_tune_codex.lua" />
+    <!-- RU localization: the language prompt is a setting of its own (SETTINGS > OTHER > PROMPTS) -->
+    <file name="ui/addons/ai_influence_chat/aic_langprompt.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_tune.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_perf.lua" />
+    <!-- RU localization: dictionary first, then the widget hook that shows its Russian text -->
+    <file name="ui/addons/ai_influence_chat/aic_ru_dict.lua" />
+    <file name="ui/addons/ai_influence_chat/aic_ru.lua" />
+  </environment>
+</addon>

@@ -1,0 +1,601 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_playbook" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <cues>
+    <cue name="State" namespace="this">
+      <actions>
+        <do_if value="not $Active?"><set_value name="$Active" exact="table[]"/></do_if>
+        <do_if value="not $Armed?"><set_value name="$Armed" exact="table[]"/></do_if>
+        <do_if value="not $LastNonce?"><set_value name="$LastNonce" exact="table[]"/></do_if>
+        <do_if value="not $Watched?">
+          <create_group groupname="$Watched"/>
+          <do_for_each name="$tracked" in="$Armed.keys.list">
+            <do_if value="$tracked.exists"><add_to_group groupname="$Watched" object="$tracked"/></do_if>
+          </do_for_each>
+          <do_for_each name="$tracked" in="$Active.keys.list">
+            <do_if value="$tracked.exists"><add_to_group groupname="$Watched" object="$tracked"/></do_if>
+          </do_for_each>
+        </do_if>
+      </actions>
+      <cues>
+        <cue name="Withdrawal_order_finished" instantiate="true">
+          <conditions><event_object_order_finished group="State.$Watched"/></conditions>
+          <actions>
+            <run_actions ref="md.aic_playbook.Withdrawal_observe">
+              <param name="ship" value="event.object"/><param name="ended" value="event.param"/><param name="finished" value="true"/>
+            </run_actions>
+          </actions>
+        </cue>
+        <!-- #188 FORGE-OVERRIDE-1: only permanent removal ends the watched retreat/dock handle (vanilla md/factionsubgoal_recon.xml:638-639). -->
+        <cue name="Withdrawal_order_cancelled" instantiate="true">
+          <conditions>
+            <event_object_order_cancelled group="State.$Watched" immediate="true"/>
+            <check_value value="not @event.param.exists"/>   <!-- CLAUDE integration #188: guarded read, as the other guards -->
+          </conditions>
+          <actions>
+            <run_actions ref="md.aic_playbook.Withdrawal_observe">
+              <param name="ship" value="event.object"/><param name="ended" value="event.param"/><param name="finished" value="false"/>
+            </run_actions>
+          </actions>
+        </cue>
+        <cue name="Withdrawal_hit" instantiate="true">
+          <conditions><event_object_attacked group="State.$Watched"/></conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1 and md.ai_influence_chat.Chat_boot.$perfListenCounts?">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfListenCounts.$Withdrawal_hit" exact="(if md.ai_influence_chat.Chat_boot.$perfListenCounts.$Withdrawal_hit? then md.ai_influence_chat.Chat_boot.$perfListenCounts.$Withdrawal_hit else 0) + 1"/>
+            </do_if>
+            <run_actions ref="md.aic_playbook.Withdrawal_on_hit"><param name="ship" value="event.object"/><param name="attacker" value="event.param"/></run_actions>
+          </actions>
+        </cue>
+        <cue name="Withdrawal_tick" namespace="this">
+          <conditions>
+            <check_any>
+              <event_cue_signalled/>
+              <event_game_loaded/>
+            </check_any>
+          </conditions>
+          <delay exact="5s"/>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfOn == 1">
+              <debug_text text="'AIC PERF CUE Withdrawal_tick fired'" filter="general"/>
+            </do_if>
+            <do_for_each name="$tracked" in="State.$Active.keys.list">
+              <run_actions ref="md.aic_playbook.Withdrawal_observe"><param name="ship" value="$tracked"/></run_actions>
+            </do_for_each>
+            <do_for_each name="$tracked" in="State.$Armed.keys.list">
+              <run_actions ref="md.aic_playbook.Withdrawal_arm_current" result="$ready"><param name="armed" value="State.$Armed.{$tracked}"/></run_actions>
+              <do_if value="not $ready">
+                <run_actions ref="md.aic_playbook.Withdrawal_disarm"><param name="ship" value="$tracked"/><param name="state" value="'cancelled'"/></run_actions>
+              </do_if>
+            </do_for_each>
+            <reset_cue cue="Withdrawal_tick"/>
+            <do_if value="(State.$Active? and State.$Active.keys.count gt 0) or (State.$Armed? and State.$Armed.keys.count gt 0)">
+              <signal_cue cue="Withdrawal_tick_rearm"/>
+            </do_if>
+          </actions>
+        </cue>
+        <cue name="Withdrawal_tick_rearm" instantiate="true" namespace="this">
+          <conditions><event_cue_signalled/></conditions>
+          <actions>
+            <reset_cue cue="Withdrawal_tick"/>
+            <signal_cue cue="Withdrawal_tick" check="false"/>
+          </actions>
+        </cue>
+        <cue name="Playbook_listeners_bisect" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_perf_listeners'"/>
+          </conditions>
+          <actions>
+            <do_if value="event.param2 == 'detach'">
+              <do_if value="not State.$WatchedStash?">
+                <create_group groupname="State.$WatchedStash"/>
+              </do_if>
+              <do_if value="State.$Watched? and State.$Watched.count gt 0">
+                <add_to_group groupname="State.$WatchedStash" group="State.$Watched"/>
+                <clear_group group="State.$Watched"/>
+              </do_if>
+              <do_if value="Withdrawal_hit.state != cuestate.cancelled and Withdrawal_hit.state != cuestate.disabled">
+                <cancel_cue cue="Withdrawal_hit"/>
+              </do_if>
+            </do_if>
+            <do_elseif value="event.param2 == 'restore'">
+              <do_if value="State.$WatchedStash? and State.$WatchedStash.count gt 0">
+                <do_if value="not State.$Watched?">
+                  <create_group groupname="State.$Watched"/>
+                </do_if>
+                <add_to_group groupname="State.$Watched" group="State.$WatchedStash"/>
+                <clear_group group="State.$WatchedStash"/>
+              </do_if>
+              <do_if value="Withdrawal_hit.state == cuestate.cancelled">
+                <reset_cue cue="Withdrawal_hit"/>
+              </do_if>
+            </do_elseif>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+    <!-- The first proof admits one withdrawal for the current conversation ship. A Flee end is
+         an opportunity to issue the docking order. Counts and receipts follow the native result. -->
+    <cue name="Withdrawal_request" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'playbook_request'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'playbook_request'"/></check_any></conditions>
+      <actions>
+        <run_actions ref="md.aic_playbook.Withdrawal_admit"><param name="request" value="event.param3"/></run_actions>
+      </actions>
+    </cue>
+
+    <library name="Withdrawal_receipt" purpose="run_actions">
+      <params><param name="nonce"/><param name="state"/><param name="reason"/></params>
+      <actions>
+        <do_if value="$nonce">
+          <raise_lua_event name="'AIChat.playbook_step'" param="'nonce=' + $nonce + '|step=1|state=' + $state + '|reason=' + $reason"/>
+        </do_if>
+      </actions>
+    </library>
+
+    <library name="Withdrawal_admit" purpose="run_actions">
+      <params><param name="request"/></params>
+      <actions>
+        <do_if value="not $request or not $request.$nonce? or not (typeof $request.$nonce).isnumeric
+          or $request.$nonce le 0 or $request.$nonce != ($request.$nonce)i">
+          <return/>
+        </do_if>
+        <set_value name="$nonce" exact="$request.$nonce"/>
+        <set_value name="$shipCode" exact="@$request.$ship"/>
+        <!-- The wheel keeps current_npc after close. Only chatOn grants a live conversation. -->
+        <set_value name="$speaker" exact="@md.ai_influence_conversation.State.$current_npc"/>
+        <set_value name="$chat" exact="@md.ai_influence_conversation.State.$chatOn"/>
+        <set_value name="$ship" exact="@$speaker.ship"/>
+        <set_value name="$reason" exact="''"/>
+        <do_if value="not $chat or $chat != $speaker or not @$speaker.exists
+          or not (typeof $shipCode).isstring or $shipCode == '' or not $ship or not @$ship.exists
+          or not @$ship.isplayerowned or $shipCode != @$ship.idcode">
+          <set_value name="$reason" exact="'conversation_ship'"/>
+        </do_if>
+        <!-- The latest armed nonce survives cancellation and a save/load. -->
+        <do_elseif value="State.$LastNonce.{$ship}? and $nonce le State.$LastNonce.{$ship}"><return/></do_elseif>
+        <do_elseif value="(md.ai_influence_backend.Toggles.$playbook? and md.ai_influence_backend.Toggles.$playbook != 1)">
+          <set_value name="$reason" exact="'plan_review'"/>
+        </do_elseif>
+        <do_elseif value="State.$Armed.{$ship}? or State.$Active.{$ship}?">
+          <set_value name="$reason" exact="'already_armed'"/>
+        </do_elseif>
+        <do_elseif value="not $request.$steps? or @$request.$steps.count != 1 or not $request.$steps.{1}?">
+          <set_value name="$reason" exact="'invalid_recipe'"/>
+        </do_elseif>
+        <do_else>
+          <set_value name="$step" exact="$request.$steps.{1}"/>
+          <do_if value="@$step.$kind != 'withdraw' or not $step.$station? or not (typeof $step.$station).isstring or $step.$station == ''
+            or not $step.$shields? or not (typeof $step.$shields).isnumeric or $step.$shields != ($step.$shields)i or $step.$shields lt 1 or $step.$shields gt 99">
+            <set_value name="$reason" exact="'invalid_recipe'"/>
+          </do_if>
+          <do_else>
+            <find_station name="$stations" space="player.galaxy" knownto="faction.player" multiple="true"/>
+            <set_value name="$station" exact="null"/>
+            <do_for_each name="$candidate" in="$stations">
+              <do_if value="$candidate.idcode == $step.$station">
+                <set_value name="$station" exact="$candidate"/><break/>
+              </do_if>
+            </do_for_each>
+            <do_if value="not $station"><set_value name="$reason" exact="'unknown_station'"/></do_if>
+            <do_else>
+              <run_actions ref="md.aic_playbook.Withdrawal_arm" result="$armed">
+                <param name="ship" value="$ship"/><param name="station" value="$station"/><param name="floor" value="$step.$shields"/>
+                <param name="nonce" value="$nonce"/>
+              </run_actions>
+              <do_if value="$armed">
+                <set_value name="State.$LastNonce.{$ship}" exact="$nonce"/>
+                <run_actions ref="md.aic_playbook.Withdrawal_receipt">
+                  <param name="nonce" value="$nonce"/><param name="state" value="'running'"/><param name="reason" value="'awaiting_hostile_hit'"/>
+                </run_actions>
+                <return/>
+              </do_if>
+              <set_value name="$reason" exact="'withdrawal_unavailable'"/>
+            </do_else>
+          </do_else>
+        </do_else>
+        <run_actions ref="md.aic_playbook.Withdrawal_receipt">
+          <param name="nonce" value="$nonce"/><param name="state" value="'refused'"/><param name="reason" value="$reason"/>
+        </run_actions>
+      </actions>
+    </library>
+
+    <library name="Withdrawal_eligible" purpose="run_actions">
+      <params><param name="ship"/><param name="station"/></params>
+      <actions>
+        <return value="(not md.ai_influence_backend.Toggles.$playbook? or md.ai_influence_backend.Toggles.$playbook == 1)
+          and $ship and $ship.exists and $ship.isoperational and $ship.isplayerowned
+          and $ship != player.occupiedship and $ship.pilot and $ship.pilot.isclass.npc
+          and ($ship.isclass.ship_s or $ship.isclass.ship_m)
+          and $station and $station.exists and $station.isclass.station and $station.isknown and $station.isoperational
+          and not $station.ishostileto.{$ship} and $station.dockingallowed.{$ship}"/>
+      </actions>
+    </library>
+    <library name="Withdrawal_cancel_owned" purpose="run_actions">
+      <params><param name="ship"/><param name="order"/></params>
+      <actions>
+        <do_if value="$ship and $ship.exists and $ship.isplayerowned and $order">
+          <do_for_each name="$child" in="$ship.orders.clone">
+            <!-- Vanilla DockAndWait passes its exact handle as dockandwaitid to DockAt. -->
+            <do_if value="$child.exists and $child.id == 'DockAt' and @$child.$dockandwaitid == $order">
+              <run_actions ref="md.aic_order_priority.Order_cancel_when_clear"><param name="order" value="$child"/></run_actions>
+            </do_if>
+          </do_for_each>
+          <do_if value="$order.exists and $order.object == $ship and ($ship.order == $order or $ship.orders.indexof.{$order} gt 0)">
+            <run_actions ref="md.aic_order_priority.Order_cancel_when_clear"><param name="order" value="$order"/></run_actions>
+          </do_if>
+        </do_if>
+      </actions>
+    </library>
+    <library name="Withdrawal_has_contact" purpose="run_actions">
+      <params><param name="ship"/><param name="attacker"/></params>
+      <actions>
+        <return value="$attacker and $attacker.exists and $attacker.isoperational and $attacker.ishostileto.{$ship} and $attacker.sector == $ship.sector"/>
+      </actions>
+    </library>
+
+    <!-- The two retail ship-attack order IDs, bound to this exact ship. -->
+    <library name="Withdrawal_is_attack" purpose="run_actions">
+      <params><param name="ship"/><param name="order"/></params>
+      <actions>
+        <return value="$order and $order.exists and @$order.object == $ship and ['Attack', 'Attack_Player'].indexof.{$order.id} gt 0"/>
+      </actions>
+    </library>
+
+    <library name="Withdrawal_holdfire_orders" purpose="run_actions">
+      <params><param name="ship"/></params>
+      <actions>
+        <set_value name="$orders" exact="$ship.orders.clone"/>
+        <do_if value="$ship.order and $orders.indexof.{$ship.order} == 0"><append_to_list name="$orders" exact="$ship.order"/></do_if>
+        <do_if value="$ship.defaultorder and $orders.indexof.{$ship.defaultorder} == 0"><append_to_list name="$orders" exact="$ship.defaultorder"/></do_if>
+        <set_value name="$holds" exact="[]"/>
+        <do_for_each name="$order" in="$orders">
+          <do_if value="$order.exists and @$order.$holdfire"><append_to_list name="$holds" exact="$order"/></do_if>
+        </do_for_each>
+        <return value="$holds"/>
+      </actions>
+    </library>
+
+    <library name="Withdrawal_has_new_command" purpose="run_actions">
+      <params><param name="ship"/><param name="baseline"/></params>
+      <actions>
+        <run_actions ref="md.aic_order_priority.Priority_prune" result="$commands"><param name="ship" value="$ship"/></run_actions>
+        <do_for_each name="$command" in="$commands">
+          <!-- WaitForSignal is retail coordination. It may appear beside a
+               receipt as the engine inserts it, but it is never commanded work. -->
+          <do_if value="@$command.$invalid == 0 and @$command.$seq gt 0 and @$command.$ord.id != 'WaitForSignal'
+            and ($baseline == null or $command.$seq gt $baseline)">
+            <return value="true"/>
+          </do_if>
+        </do_for_each>
+        <return value="false"/>
+      </actions>
+    </library>
+
+    <!-- A direct command can edit a surviving queue handle. The native queue
+         witnesses alone cannot tell that edit from the unchanged order. -->
+    <library name="Withdrawal_active_current" purpose="run_actions">
+      <params><param name="record"/></params>
+      <actions>
+        <set_value name="$ship" exact="$record.$ship"/>
+        <set_value name="$withdrawal" exact="$record.$order"/>
+        <run_actions ref="md.aic_playbook.Withdrawal_holdfire_orders" result="$holds"><param name="ship" value="$ship"/></run_actions>
+        <do_for_each name="$hold" in="$holds">
+          <do_if value="$hold != $withdrawal and not ($record.$stage == 'dock' and $hold.id == 'DockAt' and @$hold.$dockandwaitid == $withdrawal)
+            and (not $record.$holdFireOrders? or $record.$holdFireOrders.indexof.{$hold} == 0)">
+            <return value="false"/>
+          </do_if>
+        </do_for_each>
+        <!-- An older active record with no baseline yields to live accepted work. -->
+        <run_actions ref="md.aic_playbook.Withdrawal_has_new_command" result="$superseded">
+          <param name="ship" value="$ship"/><param name="baseline" value="@$record.$commandSeq"/>
+        </run_actions>
+        <return value="not $superseded"/>
+      </actions>
+    </library>
+
+    <library name="Withdrawal_can_start" purpose="run_actions">
+      <params><param name="ship"/></params>
+      <actions>
+        <return value="not (@$ship.zone.isclass.highway or $ship.dock or $ship.parkedat
+          or @$ship.order.state == orderstate.critical or @$ship.order.id == 'Flee'
+          or (md.AIC_Upkeep.Store.$Trips? and md.AIC_Upkeep.Store.$Trips.{$ship}?))"/>
+      </actions>
+    </library>
+
+    <library name="Withdrawal_start" purpose="run_actions">
+      <params><param name="ship"/><param name="station"/><param name="attacker"/></params>
+      <actions>
+        <run_actions ref="md.aic_playbook.Withdrawal_eligible" result="$ready">
+          <param name="ship" value="$ship"/><param name="station" value="$station"/>
+        </run_actions>
+        <do_if value="not $ready"><return value="null"/></do_if>
+        <run_actions ref="md.aic_playbook.Withdrawal_can_start" result="$canStart"><param name="ship" value="$ship"/></run_actions>
+        <do_if value="not $canStart"><return value="null"/></do_if>
+        <set_value name="$before" exact="$ship.order"/>
+        <run_actions ref="md.aic_playbook.Withdrawal_is_attack" result="$attacking">
+          <param name="ship" value="$ship"/><param name="order" value="$before"/>
+        </run_actions>
+        <run_actions ref="md.aic_playbook.Withdrawal_has_contact" result="$hostile">
+          <param name="ship" value="$ship"/><param name="attacker" value="$attacker"/>
+        </run_actions>
+        <do_if value="not $hostile"><return value="null"/></do_if>
+        <set_value name="$prior" exact="$ship.orders.clone"/>
+        <set_value name="$default" exact="$ship.defaultorder"/>
+        <set_value name="$pilot" exact="$ship.pilot"/>
+        <set_value name="$commandSeq" exact="if md.ai_influence_chat.Cards.$commandSeq? then md.ai_influence_chat.Cards.$commandSeq else 0"/>
+        <run_actions ref="md.aic_playbook.Withdrawal_holdfire_orders" result="$holdFireOrders"><param name="ship" value="$ship"/></run_actions>
+        <create_order name="$flee" object="$ship" id="'Flee'" immediate="true" override="true">
+          <param name="method" value="'boost'"/>
+          <param name="attacker" value="$attacker"/>
+          <param name="return" value="false"/>
+          <param name="donotdrop" value="true"/>
+          <param name="deploydistraction" value="false"/>
+        </create_order>
+        <do_if value="not ($flee and $flee.exists and $ship.order == $flee)">
+          <run_actions ref="md.aic_playbook.Withdrawal_cancel_owned">
+            <param name="ship" value="$ship"/><param name="order" value="$flee"/>
+          </run_actions>
+          <return value="null"/>
+        </do_if>
+        <!-- End only the exact attack the accepted Flee interrupted. A rejected
+             Flee leaves that order and all other work alone. -->
+        <do_if value="$attacking">
+          <run_actions ref="md.aic_playbook.Withdrawal_cancel_owned">
+            <param name="ship" value="$ship"/><param name="order" value="$before"/>
+          </run_actions>
+        </do_if>
+        <return value="table[$ship = $ship, $pilot = $pilot, $station = $station, $order = $flee,
+          $prior = $prior, $default = $default, $commandSeq = $commandSeq, $holdFireOrders = $holdFireOrders,
+          $stage = 'flee', $state = 'withdrawing']"/>
+      </actions>
+    </library>
+    <library name="Withdrawal_queue_unchanged" purpose="run_actions">
+      <params><param name="record"/></params>
+      <actions>
+        <set_value name="$ship" exact="$record.$ship"/>
+        <set_value name="$order" exact="$record.$order"/>
+        <do_if value="$ship.defaultorder != $record.$default or (@$ship.order.isoverride and $ship.order.id != 'WaitForSignal')"><return value="false"/></do_if>
+        <do_for_each name="$queued" in="$ship.orders">
+          <do_if value="$queued != $order and $record.$prior.indexof.{$queued} == 0 and $queued.id != 'WaitForSignal'
+            and not ($record.$stage == 'dock' and $queued.id == 'DockAt' and @$queued.$dockandwaitid == $order)">
+            <return value="false"/>
+          </do_if>
+        </do_for_each>
+        <return value="true"/>
+      </actions>
+    </library>
+    <library name="Withdrawal_advance" purpose="run_actions">
+      <params><param name="record"/><param name="ended"/><param name="finished"/><param name="superseded"/></params>
+      <actions>
+        <do_if value="$record.$state != 'withdrawing'"><return value="$record.$state"/></do_if>
+        <set_value name="$ship" exact="$record.$ship"/>
+        <set_value name="$station" exact="$record.$station"/>
+        <set_value name="$order" exact="$record.$order"/>
+        <run_actions ref="md.aic_playbook.Withdrawal_eligible" result="$ready">
+          <param name="ship" value="$ship"/><param name="station" value="$station"/>
+        </run_actions>
+        <set_value name="$stillCurrent" exact="false"/>
+        <do_if value="not $superseded and $ready and $ship.pilot == $record.$pilot">
+          <run_actions ref="md.aic_playbook.Withdrawal_active_current" result="$stillCurrent"><param name="record" value="$record"/></run_actions>
+        </do_if>
+        <do_if value="not $stillCurrent or ($ended and $ended == $order and not $finished)">
+          <set_value name="$record.$state" exact="'cancelled'"/>
+          <run_actions ref="md.aic_playbook.Withdrawal_cancel_owned">
+            <param name="ship" value="$ship"/><param name="order" value="$order"/>
+          </run_actions>
+          <return value="$record.$state"/>
+        </do_if>
+        <!-- The fixed destination is the only arrival witness. Neither order ID nor native
+             order completion proves that the ship docked at this station. -->
+        <set_value name="$matchedFinish" exact="$ended and $ended == $order and $finished"/>
+        <do_if value="$record.$stage == 'dock'">
+          <run_actions ref="md.aic_playbook.Withdrawal_queue_unchanged" result="$sameQueue"><param name="record" value="$record"/></run_actions>
+          <do_if value="not $sameQueue">
+            <set_value name="$record.$state" exact="'cancelled'"/>
+            <run_actions ref="md.aic_playbook.Withdrawal_cancel_owned">
+              <param name="ship" value="$ship"/><param name="order" value="$order"/>
+            </run_actions>
+          </do_if>
+          <do_elseif value="($matchedFinish or ($order.exists and ($ship.order == $order or $ship.orders.indexof.{$order} gt 0)))
+            and (@$ship.dock.container == $station or $ship.parkedat == $station)">
+            <set_value name="$record.$state" exact="'safe'"/>
+          </do_elseif>
+          <do_elseif value="$matchedFinish"><set_value name="$record.$state" exact="'failed'"/></do_elseif>
+          <return value="$record.$state"/>
+        </do_if>
+        <do_if value="$matchedFinish"><set_value name="$record.$fleeFinished" exact="true"/></do_if>
+        <!-- The finish event can arrive while the finished order still exists. Keep the
+             matching witness and wait until the ship releases that handle. -->
+        <do_if value="not @$record.$fleeFinished or ($order and $order.exists
+          and ($ship.order == $order or $ship.orders.indexof.{$order} gt 0))">
+          <return value="$record.$state"/>
+        </do_if>
+        <!-- Do not insert a docking order ahead of work added since the retreat began. A native
+             self-defence override and a replaced default order also take precedence. -->
+        <run_actions ref="md.aic_playbook.Withdrawal_queue_unchanged" result="$sameQueue"><param name="record" value="$record"/></run_actions>
+        <do_if value="not $sameQueue or @$ship.zone.isclass.highway">
+          <set_value name="$record.$state" exact="'cancelled'"/>
+          <return value="$record.$state"/>
+        </do_if>
+        <do_if value="@$ship.dock.container == $station or $ship.parkedat == $station">
+          <set_value name="$record.$state" exact="'safe'"/>
+          <return value="$record.$state"/>
+        </do_if>
+        <create_order name="$dock" object="$ship" id="'DockAndWait'" immediate="true">
+          <param name="destination" value="$station"/>
+          <param name="internalorder" value="true"/>
+          <param name="timeout" value="10min"/>
+        </create_order>
+        <do_if value="$dock and $dock.exists and $ship.order == $dock">
+          <set_value name="$record.$order" exact="$dock"/>
+          <set_value name="$record.$stage" exact="'dock'"/>
+          <set_value name="$record.$fleeFinished" exact="false"/>
+        </do_if>
+        <do_else>
+          <run_actions ref="md.aic_playbook.Withdrawal_cancel_owned">
+            <param name="ship" value="$ship"/><param name="order" value="$dock"/>
+          </run_actions>
+          <set_value name="$record.$state" exact="'failed'"/>
+        </do_else>
+        <return value="$record.$state"/>
+      </actions>
+    </library>
+
+    <library name="Withdrawal_arm" purpose="run_actions">
+      <params><param name="ship"/><param name="station"/><param name="floor"/><param name="nonce" default="null"/></params>
+      <actions>
+        <do_if value="not State.$Watched? or not $ship or State.$Armed.{$ship}? or State.$Active.{$ship}?
+          or not ($floor ge 1 and $floor le 99)"><return value="null"/></do_if>
+        <run_actions ref="md.aic_playbook.Withdrawal_eligible" result="$ready">
+          <param name="ship" value="$ship"/><param name="station" value="$station"/>
+        </run_actions>
+        <do_if value="not $ready or not (@$ship.maxshield gt 0)"><return value="null"/></do_if>
+        <set_value name="$armed" exact="table[$ship = $ship, $pilot = $ship.pilot, $station = $station, $floor = $floor,
+          $seq = (if md.ai_influence_chat.Cards.$commandSeq? then md.ai_influence_chat.Cards.$commandSeq else 0),
+          $order = null, $stage = 'armed', $state = 'armed', $nonce = $nonce]"/>
+        <set_value name="State.$Armed.{$ship}" exact="$armed"/>
+        <add_to_group groupname="State.$Watched" object="$ship"/>
+        <signal_cue cue="md.aic_playbook.Withdrawal_tick" check="false"/>
+        <return value="$armed"/>
+      </actions>
+    </library>
+
+    <library name="Withdrawal_disarm" purpose="run_actions">
+      <params><param name="ship"/><param name="state"/></params>
+      <actions>
+        <do_if value="not State.$Armed.{$ship}?"><return/></do_if>
+        <set_value name="$armed" exact="State.$Armed.{$ship}"/>
+        <set_value name="$armed.$state" exact="$state"/>
+        <remove_value name="State.$Armed.{$ship}"/>
+        <do_if value="$ship.exists"><remove_from_group group="State.$Watched" object="$ship"/></do_if>
+        <do_if value="$state == 'cancelled'">
+          <run_actions ref="md.aic_playbook.Withdrawal_receipt">
+            <param name="nonce" value="$armed.$nonce"/><param name="state" value="'cancelled'"/><param name="reason" value="'withdrawal_cancelled'"/>
+          </run_actions>
+        </do_if>
+      </actions>
+    </library>
+
+    <library name="Withdrawal_arm_current" purpose="run_actions">
+      <params><param name="armed"/></params>
+      <actions>
+        <set_value name="$ship" exact="$armed.$ship"/>
+        <run_actions ref="md.aic_playbook.Withdrawal_eligible" result="$ready">
+          <param name="ship" value="$ship"/><param name="station" value="$armed.$station"/>
+        </run_actions>
+        <do_if value="not $ready or $ship.pilot != $armed.$pilot or not (@$ship.maxshield gt 0)"><return value="false"/></do_if>
+        <!-- Priority_after records real accepted Commander and officer orders,
+             including plan replies and same-handle edits. Hull or queue churn alone has no authority. -->
+        <do_if value="not $armed.$seq?">
+          <set_value name="$armed.$seq" exact="if md.ai_influence_chat.Cards.$commandSeq? then md.ai_influence_chat.Cards.$commandSeq else 0"/>
+        </do_if>
+        <run_actions ref="md.aic_playbook.Withdrawal_has_new_command" result="$superseded">
+          <param name="ship" value="$ship"/><param name="baseline" value="$armed.$seq"/>
+        </run_actions>
+        <return value="not $superseded"/>
+      </actions>
+    </library>
+
+    <library name="Withdrawal_on_hit" purpose="run_actions">
+      <params><param name="ship"/><param name="attacker"/></params>
+      <actions>
+        <do_if value="not State.$Armed.{$ship}?"><return value="null"/></do_if>
+        <set_value name="$armed" exact="State.$Armed.{$ship}"/>
+        <run_actions ref="md.aic_playbook.Withdrawal_arm_current" result="$ready"><param name="armed" value="$armed"/></run_actions>
+        <do_if value="not $ready">
+          <run_actions ref="md.aic_playbook.Withdrawal_disarm"><param name="ship" value="$ship"/><param name="state" value="'cancelled'"/></run_actions>
+          <return value="null"/>
+        </do_if>
+        <do_if value="not ($ship.shieldpercentage lt $armed.$floor)"><return value="null"/></do_if>
+        <run_actions ref="md.aic_playbook.Withdrawal_has_contact" result="$hostile">
+          <param name="ship" value="$ship"/><param name="attacker" value="$attacker"/>
+        </run_actions>
+        <do_if value="not $hostile"><return value="null"/></do_if>
+        <!-- An ordinary native order can yield to Flee. A critical order,
+             active docking or a running retreat keeps the recipe armed for a later hit. -->
+        <run_actions ref="md.aic_playbook.Withdrawal_can_start" result="$canStart"><param name="ship" value="$ship"/></run_actions>
+        <do_if value="not $canStart"><return value="null"/></do_if>
+        <!-- A qualifying hit consumes the trigger even if the engine refuses the immediate Flee.
+             A refused order cannot be retried on every subsequent hit. -->
+        <run_actions ref="md.aic_playbook.Withdrawal_disarm"><param name="ship" value="$ship"/><param name="state" value="'triggered'"/></run_actions>
+        <run_actions ref="md.aic_playbook.Withdrawal_track" result="$record">
+          <param name="ship" value="$ship"/><param name="station" value="$armed.$station"/><param name="attacker" value="$attacker"/>
+          <param name="nonce" value="$armed.$nonce"/>
+        </run_actions>
+        <do_if value="not $record">
+          <set_value name="$armed.$state" exact="'refused'"/>
+          <run_actions ref="md.aic_playbook.Withdrawal_receipt">
+            <param name="nonce" value="$armed.$nonce"/><param name="state" value="'refused'"/><param name="reason" value="'flee_not_accepted'"/>
+          </run_actions>
+        </do_if>
+        <return value="$record"/>
+      </actions>
+    </library>
+
+    <!-- Native trigger consumes an admitted recipe before trying to issue Flee. -->
+    <library name="Withdrawal_track" purpose="run_actions">
+      <params><param name="ship"/><param name="station"/><param name="attacker"/><param name="nonce" default="null"/></params>
+      <actions>
+        <do_if value="not State.$Watched? or not $ship or State.$Active.{$ship}? or State.$Armed.{$ship}?"><return value="null"/></do_if>
+        <run_actions ref="md.aic_playbook.Withdrawal_start" result="$record">
+          <param name="ship" value="$ship"/><param name="station" value="$station"/><param name="attacker" value="$attacker"/>
+        </run_actions>
+        <do_if value="not $record"><return value="null"/></do_if>
+        <set_value name="$record.$nonce" exact="$nonce"/>
+        <set_value name="$record.$shipCode" exact="$ship.idcode"/>
+        <set_value name="$record.$stationCode" exact="$station.idcode"/>
+        <set_value name="State.$Active.{$ship}" exact="$record"/>
+        <add_to_group groupname="State.$Watched" object="$ship"/>
+        <signal_cue cue="md.aic_playbook.Withdrawal_tick" check="false"/>
+        <debug_text text="'AIC PLAYBOOK WITHDRAW ' + $ship.idcode + ' stage=flee state=withdrawing station=' + $station.idcode" filter="general"/>
+        <run_actions ref="md.aic_playbook.Withdrawal_receipt">
+          <param name="nonce" value="$nonce"/><param name="state" value="'issued'"/><param name="reason" value="'withdrawing'"/>
+        </run_actions>
+        <return value="$record"/>
+      </actions>
+    </library>
+
+    <library name="Withdrawal_observe" purpose="run_actions">
+      <params>
+        <param name="ship"/><param name="ended" default="null"/><param name="finished" default="false"/>
+        <param name="superseded" default="false"/>
+      </params>
+      <actions>
+        <do_if value="not State.$Active.{$ship}?"><return value="null"/></do_if>
+        <set_value name="$record" exact="State.$Active.{$ship}"/>
+        <do_if value="$record.$state != 'withdrawing' or ($ended and $ended != $record.$order)"><return value="$record"/></do_if>
+        <set_value name="$previousStage" exact="$record.$stage"/>
+        <run_actions ref="md.aic_playbook.Withdrawal_advance">
+          <param name="record" value="$record"/><param name="ended" value="$ended"/>
+          <param name="finished" value="$finished"/><param name="superseded" value="$superseded"/>
+        </run_actions>
+        <do_if value="$record.$state == 'withdrawing'">
+          <set_value name="$trackedOrder" exact="$record.$order"/>
+          <do_if value="$trackedOrder and $trackedOrder.exists and ($ship.order == $trackedOrder or $ship.orders.indexof.{$trackedOrder} gt 0)">
+            <do_if value="$record.$missingAt?"><remove_value name="$record.$missingAt"/></do_if>
+          </do_if>
+          <do_elseif value="not $record.$missingAt?"><set_value name="$record.$missingAt" exact="player.age"/></do_elseif>
+          <!-- Leave one observation interval for a pending finish. A lost order after load
+               cannot be recreated or reported as having arrived from location alone. -->
+          <do_elseif value="player.age ge $record.$missingAt + 5s">
+            <set_value name="$record.$state" exact="'failed'"/>
+            <run_actions ref="md.aic_playbook.Withdrawal_cancel_owned">
+              <param name="ship" value="$ship"/><param name="order" value="$trackedOrder"/>
+            </run_actions>
+          </do_elseif>
+        </do_if>
+        <do_if value="$record.$state != 'withdrawing' or $previousStage != $record.$stage">
+          <debug_text text="'AIC PLAYBOOK WITHDRAW ' + $record.$shipCode + ' stage=' + $record.$stage + ' state=' + $record.$state + ' station=' + $record.$stationCode" filter="general"/>
+          <run_actions ref="md.aic_playbook.Withdrawal_receipt">
+            <param name="nonce" value="$record.$nonce"/>
+            <param name="state" value="if $record.$state == 'safe' then 'completed' else if $record.$state == 'withdrawing' then 'running' else $record.$state"/>
+            <param name="reason" value="if $record.$state == 'withdrawing' then 'docking' else if $record.$state == 'failed' then 'docking_unconfirmed' else $record.$state"/>
+          </run_actions>
+        </do_if>
+        <do_if value="$record.$state != 'withdrawing'">
+          <remove_value name="State.$Active.{$ship}"/>
+          <do_if value="$ship.exists"><remove_from_group group="State.$Watched" object="$ship"/></do_if>
+        </do_if>
+        <return value="$record"/>
+      </actions>
+    </library>  </cues>
+</mdscript>

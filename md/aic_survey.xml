@@ -1,0 +1,605 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_survey" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- SPEC-SURVEY-BROKER-1 (#193): bounded periodic scout-range ownerless derelict discovery and real sector/probe
+       resource yield packets, live pre-sale ownerless verification, and conserved Pay_credit / Pay_reverse
+       settlement (including 5-min early-loss refund watch). Pure ASCII, zero create_ship, zero vanilla diffs. -->
+  <cues>
+    <cue name="Survey" namespace="this">
+      <actions>
+        <set_value name="$Mode" exact="2"/>
+        <set_value name="$FacCursor" exact="1"/>
+        <set_value name="$Factions" exact="['argon', 'antigone', 'hatikvah', 'alliance', 'teladi', 'ministry', 'paranid', 'holyorder', 'trinity', 'split', 'freesplit', 'boron', 'terran', 'pioneers', 'scavenger', 'scaleplate']"/>
+        <set_value name="$Mineables" exact="['nividium', 'silicon', 'ore', 'ice', 'methane', 'helium', 'hydrogen', 'rawscrap']"/>
+        <set_value name="$Derelicts" exact="table[]"/>
+        <set_value name="$Sectors" exact="table[]"/>
+        <set_value name="$Paid" exact="table[]"/>
+        <set_value name="$SoldWatch" exact="table[]"/>
+        <debug_text text="'AIC SURVEY ready mode=' + $Mode" filter="general"/>
+      </actions>
+      <cues>
+        <cue name="Ready" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_game_started/>
+              <event_game_loaded/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not md.aic_survey.Survey.$Mode?">
+              <set_value name="md.aic_survey.Survey.$Mode" exact="2"/>
+            </do_if>
+            <do_if value="not md.aic_survey.Survey.$FacCursor?">
+              <set_value name="md.aic_survey.Survey.$FacCursor" exact="1"/>
+            </do_if>
+            <do_if value="not md.aic_survey.Survey.$Factions?">
+              <set_value name="md.aic_survey.Survey.$Factions" exact="['argon', 'antigone', 'hatikvah', 'alliance', 'teladi', 'ministry', 'paranid', 'holyorder', 'trinity', 'split', 'freesplit', 'boron', 'terran', 'pioneers', 'scavenger', 'scaleplate']"/>
+            </do_if>
+            <do_if value="not md.aic_survey.Survey.$Mineables?">
+              <set_value name="md.aic_survey.Survey.$Mineables" exact="['nividium', 'silicon', 'ore', 'ice', 'methane', 'helium', 'hydrogen', 'rawscrap']"/>
+            </do_if>
+            <do_if value="not md.aic_survey.Survey.$Derelicts?">
+              <set_value name="md.aic_survey.Survey.$Derelicts" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_survey.Survey.$Sectors?">
+              <set_value name="md.aic_survey.Survey.$Sectors" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_survey.Survey.$Paid?">
+              <set_value name="md.aic_survey.Survey.$Paid" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_survey.Survey.$SoldWatch?">
+              <set_value name="md.aic_survey.Survey.$SoldWatch" exact="table[]"/>
+            </do_if>
+            <raise_lua_event name="'AIChat.survey_md_ready'" param="'now=' + (player.age)i"/>
+          </actions>
+        </cue>
+
+        <cue name="Cfg" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'survey_cfg'"/>
+          </conditions>
+          <actions>
+            <set_value name="$cMode" exact="if event.param3? and event.param3.$mode? then (event.param3.$mode)i else 2"/>
+            <set_value name="md.aic_survey.Survey.$Mode" exact="$cMode"/>
+            <do_if value="$cMode le 0">
+              <set_value name="md.aic_survey.Survey.$Derelicts" exact="table[]"/>
+              <set_value name="md.aic_survey.Survey.$Sectors" exact="table[]"/>
+            </do_if>
+            <do_elseif value="$cMode == 1">
+              <set_value name="md.aic_survey.Survey.$Derelicts" exact="table[]"/>
+            </do_elseif>
+            <debug_text text="'AIC SURVEY cfg mode=' + $cMode" filter="general"/>
+          </actions>
+        </cue>
+
+        <cue name="Scan_tick" instantiate="true" checkinterval="60s">
+          <conditions>
+            <check_value value="md.aic_survey.Survey.$Mode? and md.aic_survey.Survey.$Mode gt 0"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$galaxy_scan == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfCounts.$Survey_scan" exact="(if md.ai_influence_chat.Chat_boot.$perfCounts.$Survey_scan? then md.ai_influence_chat.Chat_boot.$perfCounts.$Survey_scan else 0) + 1"/>
+            </do_if>
+            <set_value name="$fList" exact="md.aic_survey.Survey.$Factions"/>
+            <set_value name="$nFac" exact="$fList.count"/>
+            <do_if value="$nFac gt 0">
+              <set_value name="$cur" exact="if md.aic_survey.Survey.$FacCursor? then (md.aic_survey.Survey.$FacCursor)i else 1"/>
+              <set_value name="$pickFac" exact="''"/>
+              <do_all exact="$nFac" counter="$step">
+                <set_value name="$idx" exact="(($cur - 1) % $nFac) + 1"/>
+                <set_value name="$cand" exact="$fList.{$idx}"/>
+                <set_value name="$cur" exact="($idx % $nFac) + 1"/>
+                <do_if value="faction.{$cand}? and faction.{$cand}.isactive">
+                  <set_value name="md.aic_survey.Survey.$FacCursor" exact="$cur"/>
+                  <set_value name="$pickFac" exact="$cand"/>
+                  <break/>
+                </do_if>
+              </do_all>
+              <do_if value="$pickFac != ''">
+                <signal_cue_instantly cue="Scan_faction" param="table[$fac=$pickFac]"/>
+              </do_if>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Scan_now" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'survey_scan_now'"/>
+          </conditions>
+          <actions>
+            <do_if value="md.aic_survey.Survey.$Mode? and md.aic_survey.Survey.$Mode gt 0">
+              <set_value name="$reqFac" exact="if event.param3? and event.param3.$fac? then '' + event.param3.$fac else ''"/>
+              <do_if value="$reqFac != '' and faction.{$reqFac}? and faction.{$reqFac}.isactive">
+                <signal_cue_instantly cue="Scan_faction" param="table[$fac=$reqFac]"/>
+              </do_if>
+              <do_else>
+                <set_value name="$fList" exact="md.aic_survey.Survey.$Factions"/>
+                <set_value name="$nFac" exact="$fList.count"/>
+                <set_value name="$cur" exact="if md.aic_survey.Survey.$FacCursor? then (md.aic_survey.Survey.$FacCursor)i else 1"/>
+                <set_value name="$toScan" exact="[]"/>
+                <do_all exact="$nFac" counter="$step">
+                  <set_value name="$idx" exact="(($cur - 1) % $nFac) + 1"/>
+                  <set_value name="$cand" exact="$fList.{$idx}"/>
+                  <set_value name="$cur" exact="($idx % $nFac) + 1"/>
+                  <do_if value="faction.{$cand}? and faction.{$cand}.isactive">
+                    <append_to_list name="$toScan" exact="$cand"/>
+                    <do_if value="$toScan.count ge 3">
+                      <break/>
+                    </do_if>
+                  </do_if>
+                </do_all>
+                <set_value name="md.aic_survey.Survey.$FacCursor" exact="$cur"/>
+                <do_for_each name="$scanFac" in="$toScan">
+                  <signal_cue_instantly cue="Scan_faction" param="table[$fac=$scanFac]"/>
+                </do_for_each>
+              </do_else>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Scan_faction" instantiate="true">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <actions>
+            <set_value name="$sf" exact="if event.param? and event.param.$fac? then '' + event.param.$fac else ''"/>
+            <set_value name="$sMode" exact="if md.aic_survey.Survey.$Mode? then md.aic_survey.Survey.$Mode else 2"/>
+            <do_if value="$sf != '' and faction.{$sf}? and faction.{$sf}.isactive and $sMode gt 0">
+              <!-- Resource survey telemetry (mode >= 1): live sector yieldrating + deployed faction resource probes -->
+              <find_sector name="$svSecs" owner="faction.{$sf}" space="player.galaxy" multiple="true"/>
+              <set_value name="$bestS" exact="null"/>
+              <set_value name="$bestVal" exact="0"/>
+              <set_value name="$bestW" exact="''"/>
+              <set_value name="$bestR" exact="0"/>
+              <set_value name="$bestPr" exact="0"/>
+              <set_value name="$bestWares" exact="''"/>
+              <do_for_each name="$rs" in="$svSecs">
+                <find_object name="$svPr" class="class.resourceprobe" space="$rs" owner="faction.{$sf}" multiple="true"/>
+                <set_value name="$prCnt" exact="$svPr.count"/>
+                <set_value name="$hasObs" exact="$prCnt gt 0"/>
+                <do_if value="not $hasObs">
+                  <find_ship name="$svSh" owner="faction.{$sf}" space="$rs" checkoperational="true" multiple="false"/>
+                  <set_value name="$hasObs" exact="$svSh != null"/>
+                </do_if>
+                <do_if value="$hasObs">
+                  <set_value name="$secVal" exact="0"/>
+                  <set_value name="$secTopW" exact="''"/>
+                  <set_value name="$secTopR" exact="0"/>
+                  <set_value name="$secTopV" exact="0"/>
+                  <set_value name="$secWStr" exact="''"/>
+                  <do_for_each name="$mid" in="md.aic_survey.Survey.$Mineables">
+                    <do_if value="ware.{$mid}?">
+                      <set_value name="$rw" exact="ware.{$mid}"/>
+                      <set_value name="$yr" exact="@$rs.yieldrating.{$rw}"/>
+                      <set_value name="$yrInt" exact="if $yr != null then ($yr)i else 0"/>
+                      <do_if value="$prCnt gt 0">
+                        <set_value name="$pSeen" exact="0"/>
+                        <do_for_each name="$prObj" in="$svPr">
+                          <do_if value="$pSeen lt 4 and $prObj.exists and $prObj.bestyieldrating.{$rw}?">
+                            <set_value name="$pSeen" operation="add"/>
+                            <set_value name="$pYr" exact="($prObj.bestyieldrating.{$rw})i"/>
+                            <do_if value="$pYr gt $yrInt">
+                              <set_value name="$yrInt" exact="$pYr"/>
+                            </do_if>
+                          </do_if>
+                        </do_for_each>
+                      </do_if>
+                      <do_if value="$yrInt gt 0">
+                        <set_value name="$wv" exact="$yrInt * (if @$rw.averageprice != null and $rw.averageprice gt 0Cr then ($rw.averageprice / 1Cr)i else 1)"/>
+                        <set_value name="$secVal" exact="$secVal + $wv"/>
+                        <set_value name="$secWStr" exact="$secWStr + (if $secWStr != '' then ',' else '') + $mid + ':' + $yrInt"/>
+                        <do_if value="$wv gt $secTopV">
+                          <set_value name="$secTopV" exact="$wv"/>
+                          <set_value name="$secTopW" exact="$mid"/>
+                          <set_value name="$secTopR" exact="$yrInt"/>
+                        </do_if>
+                      </do_if>
+                    </do_if>
+                  </do_for_each>
+                  <do_if value="$secVal gt $bestVal and $secTopR gt 0">
+                    <set_value name="$bestS" exact="$rs"/>
+                    <set_value name="$bestVal" exact="$secVal"/>
+                    <set_value name="$bestW" exact="$secTopW"/>
+                    <set_value name="$bestR" exact="$secTopR"/>
+                    <set_value name="$bestPr" exact="$prCnt"/>
+                    <set_value name="$bestWares" exact="$secWStr"/>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+              <do_if value="$bestS != null">
+                <set_value name="md.aic_survey.Survey.$Sectors.{'$' + $sf + '_' + $bestS.macro.id}" exact="$bestS"/>
+                <raise_lua_event name="'AIChat.survey_packet'" param="'fac=' + $sf + '|sec=' + $bestS.knownname + '|secm=' + $bestS.macro.id + '|probes=' + $bestPr + '|topw=' + $bestW + '|topr=' + $bestR + '|wares=' + $bestWares + '|now=' + (player.age)i"/>
+              </do_if>
+
+              <!-- Ownerless derelict discovery (mode >= 2): strictly within faction ship maxradarrange -->
+              <do_if value="$sMode ge 2">
+                <find_ship name="$svOwners" owner="faction.ownerless" space="player.galaxy" checkoperational="true" multiple="true"/>
+                <set_value name="$checked" exact="0"/>
+                <do_for_each name="$d" in="$svOwners">
+                  <do_if value="$checked lt 8 and $d.exists and $d.isoperational and $d.owner == faction.ownerless and not $d.isclass.spacesuit and not $d.isunit and $d.idcode? and $d.sector? and $d.sector.exists">
+                    <set_value name="$checked" operation="add"/>
+                    <find_ship name="$svObs" owner="faction.{$sf}" space="$d.sector" checkoperational="true" multiple="true"/>
+                    <do_for_each name="$o" in="$svObs">
+                      <do_if value="$o.exists and $o.isoperational and not $o.isclass.spacesuit and not $o.isunit and @$o.maxradarrange gt 0m and $o.distanceto.{$d} le $o.maxradarrange">
+                        <set_value name="md.aic_survey.Survey.$Derelicts.{'$' + $sf + '_' + $d.idcode}" exact="table[$ship=$d, $code=$d.idcode]"/>
+                        <set_value name="$dCls" exact="if $d.isclass.ship_xl then 'XL' else (if $d.isclass.ship_l then 'L' else (if $d.isclass.ship_m then 'M' else 'S'))"/>
+                        <raise_lua_event name="'AIChat.survey_derelict'" param="'fac=' + $sf + '|idcode=' + $d.idcode + '|name=' + $d.knownname + '|cls=' + $dCls + '|sec=' + $d.sector.knownname + '|secm=' + $d.sector.macro.id + '|obs=' + $o.idcode + '|now=' + (player.age)i"/>
+                        <debug_text text="'AIC SURVEY spotted derelict ' + $d.idcode + ' (' + $dCls + ') for ' + $sf + ' by ' + $o.idcode + ' in ' + $d.sector.knownname" filter="general"/>
+                        <break/>
+                      </do_if>
+                    </do_for_each>
+                  </do_if>
+                </do_for_each>
+              </do_if>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Watch_tick" instantiate="true" checkinterval="60s">
+          <conditions>
+            <check_value value="(md.aic_survey.Survey.$Derelicts? and md.aic_survey.Survey.$Derelicts.keys.count gt 0) or (md.aic_survey.Survey.$SoldWatch? and md.aic_survey.Survey.$SoldWatch.keys.count gt 0) or (md.aic_survey.Survey.$Paid? and md.aic_survey.Survey.$Paid.keys.count gt 0)"/>
+          </conditions>
+          <actions>
+            <do_if value="md.aic_survey.Survey.$Derelicts?">
+              <do_for_each name="$dk" in="md.aic_survey.Survey.$Derelicts.keys.list">
+                <set_value name="$dRec" exact="md.aic_survey.Survey.$Derelicts.{$dk}"/>
+                <set_value name="$dShip" exact="if typeof $dRec == datatype.table then $dRec.$ship else $dRec"/>
+                <do_if value="not $dShip or not $dShip.exists or not $dShip.isoperational or $dShip.owner != faction.ownerless">
+                  <set_value name="$dCode" exact="if typeof $dRec == datatype.table and $dRec.$code? then '' + $dRec.$code else ''"/>
+                  <do_if value="$dShip and $dShip.exists and $dShip.idcode?">
+                    <set_value name="$dCode" exact="'' + $dShip.idcode"/>
+                  </do_if>
+                  <remove_value name="md.aic_survey.Survey.$Derelicts.{$dk}"/>
+                  <do_if value="$dCode != ''">
+                    <raise_lua_event name="'AIChat.survey_invalidated'" param="'idcode=' + $dCode + '|why=no_longer_ownerless|now=' + (player.age)i"/>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+            </do_if>
+
+            <do_if value="md.aic_survey.Survey.$SoldWatch?">
+              <do_for_each name="$wk" in="md.aic_survey.Survey.$SoldWatch.keys.list">
+                <set_value name="$sw" exact="md.aic_survey.Survey.$SoldWatch.{$wk}"/>
+                <do_if value="typeof $sw == datatype.table">
+                  <set_value name="$swId" exact="'' + $sw.$id"/>
+                  <do_if value="(not $sw.$ship.exists or not $sw.$ship.isoperational) and (not player.sector? or player.sector != $sw.$sector) and player.age lt $sw.$until">
+                    <remove_value name="md.aic_survey.Survey.$SoldWatch.{$wk}"/>
+                    <signal_cue_instantly cue="Settle" param="table[$id=$swId, $ok=0, $why='derelict_lost_early']"/>
+                  </do_if>
+                  <do_elseif value="player.age ge $sw.$until or (player.sector? and player.sector == $sw.$sector) or ($sw.$ship.exists and $sw.$ship.owner != faction.ownerless)">
+                    <remove_value name="md.aic_survey.Survey.$SoldWatch.{$wk}"/>
+                    <set_value name="$pk" exact="'$' + $swId"/>
+                    <do_if value="md.aic_survey.Survey.$Paid? and md.aic_survey.Survey.$Paid.{$pk}?">
+                      <set_value name="$pRec" exact="md.aic_survey.Survey.$Paid.{$pk}"/>
+                      <do_if value="not ($pRec.$refunding? and $pRec.$refunding)">
+                        <set_value name="$pRec.$settled" exact="true"/>
+                        <raise_lua_event name="'AIChat.pay_close'" param="'pid=' + $pRec.$pid"/>
+                        <remove_value name="md.aic_survey.Survey.$Paid.{$pk}"/>
+                      </do_if>
+                    </do_if>
+                  </do_elseif>
+                </do_if>
+              </do_for_each>
+            </do_if>
+
+            <do_if value="md.aic_survey.Survey.$Paid? and md.aic_survey.Survey.$Paid.keys.count gt 0">
+              <do_for_each name="$pkPaid" in="md.aic_survey.Survey.$Paid.keys.list">
+                <set_value name="$prRec" exact="md.aic_survey.Survey.$Paid.{$pkPaid}"/>
+                <do_if value="typeof $prRec == datatype.table and $prRec.$refunding? and $prRec.$refunding and not ($prRec.$settled? and $prRec.$settled) and $prRec.$amt? and ($prRec.$amt)i gt 0">
+                  <set_value name="$prAuth" exact="if $prRec.$auth? then '' + $prRec.$auth else ''"/>
+                  <do_if value="$prAuth == '' or not faction.{$prAuth}? or (not faction.{$prAuth}.hasownaccount) or faction.{$prAuth}.money ge 1Cr">
+                    <set_value name="$prId" exact="if $prRec.$id? then '' + $prRec.$id else ''"/>
+                    <set_value name="$prWhy" exact="if $prRec.$why? then '' + $prRec.$why else ''"/>
+                    <do_if value="$prId != ''">
+                      <signal_cue_instantly cue="Settle" param="table[$id=$prId, $ok=0, $why=$prWhy]"/>
+                    </do_if>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Purchase" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'survey_buy'"/>
+          </conditions>
+          <actions>
+            <set_value name="$svId" exact="if event.param3? and event.param3.$id? then '' + event.param3.$id else ''"/>
+            <set_value name="$svLid" exact="if event.param3? and event.param3.$lid? then '' + event.param3.$lid else ''"/>
+            <set_value name="$svKind" exact="if event.param3? and event.param3.$kind? then '' + event.param3.$kind else 'survey_packet'"/>
+            <set_value name="$svFac" exact="if event.param3? and event.param3.$fac? then '' + event.param3.$fac else ''"/>
+            <set_value name="$svCode" exact="if event.param3? and event.param3.$ship? then '' + event.param3.$ship else ''"/>
+            <set_value name="$svSecM" exact="if event.param3? and event.param3.$secm? then '' + event.param3.$secm else ''"/>
+            <set_value name="$svFee" exact="if event.param3? and event.param3.$fee? then (event.param3.$fee)i else 0"/>
+            <set_value name="$svFail" exact="''"/>
+            <set_value name="$svCurMode" exact="if md.aic_survey.Survey.$Mode? then md.aic_survey.Survey.$Mode else 2"/>
+            <set_value name="$svShip" exact="null"/>
+            <set_value name="$svSec" exact="null"/>
+            <set_value name="$svCoords" exact="''"/>
+            <set_value name="$svSum" exact="''"/>
+
+            <do_if value="$svCurMode le 0">
+              <set_value name="$svFail" exact="'mode_off'"/>
+            </do_if>
+            <do_elseif value="$svKind == 'derelict_lead' and $svCurMode lt 2">
+              <set_value name="$svFail" exact="'probes_only'"/>
+            </do_elseif>
+            <do_elseif value="$svKind != 'derelict_lead' and $svKind != 'survey_packet'">
+              <set_value name="$svFail" exact="'invalid_kind'"/>
+            </do_elseif>
+            <do_elseif value="$svFac == '' or $svFac == 'player' or $svFac == 'xenon' or $svFac == 'khaak' or $svFac == 'ownerless' or not faction.{$svFac}?">
+              <set_value name="$svFail" exact="'excluded_faction'"/>
+            </do_elseif>
+            <do_elseif value="faction.{$svFac}.relationto.{faction.player} lt -0.10">
+              <set_value name="$svFail" exact="'relation_too_low'"/>
+            </do_elseif>
+            <do_elseif value="$svFee le 0">
+              <set_value name="$svFail" exact="'insufficient_credits'"/>
+            </do_elseif>
+            <do_elseif value="player.money lt ($svFee * 1Cr)">
+              <set_value name="$svFail" exact="'insufficient_credits'"/>
+            </do_elseif>
+
+            <do_if value="$svFail == ''">
+              <do_if value="$svKind == 'derelict_lead'">
+                <do_if value="$svCode == ''">
+                  <set_value name="$svFail" exact="'not_observed'"/>
+                </do_if>
+                <do_else>
+                  <do_if value="md.aic_survey.Survey.$Derelicts? and md.aic_survey.Survey.$Derelicts.{'$' + $svFac + '_' + $svCode}?">
+                    <set_value name="$svDR" exact="md.aic_survey.Survey.$Derelicts.{'$' + $svFac + '_' + $svCode}"/>
+                    <set_value name="$svShip" exact="if typeof $svDR == datatype.table then $svDR.$ship else $svDR"/>
+                  </do_if>
+                  <do_if value="$svShip == null">
+                    <find_ship name="$svLiveOwners" owner="faction.ownerless" space="player.galaxy" checkoperational="true" multiple="true"/>
+                    <do_for_each name="$dCand" in="$svLiveOwners">
+                      <do_if value="$dCand.exists and $dCand.idcode? and $dCand.idcode == $svCode and $dCand.sector? and $dCand.sector.exists">
+                        <find_ship name="$svObsLive" owner="faction.{$svFac}" space="$dCand.sector" checkoperational="true" multiple="true"/>
+                        <do_for_each name="$oLive" in="$svObsLive">
+                          <do_if value="$oLive.exists and @$oLive.maxradarrange gt 0m and $oLive.distanceto.{$dCand} le $oLive.maxradarrange">
+                            <set_value name="$svShip" exact="$dCand"/>
+                            <break/>
+                          </do_if>
+                        </do_for_each>
+                        <break/>
+                      </do_if>
+                    </do_for_each>
+                  </do_if>
+                  <do_if value="$svShip == null">
+                    <set_value name="$svFail" exact="'not_observed'"/>
+                  </do_if>
+                  <do_elseif value="not $svShip.exists or not $svShip.isoperational">
+                    <set_value name="$svFail" exact="'not_operational'"/>
+                  </do_elseif>
+                  <do_elseif value="$svShip.owner != faction.ownerless">
+                    <set_value name="$svFail" exact="'already_claimed'"/>
+                  </do_elseif>
+                  <do_elseif value="not ($svShip.sector? and $svShip.sector.exists)">
+                    <set_value name="$svFail" exact="'no_sector'"/>
+                  </do_elseif>
+                </do_else>
+              </do_if>
+              <do_else>
+                <do_if value="$svSecM != '' and md.aic_survey.Survey.$Sectors? and md.aic_survey.Survey.$Sectors.{'$' + $svFac + '_' + $svSecM}?">
+                  <set_value name="$svSec" exact="md.aic_survey.Survey.$Sectors.{'$' + $svFac + '_' + $svSecM}"/>
+                </do_if>
+                <do_if value="$svSec == null and $svSecM != ''">
+                  <find_sector name="$svAllSecs" space="player.galaxy" multiple="true"/>
+                  <do_for_each name="$sCand" in="$svAllSecs">
+                    <do_if value="$sCand.exists and $sCand.macro.id == $svSecM">
+                      <set_value name="$svSec" exact="$sCand"/>
+                      <break/>
+                    </do_if>
+                  </do_for_each>
+                </do_if>
+                <set_value name="$svSecPres" exact="false"/>
+                <set_value name="$svSecPr" exact="[]"/>
+                <do_if value="$svSec != null and $svSec.exists">
+                  <find_object name="$svSecPr" class="class.resourceprobe" space="$svSec" owner="faction.{$svFac}" multiple="true"/>
+                  <set_value name="$svSecPres" exact="$svSecPr.count gt 0"/>
+                  <do_if value="not $svSecPres">
+                    <find_ship name="$svSecSh" owner="faction.{$svFac}" space="$svSec" checkoperational="true" multiple="false"/>
+                    <set_value name="$svSecPres" exact="$svSecSh != null"/>
+                  </do_if>
+                </do_if>
+                <do_if value="$svSec == null or not $svSec.exists or not $svSecPres">
+                  <set_value name="$svFail" exact="'stale_survey'"/>
+                </do_if>
+                <do_else>
+                  <do_for_each name="$mid" in="md.aic_survey.Survey.$Mineables">
+                    <do_if value="ware.{$mid}?">
+                      <set_value name="$rw" exact="ware.{$mid}"/>
+                      <set_value name="$yr" exact="@$svSec.yieldrating.{$rw}"/>
+                      <set_value name="$yrInt" exact="if $yr != null then ($yr)i else 0"/>
+                      <do_if value="$svSecPr.count gt 0">
+                        <set_value name="$svPSeen" exact="0"/>
+                        <do_for_each name="$svPrObj" in="$svSecPr">
+                          <do_if value="$svPSeen lt 4 and $svPrObj.exists and $svPrObj.bestyieldrating.{$rw}?">
+                            <set_value name="$svPSeen" operation="add"/>
+                            <set_value name="$svPYr" exact="($svPrObj.bestyieldrating.{$rw})i"/>
+                            <do_if value="$svPYr gt $yrInt">
+                              <set_value name="$yrInt" exact="$svPYr"/>
+                            </do_if>
+                          </do_if>
+                        </do_for_each>
+                      </do_if>
+                      <do_if value="$yrInt gt 0">
+                        <set_value name="$svSum" exact="$svSum + (if $svSum != '' then ', ' else '') + $rw.name + ' ' + $yrInt + '/15'"/>
+                      </do_if>
+                    </do_if>
+                  </do_for_each>
+                  <do_if value="$svSum == ''">
+                    <set_value name="$svFail" exact="'no_resources'"/>
+                  </do_if>
+                </do_else>
+              </do_else>
+            </do_if>
+
+            <do_if value="$svFail == ''">
+              <set_value name="$svPid" exact="'sv_' + $svId"/>
+              <run_actions ref="md.ai_influence_chat.Pay_once" result="$svPoOk">
+                <param name="pid" value="$svPid"/>
+              </run_actions>
+              <do_if value="not $svPoOk">
+                <set_value name="$svFail" exact="'duplicate_payment_id'"/>
+              </do_if>
+              <do_else>
+                <set_value name="$mlB" exact="player.money"/>
+                <transfer_money from="faction.player" to="faction.{$svFac}" amount="$svFee * 1Cr"/>
+                <run_actions ref="md.ai_influence_chat.Money_log">
+                  <param name="why" value="'survey lead ' + $svKind"/>
+                  <param name="who" value="faction.{$svFac}.knownname"/>
+                  <param name="before" value="$mlB"/>
+                </run_actions>
+                <set_value name="$svPaidCr" exact="(($mlB - player.money) / 1Cr)i"/>
+                <do_if value="$svPaidCr gt 0">
+                  <do_if value="not md.aic_survey.Survey.$Paid?">
+                    <set_value name="md.aic_survey.Survey.$Paid" exact="table[]"/>
+                  </do_if>
+                  <run_actions ref="md.ai_influence_chat.Pay_credit">
+                    <param name="pid" value="$svPid"/>
+                    <param name="fac" value="$svFac"/>
+                    <param name="before" value="$mlB"/>
+                    <param name="why" value="'survey lead ' + $svKind"/>
+                    <param name="refundable" value="1"/>
+                  </run_actions>
+                  <do_if value="$svKind == 'derelict_lead'">
+                    <create_position name="$svPos" space="$svShip.sector" object="$svShip"/>
+                    <set_value name="$svX" exact="(($svPos.x / 1km)i)"/>
+                    <set_value name="$svY" exact="(($svPos.y / 1km)i)"/>
+                    <set_value name="$svZ" exact="(($svPos.z / 1km)i)"/>
+                    <set_value name="$svCoords" exact="$svX + ', ' + $svY + ', ' + $svZ + ' km'"/>
+                    <set_known object="$svShip" known="true"/>
+                    <set_value name="md.aic_survey.Survey.$Paid.{'$' + $svId}" exact="table[$id=$svId, $pid=$svPid, $auth=$svFac, $kind=$svKind, $amt=$svPaidCr, $orig=$svPaidCr, $seq=0, $refunding=false, $settled=false, $why='', $watchUntil=(player.age + 5min)]"/>
+                    <set_value name="md.aic_survey.Survey.$SoldWatch.{'$' + $svId}" exact="table[$id=$svId, $ship=$svShip, $sector=$svShip.sector, $until=(player.age + 5min)]"/>
+                    <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                      <param name="title" value="'Derelict Survey Coordinates'"/>
+                      <param name="body" value="faction.{$svFac}.knownname + ' sold verified coordinates (' + ($svPaidCr)i + ' Cr) for ownerless ' + $svShip.knownname + ' (' + $svShip.idcode + ') in ' + $svShip.sector.knownname + ' at ' + $svCoords + '.'"/>
+                      <param name="cat" value="'general'"/><param name="tab" value="'econ'"/><param name="fac" value="faction.{$svFac}"/>
+                    </run_actions>
+                    <debug_text text="'AIC SURVEY PAID ' + $svId + ' derelict=' + $svCode + ' cr=' + ($svPaidCr)i + ' coords=' + $svCoords" filter="general"/>
+                    <raise_lua_event name="'AIChat.survey_paid'" param="'id=' + $svId + '|ok=1|pid=' + $svPid + '|fee=' + ($svPaidCr)i + '|fac=' + $svFac + '|kind=derelict_lead|ship=' + $svCode + '|shipname=' + $svShip.knownname + '|coords=' + $svCoords + '|now=' + (player.age)i"/>
+                  </do_if>
+                  <do_else>
+                    <set_value name="md.aic_survey.Survey.$Paid.{'$' + $svId}" exact="table[$id=$svId, $pid=$svPid, $auth=$svFac, $kind=$svKind, $amt=$svPaidCr, $orig=$svPaidCr, $seq=0, $refunding=false, $settled=false, $why='', $watchUntil=0s]"/>
+                    <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                      <param name="title" value="'Resource Survey Packet'"/>
+                      <param name="body" value="faction.{$svFac}.knownname + ' sold sector resource telemetry (' + ($svPaidCr)i + ' Cr) for ' + $svSec.knownname + ': ' + $svSum + '.'"/>
+                      <param name="cat" value="'general'"/><param name="tab" value="'econ'"/><param name="fac" value="faction.{$svFac}"/>
+                    </run_actions>
+                    <debug_text text="'AIC SURVEY PAID ' + $svId + ' packet=' + $svSec.knownname + ' cr=' + ($svPaidCr)i" filter="general"/>
+                    <raise_lua_event name="'AIChat.survey_paid'" param="'id=' + $svId + '|ok=1|pid=' + $svPid + '|fee=' + ($svPaidCr)i + '|fac=' + $svFac + '|kind=survey_packet|summary=' + $svSec.knownname + ' (' + $svSum + ')|now=' + (player.age)i"/>
+                  </do_else>
+                </do_if>
+                <do_else>
+                  <set_value name="$svFail" exact="'insufficient_credits'"/>
+                </do_else>
+              </do_else>
+            </do_if>
+
+            <do_if value="$svFail != ''">
+              <debug_text text="'AIC SURVEY BUY REFUSED ' + $svId + ' kind=' + $svKind + ' why=' + $svFail" filter="general"/>
+              <raise_lua_event name="'AIChat.survey_paid'" param="'id=' + $svId + '|ok=0|why=' + $svFail + '|fac=' + $svFac + '|kind=' + $svKind + '|ship=' + $svCode + '|now=' + (player.age)i"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Settle" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'survey_settle'"/>
+              <event_cue_signalled/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$stSrc" exact="if event.param3? and typeof event.param3 == datatype.table then event.param3 else (if event.param? and typeof event.param == datatype.table then event.param else table[])"/>
+            <set_value name="$stId" exact="if $stSrc.$id? then '' + $stSrc.$id else ''"/>
+            <set_value name="$stOk" exact="if $stSrc.$ok? then ($stSrc.$ok)i else 0"/>
+            <set_value name="$stWhy" exact="if $stSrc.$why? then '' + $stSrc.$why else ''"/>
+            <set_value name="$stKey" exact="'$' + $stId"/>
+            <do_if value="$stId != '' and md.aic_survey.Survey.$Paid? and md.aic_survey.Survey.$Paid.{$stKey}? and not md.aic_survey.Survey.$Paid.{$stKey}.$settled">
+              <set_value name="$stRec" exact="md.aic_survey.Survey.$Paid.{$stKey}"/>
+              <set_value name="$stPid" exact="$stRec.$pid"/>
+              <set_value name="$stAuth" exact="$stRec.$auth"/>
+              <set_value name="$stKind" exact="$stRec.$kind"/>
+              <set_value name="$stAmt" exact="($stRec.$amt)i"/>
+              <set_value name="$stOrig" exact="if $stRec.$orig? then ($stRec.$orig)i else $stAmt"/>
+              <set_value name="$stSeq" exact="if $stRec.$seq? then ($stRec.$seq)i else 0"/>
+              <set_value name="$stRefunding" exact="if $stRec.$refunding? and $stRec.$refunding then true else false"/>
+              <do_if value="$stOk == 1 and not $stRefunding">
+                <do_if value="$stKind == 'derelict_lead' and $stRec.$watchUntil? and player.age lt $stRec.$watchUntil">
+                  <debug_text text="'AIC SURVEY WATCHING 5min ' + $stId + ' pid=' + $stPid" filter="general"/>
+                </do_if>
+                <do_else>
+                  <set_value name="$stRec.$settled" exact="true"/>
+                  <remove_value name="md.aic_survey.Survey.$Paid.{$stKey}"/>
+                  <raise_lua_event name="'AIChat.pay_close'" param="'pid=' + $stPid"/>
+                  <debug_text text="'AIC SURVEY SETTLED ' + $stId + ' ok=1 cr=' + ($stAmt)i" filter="general"/>
+                </do_else>
+              </do_if>
+              <do_elseif value="$stOk != 1">
+                <set_value name="$stRec.$id" exact="$stId"/>
+                <set_value name="$stRec.$refunding" exact="true"/>
+                <do_if value="$stWhy != ''">
+                  <set_value name="$stRec.$why" exact="$stWhy"/>
+                </do_if>
+                <do_elseif value="$stRec.$why?">
+                  <set_value name="$stWhy" exact="'' + $stRec.$why"/>
+                </do_elseif>
+                <set_value name="$svRefDue" exact="[$stAmt, 0].max"/>
+                <set_value name="$svAcct" exact="0"/>
+                <set_value name="$svGot" exact="0"/>
+                <set_value name="$mlB" exact="player.money"/>
+                <set_value name="$svHasFac" exact="if $stAuth != '' and faction.{$stAuth}? then 1 else 0"/>
+                <do_if value="$svHasFac == 1">
+                  <do_if value="faction.{$stAuth}.hasownaccount">
+                    <set_value name="$svAcct" exact="1"/>
+                    <do_if value="faction.{$stAuth}.money lt $svRefDue * 1Cr">
+                      <set_value name="$svRefDue" exact="(faction.{$stAuth}.money / 1Cr)i"/>
+                    </do_if>
+                  </do_if>
+                  <do_if value="$svRefDue gt 0">
+                    <set_value name="$mlB" exact="player.money"/>
+                    <transfer_money from="faction.{$stAuth}" to="faction.player" amount="$svRefDue * 1Cr"/>
+                    <run_actions ref="md.ai_influence_chat.Money_log">
+                      <param name="why" value="'survey lead refund ' + $stKind"/>
+                      <param name="who" value="faction.{$stAuth}.knownname"/>
+                      <param name="before" value="$mlB"/>
+                    </run_actions>
+                    <set_value name="$svGot" exact="((player.money - $mlB) / 1Cr)i"/>
+                  </do_if>
+                </do_if>
+                <set_value name="$svLeft" exact="[$stAmt - $svGot, 0].max"/>
+                <set_value name="$svFinal" exact="if $svLeft le 0 or $svHasFac == 0 then 1 else 0"/>
+                <set_value name="$stRec.$amt" exact="$svLeft"/>
+                <do_if value="$svGot gt 0">
+                  <set_value name="$stNextSeq" exact="$stSeq + 1"/>
+                  <set_value name="$stRec.$seq" exact="$stNextSeq"/>
+                  <run_actions ref="md.ai_influence_chat.Pay_reverse">
+                    <param name="pid" value="'svref_' + $stId + '_r' + $stNextSeq"/>
+                    <param name="original" value="$stPid"/>
+                    <param name="fac" value="$stAuth"/>
+                    <param name="before" value="$mlB"/>
+                    <param name="why" value="'survey lead refund ' + $stKind"/>
+                    <param name="final" value="$svFinal"/>
+                  </run_actions>
+                </do_if>
+                <do_elseif value="$svFinal == 1">
+                  <raise_lua_event name="'AIChat.pay_close'" param="'pid=' + $stPid"/>
+                </do_elseif>
+                <do_if value="$svFinal == 1">
+                  <set_value name="$stRec.$amt" exact="0"/>
+                  <set_value name="$stRec.$settled" exact="true"/>
+                  <remove_value name="md.aic_survey.Survey.$Paid.{$stKey}"/>
+                </do_if>
+                <debug_text text="'AIC SURVEY REFUND ' + $stId + ' cr=' + ($svGot)i + ' due=' + ($stAmt)i + ' left=' + ($svLeft)i + ' final=' + $svFinal + ' why=' + $stWhy + ' acct=' + $svAcct" filter="general"/>
+                <raise_lua_event name="'AIChat.survey_refunded'" param="'id=' + $stId + '|ok=1|refund=' + ($svGot)i + '|due=' + ($stAmt)i + '|left=' + ($svLeft)i + '|orig=' + ($stOrig)i + '|final=' + $svFinal + '|why=' + $stWhy + '|acct=' + $svAcct + '|now=' + (player.age)i"/>
+              </do_elseif>
+            </do_if>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

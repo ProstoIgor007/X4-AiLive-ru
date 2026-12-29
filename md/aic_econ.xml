@@ -1,0 +1,208 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_econ" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- AiLive #890 SPEC-890 COUNCIL ECONOMIC STATECRAFT, slice A1: sanctions between AI realms (aic_econ.lua decides nothing
+       either: the realm's council chose the move from a closed list; Lua checked it; this file carries it out).
+         Econ        MD's own copy of the sanctioned pairs (Econ.$Embargo, '$by_on' -> the game time it ends), both directions.
+                     md Trade_tick reads it: no new supply run between a sanctioned pair. It ends on its own (a time).
+         Econ_apply  re-checks the parties the way Strat_apply does (both exist, neither Xenon, Kha'ak nor the player, both
+                     active, relation not locked by the game) and carries the move out:
+                       impose / tighten - the relation cools by the hit, never past -0.09 and never at all at or below it (the
+                                          denounce rule: enemies, not war); impose writes the pair into Econ.$Embargo;
+                                          tighten (full sanction) ends a supply pact or council under way between them
+                       comply          - a payment under the ACCOUNT RULE: both own a real account = transfer_money, read back;
+                                          neither = the mod's ledger only (Lua's TreasuryMove, for exactly what is answered
+                                          here); one of each = refused (a dummy account holds a random sum: a transfer would
+                                          create or swallow money). A demand to stop trading ends a supply pact with that realm.
+                       lift / expire   - the pair leaves Econ.$Embargo, both ways
+                     then the logbook (the council's own statement), one galaxy event (who, what, cause - composed in Lua),
+                     a popup only when the player is friendly with one side, and the result back to Lua (econ_applied; and
+                     strat_applied for the councils' book when the move was a council's).
+         Econ_sync   rebuilds Econ.$Embargo from Lua's record (at load, each census, OFF): three pairs per event.
+       Nothing here moves the player's money, mints or rewards anything. -->
+  <cues>
+    <cue name="Econ" namespace="this">
+      <actions>
+        <set_value name="Econ.$Embargo" exact="table[]"/>
+      </actions>
+    </cue>
+    <cue name="Econ_apply" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'econ_apply'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'econ_apply'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$ep" exact="event.param3"/>
+        <set_value name="$eF" exact="if $ep.$fac? then '' + $ep.$fac else ''"/>
+        <set_value name="$eT" exact="if $ep.$target? then '' + $ep.$target else ''"/>
+        <set_value name="$eK" exact="if $ep.$kind? then '' + $ep.$kind else ''"/>
+        <set_value name="$eMsg" exact="if $ep.$msg? then '' + $ep.$msg else ''"/>
+        <set_value name="$eSaid" exact="if $ep.$statement? then '' + $ep.$statement else ''"/>
+        <set_value name="$ePop" exact="if $ep.$pop? then $ep.$pop else 0"/>
+        <set_value name="$eHit" exact="if $ep.$hit? then $ep.$hit else 0"/>
+        <set_value name="$eH" exact="if $ep.$hours? then $ep.$hours else 0"/>
+        <set_value name="$ePay" exact="if $ep.$pay? then ($ep.$pay)i else 0"/>
+        <set_value name="$eCut" exact="if $ep.$cut? then '' + $ep.$cut else ''"/>
+        <run_actions ref="md.AIC_Treaty.Treaty_move_bar" result="$eAccordBar">
+          <param name="fac" value="$eF"/><param name="target" value="$eT"/><param name="kind" value="$eK"/>
+        </run_actions>
+        <set_value name="$eBad" exact="''"/>
+        <set_value name="$eOld" exact="0"/>
+        <set_value name="$eNew" exact="0"/>
+        <set_value name="$eAcct" exact="''"/>
+        <set_value name="$ePaid" exact="0"/>
+        <set_value name="$eEnded" exact="0"/>
+        <set_value name="$eX" exact="''"/>
+        <do_if value="not Econ.$Embargo?">
+          <set_value name="Econ.$Embargo" exact="table[]"/>
+        </do_if>
+        <do_if value="$eF == '' or $eT == '' or $eF == $eT or $eF == 'player' or $eT == 'player' or $eF == 'xenon' or $eT == 'xenon' or $eF == 'khaak' or $eT == 'khaak' or not faction.{$eF}? or not faction.{$eT}?">
+          <set_value name="$eBad" exact="'invalid parties [' + $eF + ' -> ' + $eT + ']'"/>
+        </do_if>
+        <do_elseif value="$eK == 'lift_sanction' or $eK == 'expire_sanction'">
+          <!-- ending a sanction is always possible: the pair leaves the copy both ways -->
+          <do_if value="Econ.$Embargo.{'$' + $eF + '_' + $eT}?">
+            <remove_value name="Econ.$Embargo.{'$' + $eF + '_' + $eT}"/>
+          </do_if>
+          <do_if value="Econ.$Embargo.{'$' + $eT + '_' + $eF}?">
+            <remove_value name="Econ.$Embargo.{'$' + $eT + '_' + $eF}"/>
+          </do_if>
+        </do_elseif>
+        <!-- #793 SPEC-409 18.1 the eligibility triad: a retired faction is never the subject of a move -->
+        <do_elseif value="not faction.{$eF}.isactive or not faction.{$eT}.isactive">
+          <set_value name="$eBad" exact="'a party is no longer an active faction'"/>
+        </do_elseif>
+        <do_elseif value="$eAccordBar != ''">
+          <set_value name="$eBad" exact="$eAccordBar"/>
+        </do_elseif>
+        <do_elseif value="faction.{$eF}.isrelationlocked or faction.{$eT}.isrelationlocked">
+          <set_value name="$eBad" exact="'the relation is locked by the game'"/>
+        </do_elseif>
+        <!-- STORY-PAIR: a refused imposition cannot leave a fabricated embargo or relation outcome. -->
+        <do_elseif value="($eK == 'impose_sanction' or $eK == 'tighten_sanction') and (faction.{$eF}.isdiplomacyexcluded.{faction.{$eT}} or faction.{$eT}.isdiplomacyexcluded.{faction.{$eF}})">
+          <set_value name="$eBad" exact="'diplomacy is currently excluded for this pair by the game'"/>
+        </do_elseif>
+        <do_elseif value="$eK == 'impose_sanction' or $eK == 'tighten_sanction'">
+          <set_value name="$eOld" exact="faction.{$eF}.relationto.{faction.{$eT}}"/>
+          <set_value name="$eNew" exact="$eOld"/>
+          <!-- the denounce rule (Strat_apply): never past -0.09, and a relation already at or below it is left alone -->
+          <do_if value="$eHit gt 0 and $eOld gt -0.09">
+            <set_value name="$eNew" exact="[$eOld - $eHit, -0.09].max"/>
+            <do_if value="not faction.{$eF}.isdiplomacyexcluded.{faction.{$eT}} and not faction.{$eT}.isdiplomacyexcluded.{faction.{$eF}}">
+              <set_faction_relation faction="faction.{$eF}" otherfaction="faction.{$eT}" value="$eNew"/>
+            </do_if>
+            <do_else><debug_text text="'AIC STORY-PAIR relation change held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+            <do_if value="not faction.{$eT}.isdiplomacyexcluded.{faction.{$eF}} and not faction.{$eF}.isdiplomacyexcluded.{faction.{$eT}}">
+              <set_faction_relation faction="faction.{$eT}" otherfaction="faction.{$eF}" value="$eNew"/>
+            </do_if>
+            <do_else><debug_text text="'AIC STORY-PAIR relation change held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+            <set_value name="$eNew" exact="faction.{$eF}.relationto.{faction.{$eT}}"/>
+          </do_if>
+          <do_if value="$eK == 'impose_sanction'">
+            <set_value name="Econ.$Embargo.{'$' + $eF + '_' + $eT}" exact="player.age + $eH * 1h"/>
+            <set_value name="Econ.$Embargo.{'$' + $eT + '_' + $eF}" exact="player.age + $eH * 1h"/>
+          </do_if>
+          <do_else>
+            <set_value name="$eX" exact="$eT"/>
+          </do_else>
+        </do_elseif>
+        <do_elseif value="$eK == 'comply_sanction' and $ePay gt 0">
+          <!-- the account rule: real to real, read back; ledger to ledger; never one of each -->
+          <do_if value="faction.{$eF}.hasownaccount and faction.{$eT}.hasownaccount">
+            <set_value name="$eAcct" exact="'real'"/>
+            <!-- the stored sum in full, or nothing: the news Lua composed names that sum, so an account short of it refuses
+                 instead of paying part (review #890 5e) -->
+            <do_if value="faction.{$eF}.money lt $ePay * 1Cr">
+              <set_value name="$eBad" exact="'their account cannot pay ' + $ePay + ' Cr in full'"/>
+            </do_if>
+            <do_else>
+              <set_value name="$eB" exact="faction.{$eT}.money"/>
+              <transfer_money from="faction.{$eF}" to="faction.{$eT}" amount="$ePay * 1Cr"/>
+              <set_value name="$ePaid" exact="((faction.{$eT}.money - $eB) / 1Cr)i"/>
+              <do_if value="$ePaid le 0">
+                <set_value name="$eBad" exact="'the payment did not go through'"/>
+              </do_if>
+            </do_else>
+          </do_if>
+          <do_elseif value="not faction.{$eF}.hasownaccount and not faction.{$eT}.hasownaccount">
+            <set_value name="$eAcct" exact="'ledger'"/>
+            <set_value name="$ePaid" exact="$ePay"/>
+          </do_elseif>
+          <do_else>
+            <set_value name="$eAcct" exact="'mixed'"/>
+            <set_value name="$eBad" exact="'only one of them keeps its own account - nothing can move between them'"/>
+          </do_else>
+        </do_elseif>
+        <do_elseif value="$eK == 'comply_sanction' and $eCut != ''">
+          <set_value name="$eX" exact="$eCut"/>
+        </do_elseif>
+        <do_elseif value="$eK != 'warn_sanction' and $eK != 'defy_sanction'">
+          <set_value name="$eBad" exact="'unknown kind ' + $eK"/>
+        </do_elseif>
+        <!-- a full sanction, or a demand to stop trading given in to: a supply pact or council under way between them ends -->
+        <do_if value="$eBad == '' and $eX != '' and md.ai_influence_chat.TradeCouncil.$Pact?">
+          <set_value name="$eP" exact="md.ai_influence_chat.TradeCouncil.$Pact"/>
+          <do_if value="$eP.$a? and $eP.$b? and (($eP.$a == $eF and $eP.$b == $eX) or ($eP.$a == $eX and $eP.$b == $eF))">
+            <set_value name="md.ai_influence_chat.TradeCouncil.$Pact" exact="table[]"/>
+            <set_value name="$eEnded" exact="1"/>
+          </do_if>
+          <set_value name="$eP" exact="md.ai_influence_chat.TradeCouncil.$Pending"/>
+          <do_if value="$eP.$a? and $eP.$b? and (($eP.$a == $eF and $eP.$b == $eX) or ($eP.$a == $eX and $eP.$b == $eF))">
+            <set_value name="md.ai_influence_chat.TradeCouncil.$Pending" exact="table[]"/>
+            <set_value name="$eEnded" exact="1"/>
+          </do_if>
+        </do_if>
+        <!-- a demand to stop trading given in to ends a supply pact with that realm: the news says so (review #890 5a); a full
+             sanction's own text already says any pact between the two ends -->
+        <do_if value="$eEnded == 1 and $eK == 'comply_sanction' and $eMsg != '' and faction.{$eX}?">
+          <set_value name="$eMsg" exact="$eMsg + ' Its supply pact with ' + faction.{$eX}.knownname + ' ends.'"/>
+        </do_if>
+        <do_if value="$eBad == ''">
+          <do_if value="$eSaid != ''">
+            <run_actions ref="md.ai_influence_galaxynews.Log_write">
+              <param name="title" value="faction.{$eF}.knownname + ' - ' + (if $eK == 'warn_sanction' then 'Sanctions Warning' else (if $eK == 'impose_sanction' then 'Sanctions' else (if $eK == 'tighten_sanction' then 'Full Sanctions' else (if $eK == 'comply_sanction' then 'Demand Met' else (if $eK == 'defy_sanction' then 'Demand Defied' else 'Sanctions Lifted')))))"/>
+              <param name="body" value="$eSaid"/><param name="cat" value="'diplomacy'"/><param name="tab" value="'econ'"/><param name="fac" value="faction.{$eF}"/>
+            </run_actions>
+          </do_if>
+          <do_if value="$eMsg != ''">
+            <raise_lua_event name="'AIChat.world_event'" param="'kind=shift|ap=economic|a=' + faction.{$eF}.knownname + '|b=' + faction.{$eT}.knownname + '|af=' + $eF + '|bf=' + $eT + '|org=' + $eF + '|to=' + $eMsg"/>
+            <do_if value="$ePop == 1">
+              <show_notification text="'[Galaxy News] ' + $eMsg"/>
+            </do_if>
+          </do_if>
+        </do_if>
+        <debug_text text="'AIC ECON APPLY ' + $eF + ' -> ' + $eT + ' ' + $eK + ': rel ' + $eOld + ' -> ' + $eNew + (if $eAcct != '' then ' account=' + $eAcct + ' paid=' + $ePaid else '') + (if $eEnded gt 0 then ' (a supply pact between them ended)' else '') + (if $eBad != '' then ' REFUSED: ' + $eBad else '')" filter="general"/>
+        <raise_lua_event name="'AIChat.econ_applied'" param="'fac=' + $eF + '|target=' + $eT + '|kind=' + $eK + '|old=' + $eOld + '|new=' + $eNew + '|acct=' + $eAcct + '|paid=' + $ePaid + '|ended=' + $eEnded + '|bad=' + $eBad"/>
+        <do_if value="$ep.$council? and $ep.$council == 1">
+          <raise_lua_event name="'AIChat.strat_applied'" param="'fac=' + $eF + '|target=' + $eT + '|kind=' + $eK + '|old=' + $eOld + '|new=' + $eNew + '|bad=' + $eBad"/>
+        </do_if>
+      </actions>
+    </cue>
+    <cue name="Econ_sync" instantiate="true" namespace="this">
+      <conditions>
+        <check_any>
+          <event_ui_triggered screen="'ai_influence'" control="'econ_sync'"/>
+          <event_object_signalled object="player.entity" param="'aic_rt'" param2="'econ_sync'"/>
+        </check_any>
+      </conditions>
+      <actions>
+        <set_value name="$es" exact="event.param3"/>
+        <set_value name="$esN" exact="if $es.$n? then $es.$n else 0"/>
+        <do_if value="not Econ.$Embargo? or ($es.$reset? and $es.$reset == 1)">
+          <set_value name="Econ.$Embargo" exact="table[]"/>
+        </do_if>
+        <do_all exact="$esN" counter="$esI">
+          <set_value name="$esA" exact="if $es.{'$a' + $esI}? then '' + $es.{'$a' + $esI} else ''"/>
+          <set_value name="$esB" exact="if $es.{'$b' + $esI}? then '' + $es.{'$b' + $esI} else ''"/>
+          <set_value name="$esH" exact="if $es.{'$h' + $esI}? then $es.{'$h' + $esI} else 0"/>
+          <do_if value="$esA != '' and $esB != '' and $esA != $esB and $esH gt 0">
+            <set_value name="Econ.$Embargo.{'$' + $esA + '_' + $esB}" exact="player.age + $esH * 1h"/>
+            <set_value name="Econ.$Embargo.{'$' + $esB + '_' + $esA}" exact="player.age + $esH * 1h"/>
+          </do_if>
+        </do_all>
+        <debug_text text="'AIC ECON SYNC ' + $esN + ' pair(s)' + (if $es.$reset? and $es.$reset == 1 then ' (copy rebuilt)' else '') + ' - ' + Econ.$Embargo.keys.count + ' key(s) held'" filter="general"/>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

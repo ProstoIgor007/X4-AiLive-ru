@@ -1,0 +1,349 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_blockade" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- CLAUDE (Gemini offline) build 995, SPEC-ECON-STATECRAFT-2 S3+S4 (#179; Ken 2026-11-29: "if a faction finds like a shitload of
+       the rarest material in some sector ... they blockade that sector", "an ally faction could blockade a sector and not let their
+       allies in ... this is more lucrative than our alliance").
+       1. RICH SECTORS: every 30 min, each realm's richest sector it OWNS, from the engine's own yield ratings (sector.yieldrating per
+          resource ware, 0-15) weighed by the ware's average price, goes to the realm's council (aic_strategy.lua).
+       2. A council that chooses to blockade it sends its own warships to hold it (AiLive's protect order, the realm's own ships only),
+          and while at least one of its warships is in the sector, other realms' miners and freighters there are turned back to the
+          nearest sector their own realm owns (the vanilla MoveWait order; their default order resumes after). Allies pass unless the
+          council chose to shut them out too. Never the player's ships, never Xenon or Kha'ak, never a realm at war with the
+          blockader (its warships fight them anyway), never the same ship twice in 10 minutes, at most 3 a minute.
+       3. Every start, stop and end is reported to Lua: the stopped realm's council is pressed to answer and records the grievance.
+       Nothing is spawned, no cargo is taken, no relation is changed here. -->
+  <cues>
+    <cue name="Blockade" namespace="this">
+      <actions>
+        <set_value name="$Active" exact="table[]"/>
+        <set_value name="$Rich" exact="table[]"/>
+        <set_value name="$Stopped" exact="table[]"/>
+        <set_value name="$Mode" exact="2"/>
+        <set_value name="$RichAt" exact="0s"/>
+      </actions>
+      <cues>
+        <cue name="Blockade_loaded" instantiate="true">
+          <conditions>
+            <event_game_loaded/>
+          </conditions>
+          <actions>
+            <!-- #59 PERF-2: stagger initial scan to +241 s while preserving any already-scheduled later window -->
+            <do_if value="not Blockade.$RichAt? or Blockade.$RichAt le player.age + 241s">
+              <set_value name="Blockade.$RichAt" exact="player.age + 241s"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <!-- 1. each realm's richest owned sector -->
+        <cue name="Rich_scan" instantiate="true" checkinterval="1min" checktime="player.age + 241s">
+          <conditions>
+            <check_value value="player.age ge Blockade.$RichAt"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$galaxy_scan == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfCounts.$Rich_scan" exact="(if md.ai_influence_chat.Chat_boot.$perfCounts.$Rich_scan? then md.ai_influence_chat.Chat_boot.$perfCounts.$Rich_scan else 0) + 1"/>
+            </do_if>
+            <set_value name="Blockade.$RichAt" exact="player.age + 30min"/>
+            <set_value name="$realms" exact="['argon', 'antigone', 'hatikvah', 'alliance', 'teladi', 'ministry', 'paranid', 'holyorder', 'trinity', 'split', 'freesplit', 'fallensplit', 'boron', 'terran', 'pioneers', 'yaki']"/>
+            <!-- the mineable wares, read by id the way vanilla reads them ($sector.yieldrating.{$ware}); live 995: $sector.resources
+                 is not readable on a sector -->
+            <set_value name="$mineables" exact="[]"/>
+            <do_for_each name="$mid" in="['nividium', 'silicon', 'ore', 'ice', 'methane', 'helium', 'hydrogen', 'rawscrap']">
+              <do_if value="ware.{$mid}?">
+                <append_to_list name="$mineables" exact="ware.{$mid}"/>
+              </do_if>
+            </do_for_each>
+            <do_for_each name="$rf" in="$realms">
+              <do_if value="faction.{$rf}? and faction.{$rf}.isactive">
+                <find_sector name="$rSecs" owner="faction.{$rf}" space="player.galaxy" multiple="true"/>
+                <set_value name="$bestS" exact="null"/>
+                <set_value name="$bestV" exact="0"/>
+                <set_value name="$bestW" exact="null"/>
+                <set_value name="$bestR" exact="0"/>
+                <do_for_each name="$rs" in="$rSecs">
+                  <set_value name="$sv" exact="0"/>
+                  <set_value name="$topW" exact="null"/>
+                  <set_value name="$topV" exact="0"/>
+                  <set_value name="$topR" exact="0"/>
+                  <do_for_each name="$rw" in="$mineables">
+                    <set_value name="$yr" exact="@$rs.yieldrating.{$rw}"/>
+                    <do_if value="$yr != null and $yr gt 0">
+                      <set_value name="$wv" exact="$yr * (if @$rw.averageprice != null and $rw.averageprice gt 0Cr then ($rw.averageprice / 1Cr)i else 1)"/>
+                      <set_value name="$sv" exact="$sv + $wv"/>
+                      <do_if value="$wv gt $topV">
+                        <set_value name="$topV" exact="$wv"/>
+                        <set_value name="$topW" exact="$rw"/>
+                        <set_value name="$topR" exact="$yr"/>
+                      </do_if>
+                    </do_if>
+                  </do_for_each>
+                  <do_if value="$sv gt $bestV and $topW != null">
+                    <set_value name="$bestS" exact="$rs"/>
+                    <set_value name="$bestV" exact="$sv"/>
+                    <set_value name="$bestW" exact="$topW"/>
+                    <set_value name="$bestR" exact="$topR"/>
+                  </do_if>
+                </do_for_each>
+                <set_value name="$act" exact="if Blockade.$Active.{'$' + $rf}? then Blockade.$Active.{'$' + $rf} else null"/>
+                <do_if value="$bestS != null">
+                  <set_value name="Blockade.$Rich.{'$' + $rf}" exact="$bestS"/>
+                  <raise_lua_event name="'AIChat.blockade_rich'" param="'fac=' + $rf + '|sec=' + $bestS.knownname + '|ware=' + $bestW.name + '|r=' + $bestR + '|v=' + $bestV + '|act=' + (if $act then 1 else 0) + '|asec=' + (if $act then $act.$sec.knownname else '') + '|allies=' + (if $act and $act.$allies then 1 else 0)"/>
+                </do_if>
+              </do_if>
+            </do_for_each>
+            <debug_text text="'AIC BLOCKADE rich scan: ' + Blockade.$Rich.keys.count + ' realms, ' + Blockade.$Active.keys.count + ' blockades'" filter="general"/>
+          </actions>
+        </cue>
+
+        <!-- 2. start / lift / mode, from the councils (aic_strategy.lua) and the SETTINGS page -->
+        <cue name="Blockade_order" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_blockade'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_blockade'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$op" exact="if event.param3? and event.param3.$op? then '' + event.param3.$op else ''"/>
+            <set_value name="$fac" exact="if event.param3? and event.param3.$fac? then '' + event.param3.$fac else ''"/>
+            <do_if value="$op == 'mode'">
+              <set_value name="Blockade.$Mode" exact="if event.param3.$mode? then (event.param3.$mode)i else 2"/>
+              <!-- CLAUDE build 1011 (review P2, #179): RIVALS ONLY reaches the blockades already standing - none turns back an ally -->
+              <do_if value="Blockade.$Mode == 1">
+                <do_for_each name="$ok" in="Blockade.$Active.keys.list">
+                  <set_value name="Blockade.$Active.{$ok}.$allies" exact="false"/>
+                </do_for_each>
+              </do_if>
+              <do_if value="Blockade.$Mode == 0">
+                <do_for_each name="$ok" in="Blockade.$Active.keys.list">
+                  <run_actions ref="Blockade_end">
+                    <param name="key" value="$ok"/>
+                    <param name="why" value="'off'"/>
+                  </run_actions>
+                </do_for_each>
+              </do_if>
+            </do_if>
+            <do_elseif value="$op == 'lift' and $fac != ''">
+              <do_if value="Blockade.$Active.{'$' + $fac}?">
+                <run_actions ref="Blockade_end">
+                  <param name="key" value="'$' + $fac"/>
+                  <param name="why" value="'lifted'"/>
+                </run_actions>
+              </do_if>
+            </do_elseif>
+            <do_elseif value="$op == 'start' and $fac != ''">
+              <set_value name="$why" exact="''"/>
+              <set_value name="$want" exact="if event.param3.$sec? then '' + event.param3.$sec else ''"/>
+              <set_value name="$bSec" exact="if Blockade.$Rich.{'$' + $fac}? then Blockade.$Rich.{'$' + $fac} else null"/>
+              <do_if value="Blockade.$Mode == 0">
+                <set_value name="$why" exact="'blockades are off'"/>
+              </do_if>
+              <do_elseif value="not faction.{$fac}? or $fac == 'player' or $fac == 'xenon' or $fac == 'khaak'">
+                <set_value name="$why" exact="'not a realm'"/>
+              </do_elseif>
+              <do_elseif value="Blockade.$Active.{'$' + $fac}?">
+                <set_value name="$why" exact="'already blockading'"/>
+              </do_elseif>
+              <do_elseif value="not $bSec or not $bSec.exists or $bSec.knownname != $want">
+                <set_value name="$why" exact="'not the realm\'s rich sector'"/>
+              </do_elseif>
+              <do_elseif value="$bSec.owner != faction.{$fac}">
+                <set_value name="$why" exact="'the realm no longer holds it'"/>
+              </do_elseif>
+              <do_if value="$why == ''">
+                <set_value name="$hours" exact="if event.param3.$hours? then [[(event.param3.$hours)i, 2].max, 24].min else 12"/>
+                <set_value name="$allies" exact="event.param3.$allies? and (event.param3.$allies)i == 1 and Blockade.$Mode == 2"/>
+                <!-- the realm's own warships nearest the sector (M, L, XL fighting ships with a pilot, not in someone's fleet), at most 2 -->
+                <find_ship name="$cands" owner="faction.{$fac}" space="player.galaxy" multiple="true"/>
+                <set_value name="$guards" exact="[]"/>
+                <do_all exact="2">
+                  <set_value name="$pick" exact="null"/>
+                  <set_value name="$pickD" exact="99"/>
+                  <do_for_each name="$c" in="$cands">
+                    <do_if value="$c.isoperational and not $c.isplayerowned and $c.primarypurpose == purpose.fight and ($c.isclass.ship_m or $c.isclass.ship_l or $c.isclass.ship_xl) and $c.pilot and $c.pilot.exists and not $c.commander and not $c.iscommandeered and $guards.indexof.{$c} == 0">
+                      <set_value name="$gd" exact="if $c.sector == $bSec then 0 else @$c.sector.gatedistance.{$bSec}"/>
+                      <do_if value="$gd != null and $gd ge 0 and $gd le 3 and $gd lt $pickD">
+                        <set_value name="$pick" exact="$c"/>
+                        <set_value name="$pickD" exact="$gd"/>
+                      </do_if>
+                    </do_if>
+                  </do_for_each>
+                  <do_if value="$pick == null">
+                    <break/>
+                  </do_if>
+                  <append_to_list name="$guards" exact="$pick"/>
+                </do_all>
+                <set_value name="$names" exact="''"/>
+                <set_value name="$gOrders" exact="[]"/>
+                <do_for_each name="$g" in="$guards">
+                  <set_value name="$gN0" exact="if $g.orders? then $g.orders.count else 0"/>
+                  <create_order object="$g" id="'AICOpordProtect'">
+                    <param name="destination" value="[$bSec, $bSec.coreposition]"/>
+                    <param name="opordradius" value="30000"/>
+                    <param name="aggressive" value="true"/>
+                    <param name="leasetag" value="'blk:' + $fac"/>
+                    <param name="timeout" value="$hours * 1h"/>
+                  </create_order>
+                  <!-- the order just queued is the last in the guard's queue; the blockade's end cancels this order only (build 1011).
+                       build 1020 (review P2, #179): recorded only when the queue really grew and its last entry is this protect order -
+                       an order that never entered the queue must not leave the guard's own earlier order on the cancel list -->
+                  <do_if value="$g.orders? and $g.orders.count gt $gN0 and $g.orders.{$g.orders.count}.id == 'AICOpordProtect'">
+                    <append_to_list name="$gOrders" exact="$g.orders.{$g.orders.count}"/>
+                  </do_if>
+                  <do_else>
+                    <debug_text text="'AIC BLOCKADE ' + $fac + ': ' + $g.knownname + ' did not take the protect order (queue ' + $gN0 + ')'" filter="general"/>
+                  </do_else>
+                  <set_value name="$names" exact="$names + (if $names == '' then '' else ', ') + $g.knownname"/>
+                </do_for_each>
+                <set_value name="Blockade.$Active.{'$' + $fac}" exact="table[$fac = $fac, $sec = $bSec, $until = player.age + $hours * 1h, $allies = $allies, $guards = $guards, $orders = $gOrders, $t = player.age, $stops = 0, $unmanned = false]"/>
+                <debug_text text="'AIC BLOCKADE start ' + $fac + ' ' + $bSec.knownname + ' for ' + $hours + ' h allies-shut=' + $allies + ' guards=' + $guards.count + ' [' + $names + ']'" filter="general"/>
+                <raise_lua_event name="'AIChat.blockade_state'" param="'fac=' + $fac + '|op=start|ok=1|sec=' + $bSec.knownname + '|allies=' + (if $allies then 1 else 0) + '|hours=' + $hours + '|guards=' + $guards.count + '|names=' + $names"/>
+              </do_if>
+              <do_else>
+                <debug_text text="'AIC BLOCKADE refused ' + $fac + ' ' + $want + ': ' + $why" filter="general"/>
+                <raise_lua_event name="'AIChat.blockade_state'" param="'fac=' + $fac + '|op=start|ok=0|sec=' + $want + '|why=' + $why"/>
+              </do_else>
+            </do_elseif>
+          </actions>
+        </cue>
+
+
+        <!-- 3. the blockade at work: once a minute, while the realm has a warship in the sector -->
+        <cue name="Blockade_enforce" instantiate="true" checkinterval="1min">
+          <conditions>
+            <check_value value="Blockade.$Active.keys.count gt 0"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$galaxy_scan == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfCounts.$Blockade_enforce" exact="(if md.ai_influence_chat.Chat_boot.$perfCounts.$Blockade_enforce? then md.ai_influence_chat.Chat_boot.$perfCounts.$Blockade_enforce else 0) + 1"/>
+            </do_if>
+            <do_for_each name="$key" in="Blockade.$Active.keys.list">
+              <set_value name="$b" exact="Blockade.$Active.{$key}"/>
+              <set_value name="$bf" exact="faction.{$b.$fac}"/>
+              <do_if value="player.age ge $b.$until">
+                <run_actions ref="Blockade_end">
+                  <param name="key" value="$key"/>
+                  <param name="why" value="'expired'"/>
+                </run_actions>
+              </do_if>
+              <do_elseif value="not $b.$sec.exists or $b.$sec.owner != $bf">
+                <run_actions ref="Blockade_end">
+                  <param name="key" value="$key"/>
+                  <param name="why" value="'lost'"/>
+                </run_actions>
+              </do_elseif>
+              <do_else>
+                <find_ship name="$here" space="$b.$sec" multiple="true"/>
+                <set_value name="$warden" exact="null"/>
+                <do_for_each name="$h" in="$here">
+                  <do_if value="not $warden and $h.isoperational and $h.owner == $bf and not $h.isplayerowned and $h.primarypurpose == purpose.fight and ($h.isclass.ship_m or $h.isclass.ship_l or $h.isclass.ship_xl)">
+                    <set_value name="$warden" exact="$h"/>
+                  </do_if>
+                </do_for_each>
+                <do_if value="not $warden">
+                  <do_if value="not $b.$unmanned">
+                    <set_value name="$b.$unmanned" exact="true"/>
+                    <debug_text text="'AIC BLOCKADE unmanned ' + $b.$fac + ' ' + $b.$sec.knownname + ': no warship of the realm in the sector, nobody is stopped'" filter="general"/>
+                    <raise_lua_event name="'AIChat.blockade_state'" param="'fac=' + $b.$fac + '|op=unmanned|ok=1|sec=' + $b.$sec.knownname"/>
+                  </do_if>
+                </do_if>
+                <do_else>
+                  <set_value name="$b.$unmanned" exact="false"/>
+                  <set_value name="$n" exact="0"/>
+                  <do_for_each name="$s" in="$here">
+                    <do_if value="$n lt 3 and $s.isoperational and not $s.isplayerowned and $s.owner and $s.owner != faction.player and $s.owner != $bf and $s.owner != faction.xenon and $s.owner != faction.khaak and ($s.primarypurpose == purpose.mine or $s.primarypurpose == purpose.trade) and not $s.iscommandeered and $s.pilot and $s.pilot.exists and $bf.relationto.{$s.owner} gt -0.1 and ($b.$allies or $bf.relationto.{$s.owner} lt 0.5) and not (Blockade.$Stopped.{$s}? and player.age lt Blockade.$Stopped.{$s})">
+                      <!-- SPEC-SAFE-PASSAGE-PACTS-1 S2 (#192): O(1) blockade safe-conduct corridor check -->
+                      <set_value name="$spBlockSkip" exact="false"/>
+                      <do_if value="global.$aicSafePass? and global.$aicSafePass.{'$' + $b.$fac}?">
+                        <set_value name="$spBTab" exact="global.$aicSafePass.{'$' + $b.$fac}"/>
+                        <set_value name="$spBHolder" exact="$s.owner.id"/>
+                        <do_if value="not ($spBTab.{'$b_' + $spBHolder}? and player.age lt $spBTab.{'$b_' + $spBHolder})">
+                          <set_value name="$spBSec" exact="if $b.$sec.macro? then '__' + $b.$sec.macro.id else ''"/>
+                          <set_value name="$spBSKey" exact="$spBHolder + '__' + $s.idcode"/>
+                          <do_if value="($spBTab.{'$bs_' + $spBSKey}? and player.age lt $spBTab.{'$bs_' + $spBSKey}) or ($spBSec != '' and $spBTab.{'$bs_' + $spBSKey + $spBSec}? and player.age lt $spBTab.{'$bs_' + $spBSKey + $spBSec}) or ($spBTab.{'$bf_' + $spBHolder}? and player.age lt $spBTab.{'$bf_' + $spBHolder}) or ($spBSec != '' and $spBTab.{'$bf_' + $spBHolder + $spBSec}? and player.age lt $spBTab.{'$bf_' + $spBHolder + $spBSec})">
+                            <set_value name="$spBlockSkip" exact="true"/>
+                          </do_if>
+                        </do_if>
+                      </do_if>
+                      <do_if value="$spBlockSkip">
+                        <debug_text text="'AIC SAFEPASS blockade_skip ' + $s.idcode + ' (' + $s.owner.id + ') fac=' + $b.$fac + ' sec=' + $b.$sec.knownname" filter="general"/>
+                      </do_if>
+                      <do_else>
+                        <!-- the nearest sector the ship's own realm owns -->
+                        <find_sector name="$homes" owner="$s.owner" space="player.galaxy" multiple="true"/>
+                        <set_value name="$home" exact="null"/>
+                        <set_value name="$homeD" exact="99"/>
+                        <do_for_each name="$hm" in="$homes">
+                          <do_if value="$hm != $b.$sec">
+                            <set_value name="$hd" exact="@$b.$sec.gatedistance.{$hm}"/>
+                            <do_if value="$hd != null and $hd ge 1 and $hd lt $homeD">
+                              <set_value name="$home" exact="$hm"/>
+                              <set_value name="$homeD" exact="$hd"/>
+                            </do_if>
+                          </do_if>
+                        </do_for_each>
+                        <do_if value="$home">
+                          <create_order object="$s" id="'MoveWait'" immediate="true">
+                            <param name="destination" value="[$home, $home.coreposition]"/>
+                          </create_order>
+                          <set_value name="Blockade.$Stopped.{$s}" exact="player.age + 10min"/>
+                          <set_value name="$n" exact="$n + 1"/>
+                          <set_value name="$b.$stops" exact="$b.$stops + 1"/>
+                          <debug_text text="'AIC BLOCKADE turned back ' + $s.knownname + ' ' + $s.idcode + ' (' + $s.owner.id + ') from ' + $b.$sec.knownname + ' to ' + $home.knownname + ' by ' + $warden.knownname + ' (' + $b.$fac + ')'" filter="general"/>
+                          <raise_lua_event name="'AIChat.blockade_stop'" param="'fac=' + $b.$fac + '|victim=' + $s.owner.id + '|ship=' + $s.knownname + '|id=' + $s.idcode + '|sec=' + $b.$sec.knownname + '|home=' + $home.knownname + '|by=' + $warden.knownname + '|ally=' + (if $bf.relationto.{$s.owner} ge 0.5 then 1 else 0)"/>
+                        </do_if>
+                      </do_else>
+                    </do_if>
+                  </do_for_each>
+                </do_else>
+              </do_else>
+            </do_for_each>
+            <!-- forget old stops -->
+            <do_for_each name="$k" in="Blockade.$Stopped.keys.list">
+              <do_if value="player.age ge Blockade.$Stopped.{$k}">
+                <remove_value name="Blockade.$Stopped.{$k}"/>
+              </do_if>
+            </do_for_each>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+    <library name="Blockade_end" purpose="run_actions">
+      <params>
+        <param name="key"/>
+        <param name="why"/>
+      </params>
+      <actions>
+        <do_if value="Blockade.$Active.{$key}?">
+          <set_value name="$be" exact="Blockade.$Active.{$key}"/>
+          <!-- CLAUDE build 1011 (review P2, #179): cancel only the orders this blockade gave. A guard another operation has since
+               leased keeps that operation's order. (A blockade saved before 1011 has no order list and keeps the old guard sweep.) -->
+          <do_if value="$be.$orders?">
+            <do_for_each name="$bo" in="$be.$orders">
+              <do_if value="$bo and $bo.exists and $bo.id == 'AICOpordProtect'">
+                <run_actions ref="md.aic_order_priority.Order_cancel_when_clear">
+                  <param name="order" value="$bo"/>
+                </run_actions>
+              </do_if>
+            </do_for_each>
+          </do_if>
+          <do_else>
+            <do_for_each name="$bg" in="$be.$guards">
+              <do_if value="$bg.exists and $bg.isoperational and $bg.order and $bg.order.id == 'AICOpordProtect' and not $bg.isplayerowned">
+                <run_actions ref="md.aic_order_priority.Order_cancel_when_clear">
+                  <param name="order" value="$bg.order"/>
+                </run_actions>
+              </do_if>
+            </do_for_each>
+          </do_else>
+          <set_value name="$beSec" exact="if $be.$sec.exists then $be.$sec.knownname else '?'"/>
+          <debug_text text="'AIC BLOCKADE end ' + $be.$fac + ' ' + $beSec + ' (' + $why + ') after ' + $be.$stops + ' ships turned back'" filter="general"/>
+          <raise_lua_event name="'AIChat.blockade_state'" param="'fac=' + $be.$fac + '|op=' + $why + '|ok=1|sec=' + $beSec + '|stops=' + $be.$stops"/>
+          <remove_value name="Blockade.$Active.{$key}"/>
+        </do_if>
+      </actions>
+    </library>
+  </cues>
+</mdscript>

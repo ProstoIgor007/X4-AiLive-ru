@@ -1,0 +1,816 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_inspect" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- AiLive #896 SPEC-896 INSPECTIONS AND SMUGGLING (N6), slices S0 Listen and S1 Talk (no money). Final design: Notion
+       4064618ed15b8192ac25c4a87d85ae14. A patrol running vanilla's police recon finds contraband on the ship the commander flies;
+       vanilla signals 'police_illegalfound_player' to his ship and asks him to drop it (player.interaction). S0 watches that stop
+       from the moment it is found to vanilla's own outcome - cleared ('proceed' to his ship) or trouble ('ship_in_distress') -
+       each counted only once vanilla has released player.entity.$haltedby (D9: an impostor signal arrives with it still set).
+       S1 adds "Talk to the officer" (md/conversations.xml diff): the officer - the LLM, in aic_inspect.lua - decides from a closed
+       menu (confiscate / look_away / by_the_book / seize); this file carries out what he decided through vanilla's own branches:
+       the drop set is vanilla's own predicate (recon :1526 - all illegal cargo, plus the pilot's illegal inventory whenever the
+       hold was not 'onlycargo'), inventory first; look_away sets the police ship's 'policefoundcontraband' response to 'ignore'
+       (vanilla's lever, gm_rescue_ship.xml:724) so the crates are left where they float, restored 45 s after the outcome (the
+       clearing branch reads the response again after its 'proceed' and the 11204 line - recon :1630).
+       MD owns the stop's lifecycle (Watch): a conversation that ends closes the talk whatever Lua did; the police called away
+       mid-talk (recon :164-245) is 'overtaken'; no outcome 150 s after a close repairs $haltedby (Stuck_watch). Nothing here
+       moves money: the money lane waits for Ken's ruling on the #33 freeze (R-N6-9), the recon patch for R-N6-4.
+       NEW FILE: the first deploy needs a save-reload (slot 8). -->
+  <cues>
+    <cue name="Inspect" namespace="this">
+      <actions>
+        <set_value name="$n" exact="0"/>
+        <set_value name="$Cur" exact="null"/>
+        <set_value name="$Last" exact="null"/>
+        <!-- how a ruling reaches vanilla: 'cancel' (default, always safe - vanilla's two-minute window); 'menu' (vanilla's own comply
+             path, conversations.xml:1688) and 'proceed' are dev-only until probe P3 (sim inspect mode) -->
+        <set_value name="$CloseMode" exact="'cancel'"/>
+        <set_value name="$Stuck" exact="0"/>
+        <set_value name="$LoadT" exact="player.age"/>
+        <do_if value="player.entity">
+          <set_value name="player.entity.$aicInspReady" exact="1"/>
+        </do_if>
+        <debug_text text="'AIC INSPECT ready - police stops on the ship you fly are watched'" filter="general"/>
+      </actions>
+      <cues>
+        <!-- the choice in vanilla's wheel stays hidden until this file is registered (E13): the flag is set at start and on every load -->
+        <cue name="Ready" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_game_started/>
+              <event_game_loaded/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="player.entity">
+              <set_value name="player.entity.$aicInspReady" exact="1"/>
+            </do_if>
+            <set_value name="md.aic_inspect.Inspect.$LoadT" exact="player.age"/>
+            <!-- liveness on every later load too (the root cue's line prints once per save) - #896 review E13 -->
+            <debug_text text="'AIC INSPECT ready (loaded) - police stops on the ship you fly are watched'" filter="general"/>
+          </actions>
+        </cue>
+        <!-- a stop that was live when the game was saved: its talk is gone with the UI, so it is closed now and the stuck watchdog armed -->
+        <cue name="On_load" instantiate="true" namespace="this">
+          <conditions>
+            <event_game_loaded/>
+          </conditions>
+          <actions>
+            <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+            <do_if value="typeof $C == datatype.table">
+              <do_if value="$C.$state != 'closed'">
+                <set_value name="$C.$state" exact="'lapsed'"/>
+              </do_if>
+              <set_value name="$C.$closeT" exact="player.age"/>
+              <debug_text text="'AIC INSPECT lapsed on load ' + $C.$id + ' haltedby=' + (if @player.entity.$haltedby == $C.$police then 'this police' else (if @player.entity.$haltedby then 'other' else 'none'))" filter="general"/>
+              <signal_cue cue="md.aic_inspect.Stuck_watch"/>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- S0 FOUND: recon :1473 signals the commander's ship before it asks him to drop the cargo (event.param2 = the police ship) -->
+        <cue name="Found" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled group="global.$PlayerShipsGroup" param="'police_illegalfound_player'"/>
+          </conditions>
+          <actions>
+            <set_value name="$fp" exact="event.param2"/>
+            <set_value name="$fs" exact="event.object"/>
+            <do_if value="typeof md.aic_inspect.Inspect.$Cur == datatype.table">
+              <debug_text text="'AIC INSPECT second stop while ' + md.aic_inspect.Inspect.$Cur.$id + ' is live - left to vanilla (' + @$fp.knownname + ')'" filter="general"/>
+            </do_if>
+            <do_elseif value="$fs != player.occupiedship">
+              <debug_text text="'AIC INSPECT found on a ship the commander is not flying - left to vanilla'" filter="general"/>
+            </do_elseif>
+            <do_elseif value="not $fp or not $fp.isoperational or not @$fp.zone.policefaction">
+              <debug_text text="'AIC INSPECT found with no police faction here - left to vanilla'" filter="general"/>
+            </do_elseif>
+            <do_elseif value="$fp.zone.policefaction == faction.player">
+              <debug_text text="'AIC INSPECT found by the commander own police - left to vanilla'" filter="general"/>
+            </do_elseif>
+            <do_else>
+              <run_actions ref="md.aic_inspect.Mint">
+                <param name="police" value="$fp"/>
+                <param name="ship" value="$fs"/>
+              </run_actions>
+              <reset_cue cue="md.aic_inspect.Watch"/>
+              <signal_cue cue="md.aic_inspect.Watch"/>
+            </do_else>
+          </actions>
+        </cue>
+        <cue name="Noncompliance" instantiate="true" namespace="this">
+          <conditions>
+            <event_object_signalled group="global.$PlayerShipsGroup" param="'police_scannoncompliance_player'"/>
+          </conditions>
+          <actions>
+            <debug_text text="'AIC INSPECT noncompliance ' + @event.param2.idcode + ' (' + @event.param2.knownname + ') - the ship left mid-scan'" filter="general"/>
+          </actions>
+        </cue>
+        <cue name="Inspect_listeners_bisect" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_perf_listeners'"/>
+          </conditions>
+          <actions>
+            <do_if value="event.param2 == 'detach'">
+              <do_if value="Found.state != cuestate.cancelled and Found.state != cuestate.disabled">
+                <cancel_cue cue="Found"/>
+              </do_if>
+              <do_if value="Noncompliance.state != cuestate.cancelled and Noncompliance.state != cuestate.disabled">
+                <cancel_cue cue="Noncompliance"/>
+              </do_if>
+            </do_if>
+            <do_elseif value="event.param2 == 'restore'">
+              <do_if value="Found.state == cuestate.cancelled">
+                <reset_cue cue="Found"/>
+              </do_if>
+              <do_if value="Noncompliance.state == cuestate.cancelled">
+                <reset_cue cue="Noncompliance"/>
+              </do_if>
+            </do_elseif>
+          </actions>
+        </cue>
+        <!-- THE STOP'S LIFECYCLE. Signalled by Found (or by Talk when it mints); every watcher below exists only while a stop is live and is
+             cancelled with it (End resets this cue). -->
+        <cue name="Watch">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <actions>
+            <debug_text text="'AIC INSPECT watching ' + md.aic_inspect.Inspect.$Cur.$id" filter="general"/>
+          </actions>
+          <cues>
+            <!-- the commander pressed interact: vanilla's InteractiveEventContinued started with this officer -->
+            <cue name="Conv_started" instantiate="true">
+              <conditions>
+                <event_conversation_started conversation="InteractiveEventContinued"/>
+                <check_value value="typeof md.aic_inspect.Inspect.$Cur == datatype.table and event.object == md.aic_inspect.Inspect.$Cur.$pilot"/>
+              </conditions>
+              <actions>
+                <set_value name="md.aic_inspect.Inspect.$Cur.$accepted" exact="1"/>
+                <!-- the commander pressed F after Missed gave up on him: the stop is his to talk through after all (#896 review E7) -->
+                <do_if value="md.aic_inspect.Inspect.$Cur.$state == 'missed'">
+                  <set_value name="md.aic_inspect.Inspect.$Cur.$state" exact="'found'"/>
+                  <debug_text text="'AIC INSPECT missed ' + md.aic_inspect.Inspect.$Cur.$id + ' answered late - the talk is open'" filter="general"/>
+                </do_if>
+                <debug_text text="'AIC INSPECT interaction accepted ' + md.aic_inspect.Inspect.$Cur.$id" filter="general"/>
+              </actions>
+            </cue>
+            <!-- no interaction within 32 s (worst case 10 s queue + 10 s for the cutscene to start + 10 s to press F, player.interaction
+                 :29-46, :94-122, plus margin - #896 review E7): vanilla runs the stop alone -->
+            <cue name="Missed">
+              <delay exact="32s"/>
+              <actions>
+                <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+                <do_if value="typeof $C == datatype.table and $C.$state == 'found' and $C.$accepted == 0">
+                  <set_value name="$C.$state" exact="'missed'"/>
+                  <!-- the switch OFF means inspections run as they always have: no mod toast (#896 review E9/L10) -->
+                  <do_if value="not md.ai_influence_backend.Toggles.$insp? or md.ai_influence_backend.Toggles.$insp != 0">
+                    <show_notification text="$C.$pname + ': jettison your ' + $C.$wn + ' within two minutes.'"/>
+                  </do_if>
+                  <debug_text text="'AIC INSPECT missed ' + $C.$id + ' - no interaction after 32 s; vanilla runs the stop alone'" filter="general"/>
+                  <signal_cue cue="md.aic_inspect.Stuck_watch"/>
+                </do_if>
+              </actions>
+            </cue>
+            <!-- the conversation with this officer ended, whatever Lua did: the talk is over -->
+            <cue name="Conv_finished" instantiate="true">
+              <conditions>
+                <event_conversation_finished/>
+                <check_value value="typeof md.aic_inspect.Inspect.$Cur == datatype.table and event.object == md.aic_inspect.Inspect.$Cur.$pilot"/>
+              </conditions>
+              <actions>
+                <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+                <do_if value="$C.$state == 'talking' or $C.$state == 'closing' or $C.$state == 'found'">
+                  <do_if value="$C.$grounds != '' and $C.$v == ''">
+                    <debug_text text="'AIC INSPECT closed with grounds, no ruling ' + $C.$id + ' (' + $C.$grounds + ')'" filter="general"/>
+                  </do_if>
+                  <set_value name="$C.$state" exact="'closed'"/>
+                  <set_value name="$C.$closeT" exact="player.age"/>
+                  <debug_text text="'AIC INSPECT conversation over ' + $C.$id + ' outcome=' + event.param + ' close=' + $C.$how" filter="general"/>
+                  <raise_lua_event name="'AIChat.inspect_ended'" param="'id=' + $C.$id"/>
+                  <do_if value="$C.$dropOnClose != ''">
+                    <signal_cue cue="md.aic_inspect.Drop_on_close"/>
+                  </do_if>
+                  <signal_cue cue="md.aic_inspect.Stuck_watch"/>
+                </do_if>
+              </actions>
+            </cue>
+            <!-- close mode cancel: the drop lands inside vanilla's two-minute wait, so its event_object_dropped_objects interrupt ends it (recon :1500-1517) -->
+            <cue name="Drop_on_close">
+              <conditions>
+                <event_cue_signalled/>
+              </conditions>
+              <delay exact="2s"/>
+              <actions>
+                <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+                <do_if value="typeof $C == datatype.table and $C.$dropOnClose != ''">
+                  <set_value name="$dv" exact="$C.$dropOnClose"/>
+                  <set_value name="$C.$dropOnClose" exact="''"/>
+                  <!-- Settle's gone test again: a stop vanilla dropped in these 2 s (called away) is never jettisoned "on my order" (#896 review L9) -->
+                  <do_if value="not $C.$police.isoperational or (if @$C.$police.order.id then $C.$police.order.id else '') != $C.$order0 or $C.$overtaken != 0">
+                    <debug_text text="'AIC INSPECT drop skipped ' + $C.$id + ' (' + $dv + ') - the stop is gone'" filter="general"/>
+                    <run_actions ref="md.aic_inspect.Overtake">
+                      <param name="why" value="'gone before the drop'"/>
+                    </run_actions>
+                  </do_if>
+                  <do_else>
+                    <run_actions ref="md.aic_inspect.Drop">
+                      <param name="v" value="$dv"/>
+                    </run_actions>
+                  </do_else>
+                </do_if>
+              </actions>
+            </cue>
+            <!-- CLEARED: recon :1617 signals 'proceed' to his ship. Counted only once vanilla has released $haltedby (:1551); with it still set
+                 this is the police-call handler (:222) - the officer was called away -->
+            <cue name="Outcome_clear" instantiate="true">
+              <conditions>
+                <event_object_signalled group="global.$PlayerShipsGroup" param="'proceed'"/>
+                <check_value value="typeof md.aic_inspect.Inspect.$Cur == datatype.table and event.param2 == md.aic_inspect.Inspect.$Cur.$police"/>
+              </conditions>
+              <actions>
+                <do_if value="@player.entity.$haltedby == md.aic_inspect.Inspect.$Cur.$police">
+                  <run_actions ref="md.aic_inspect.Overtake">
+                    <param name="why" value="'a proceed with the halt still set - called away'"/>
+                  </run_actions>
+                </do_if>
+                <do_else>
+                  <run_actions ref="md.aic_inspect.End">
+                    <param name="out" value="'cleared'"/>
+                  </run_actions>
+                </do_else>
+              </actions>
+            </cue>
+            <!-- TROUBLE: recon :1585 signals 'ship_in_distress' to the galaxy; an attacked-ship distress call arrives with $haltedby still set -->
+            <cue name="Outcome_trouble" instantiate="true">
+              <conditions>
+                <event_object_signalled object="player.galaxy" param="'ship_in_distress'"/>
+                <check_value value="typeof md.aic_inspect.Inspect.$Cur == datatype.table and event.param2 == md.aic_inspect.Inspect.$Cur.$police and event.param3 == md.aic_inspect.Inspect.$Cur.$ship and @player.entity.$haltedby != md.aic_inspect.Inspect.$Cur.$police"/>
+              </conditions>
+              <actions>
+                <run_actions ref="md.aic_inspect.End">
+                  <param name="out" value="'trouble'"/>
+                </run_actions>
+              </actions>
+            </cue>
+            <!-- the police ship's order changed while he talked (an Attack after a police call): the stop is gone -->
+            <cue name="Overtaken" checkinterval="3s">
+              <conditions>
+                <check_value value="typeof md.aic_inspect.Inspect.$Cur == datatype.table and md.aic_inspect.Inspect.$Cur.$state == 'talking' and md.aic_inspect.Inspect.$Cur.$overtaken == 0 and md.aic_inspect.Inspect.$Cur.$police.isoperational and (if @md.aic_inspect.Inspect.$Cur.$police.order.id then md.aic_inspect.Inspect.$Cur.$police.order.id else '') != md.aic_inspect.Inspect.$Cur.$order0"/>
+              </conditions>
+              <actions>
+                <run_actions ref="md.aic_inspect.Overtake">
+                  <param name="why" value="'his order changed to ' + @md.aic_inspect.Inspect.$Cur.$police.order.id"/>
+                </run_actions>
+              </actions>
+            </cue>
+            <cue name="Officer_lost">
+              <conditions>
+                <event_object_destroyed object="md.aic_inspect.Inspect.$Cur.$police"/>
+              </conditions>
+              <actions>
+                <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+                <do_if value="typeof $C == datatype.table">
+                  <do_if value="@player.entity.$haltedby == $C.$police">
+                    <remove_value name="player.entity.$haltedby"/>
+                  </do_if>
+                  <debug_text text="'AIC INSPECT officer lost ' + $C.$id + ' - his ship is gone; nothing pending is carried out'" filter="general"/>
+                  <raise_lua_event name="'AIChat.inspect_lost'" param="'id=' + $C.$id"/>
+                  <run_actions ref="md.aic_inspect.End">
+                    <param name="out" value="'lost'"/>
+                  </run_actions>
+                </do_if>
+              </actions>
+            </cue>
+            <!-- a talk lasts at most 15 minutes: Lua is told to close; if it does not within 20 s (and no settle is in flight), the one MD-side cancel -->
+            <cue name="Ttl" checkinterval="10s">
+              <conditions>
+                <check_value value="typeof md.aic_inspect.Inspect.$Cur == datatype.table and md.aic_inspect.Inspect.$Cur.$state == 'talking' and player.age gt md.aic_inspect.Inspect.$Cur.$talkT + 15min"/>
+              </conditions>
+              <actions>
+                <debug_text text="'AIC INSPECT talk past 15 min ' + md.aic_inspect.Inspect.$Cur.$id + ' - closing'" filter="general"/>
+                <raise_lua_event name="'AIChat.inspect_ttl'" param="'id=' + md.aic_inspect.Inspect.$Cur.$id"/>
+              </actions>
+              <cues>
+                <cue name="Ttl_cancel">
+                  <delay exact="20s"/>
+                  <actions>
+                    <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+                    <do_if value="typeof $C == datatype.table and $C.$state == 'talking' and $C.$pilot.exists">
+                      <debug_text text="'AIC INSPECT ttl ' + $C.$id + ' - the chat did not close; the conversation is cancelled (vanilla)'" filter="general"/>
+                      <cancel_conversation actor="$C.$pilot"/>
+                    </do_if>
+                  </actions>
+                </cue>
+              </cues>
+            </cue>
+            <!-- a wheel pick while the chat is up (vanilla Cooperate or Refuse): Lua sends aic_inspect_close BEFORE its own close, so a section
+                 change with the state still 'talking' one second later was the wheel - the chat closes quietly, vanilla runs -->
+            <cue name="Abort_watch" instantiate="true">
+              <conditions>
+                <check_any>
+                  <event_conversation_next_section section="g_interactionmenu"/>
+                  <event_conversation_next_section section="g_interactionresult"/>
+                </check_any>
+                <check_value value="typeof md.aic_inspect.Inspect.$Cur == datatype.table and event.object == md.aic_inspect.Inspect.$Cur.$pilot and md.aic_inspect.Inspect.$Cur.$state == 'talking'"/>
+              </conditions>
+              <delay exact="1s"/>
+              <actions>
+                <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+                <do_if value="typeof $C == datatype.table and $C.$state == 'talking'">
+                  <set_value name="$C.$state" exact="'closing'"/>
+                  <set_value name="$C.$how" exact="'wheel'"/>
+                  <debug_text text="'AIC INSPECT wheel pick while talking ' + $C.$id + ' - the chat closes quietly'" filter="general"/>
+                  <raise_lua_event name="'AIChat.inspect_abort'" param="'id=' + $C.$id"/>
+                </do_if>
+              </actions>
+            </cue>
+            <!-- armed by every close, by called-away, by a missed interaction and on load: no counted outcome within 150 s repairs the stop -->
+            <cue name="Stuck_watch">
+              <conditions>
+                <event_cue_signalled/>
+              </conditions>
+              <delay exact="150s"/>
+              <actions>
+                <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+                <!-- a talk that opened after it was armed (a late F after Missed) is never repaired mid-talk: its close arms this again -->
+                <do_if value="typeof $C == datatype.table and $C.$state == 'talking'">
+                  <debug_text text="'AIC INSPECT stuck check skipped ' + $C.$id + ' - talking'" filter="general"/>
+                </do_if>
+                <do_elseif value="typeof $C == datatype.table">
+                  <set_value name="$hb" exact="if @player.entity.$haltedby == $C.$police then 'this police' else (if @player.entity.$haltedby then 'other' else 'none')"/>
+                  <do_if value="@player.entity.$haltedby == $C.$police">
+                    <remove_value name="player.entity.$haltedby"/>
+                  </do_if>
+                  <do_if value="md.aic_inspect.Inspect.$CloseMode != 'cancel' and ($C.$how == 'menu' or $C.$how == 'proceed')">
+                    <set_value name="md.aic_inspect.Inspect.$CloseMode" exact="'cancel'"/>
+                  </do_if>
+                  <set_value name="md.aic_inspect.Inspect.$Stuck" operation="add"/>
+                  <debug_text text="'AIC INSPECT STUCK ' + $C.$id + ' haltedby=' + $hb + ' order=' + (if @$C.$police.order.id then $C.$police.order.id else 'none') + ' state=' + $C.$state + ' close=' + $C.$how" filter="general"/>
+                  <run_actions ref="md.aic_inspect.End">
+                    <param name="out" value="'stuck'"/>
+                  </run_actions>
+                </do_elseif>
+              </actions>
+            </cue>
+            <!-- the officer's result reached vanilla (player.interaction waits for exactly this section) -->
+            <cue name="Result_seen" instantiate="true">
+              <conditions>
+                <event_conversation_next_section section="g_interactionresult"/>
+                <check_value value="typeof md.aic_inspect.Inspect.$Cur == datatype.table and event.object == md.aic_inspect.Inspect.$Cur.$pilot"/>
+              </conditions>
+              <actions>
+                <set_value name="md.aic_inspect.Inspect.$Cur.$result" exact="1"/>
+                <debug_text text="'AIC INSPECT result delivered ' + md.aic_inspect.Inspect.$Cur.$id + ' ' + @event.param2" filter="general"/>
+              </actions>
+            </cue>
+            <!-- a seize closes 'notcomply' through Helper.closeMenuForSection from the chat overlay (never proven from an OpenMenu overlay):
+                 if vanilla has neither the section nor a finished conversation 3 s later, it did not land - log it, cancel the conversation
+                 (vanilla's two minutes, told) rather than leave the wheel up with MD stuck in 'closing' (#896 review E2) -->
+            <cue name="Notcomply_check">
+              <conditions>
+                <event_cue_signalled/>
+              </conditions>
+              <delay exact="3s"/>
+              <actions>
+                <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+                <do_if value="typeof $C == datatype.table and $C.$how == 'notcomply' and $C.$state == 'closing' and $C.$result == 0 and $C.$pilot.exists">
+                  <debug_text text="'AIC INSPECT DEFECT notcomply not delivered ' + $C.$id + ' - the conversation is cancelled (vanilla two minutes)'" filter="general"/>
+                  <set_value name="$C.$how" exact="'cancel'"/>
+                  <do_if value="not md.ai_influence_backend.Toggles.$insp? or md.ai_influence_backend.Toggles.$insp != 0">
+                    <show_notification text="$C.$pname + ': jettison your ' + $C.$wn + ' within two minutes.'"/>
+                  </do_if>
+                  <cancel_conversation actor="$C.$pilot"/>
+                </do_if>
+              </actions>
+            </cue>
+          </cues>
+        </cue>
+        <!-- S1 TALK: "Talk to the officer" (md/conversations.xml). The chat opens with the inspecting pilot in the police role. -->
+        <cue name="Talk" instantiate="true" namespace="this">
+          <conditions>
+            <event_conversation_next_section section="aic_inspect_talk"/>
+          </conditions>
+          <actions>
+            <set_value name="$tp" exact="event.object"/>
+            <set_value name="$tShip" exact="@$tp.assignedcontrolled"/>
+            <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+            <set_value name="$ok" exact="false"/>
+            <do_if value="typeof $C == datatype.table">
+              <do_if value="($C.$pilot == $tp or ($tShip and $C.$police == $tShip)) and ($C.$state == 'found' or $C.$state == 'talking')">
+                <set_value name="$ok" exact="true"/>
+              </do_if>
+            </do_if>
+            <do_elseif value="$tShip and $tShip.isoperational and @$tShip.zone.policefaction and player.occupiedship">
+              <do_if value="$tShip.zone.policefaction != faction.player">
+                <run_actions ref="md.aic_inspect.Mint">
+                  <param name="police" value="$tShip"/>
+                  <param name="ship" value="player.occupiedship"/>
+                </run_actions>
+                <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+                <set_value name="$C.$accepted" exact="1"/>
+                <reset_cue cue="md.aic_inspect.Watch"/>
+                <signal_cue cue="md.aic_inspect.Watch"/>
+                <set_value name="$ok" exact="true"/>
+              </do_if>
+            </do_elseif>
+            <do_if value="$ok">
+              <set_value name="$C.$pilot" exact="$tp"/>
+              <set_value name="md.ai_influence_conversation.State.$current_npc" exact="$tp"/>
+              <raise_lua_event name="'AIChat.npc_skills'" param="$tp"/>
+              <run_actions ref="md.ai_influence_conversation.Npc_state">
+                <param name="npc" value="$tp"/>
+              </run_actions>
+              <set_value name="md.ai_influence_conversation.State.$role" exact="'police'"/>
+              <!-- the wheel fallback (4.8): for when the chat is not on screen; Cooperate and Refuse go through aic_inspect_fb, which reads the
+                   grounds at the moment they are picked -->
+              <add_player_choice text="'Talk to the officer'" section="aic_inspect_talk" position="top_right" choiceparam="event.param2" comment="AiLive #896"/>
+              <add_player_choice text="{1002, 15901}" section="aic_inspect_fb" choiceparam="'comply'" comment="Cooperate"/>
+              <add_player_choice text="{1002, 15902}" section="aic_inspect_fb" choiceparam="'notcomply'" comment="Refuse"/>
+              <do_if value="$C.$state != 'talking'">
+                <set_value name="$C.$state" exact="'talking'"/>
+                <set_value name="$C.$talkT" exact="player.age"/>
+                <debug_text text="'AIC INSPECT talk opened ' + $C.$id + ' officer ' + $tp.knownname + ' (' + $C.$pf.knownname + ') role police'" filter="general"/>
+              </do_if>
+              <run_actions ref="md.aic_inspect.Read_hold">
+                <param name="stop" value="$C"/>
+              </run_actions>
+              <!-- the commander's own ship name goes LAST: a name holding '|wares=' or '|cargo=' can no longer shadow a real key (#896 review E8);
+                   the grounds MD keeps survive a UI reload (#896 review E11) -->
+              <raise_lua_event name="'AIChat.inspect_open'" param="'id=' + $C.$id + '|grounds=' + $C.$grounds + '|seed=' + $tp.seed + '|pf=' + $C.$pf.id + '|value=' + $C.$value + '|onlycargo=' + $C.$onlycargo + '|hide=' + $C.$hide + '|incorr=' + $C.$incorr + '|stand=' + $C.$stand + '|nC=' + $C.$nC + '|nI=' + $C.$nI + '|kC=' + $C.$kC + '|kI=' + $C.$kI + '|officer=' + $tp.knownname + '|fname=' + $C.$pf.knownname + '|pship=' + $C.$pname + '|pcode=' + $C.$pcode + '|sector=' + $C.$sector + '|wn=' + $C.$wn + '|cargo=' + $C.$cargo + '|inv=' + $C.$inv + '|ship=' + $C.$ship.knownname"/>
+              <run_actions ref="md.ai_influence_chat.Open_chat">
+                <param name="faction" value="md.ai_influence_conversation.State.$facname"/>
+                <param name="target" value="md.ai_influence_conversation.State.$npcname"/>
+              </run_actions>
+            </do_if>
+            <do_else>
+              <!-- no stop to talk through: vanilla's own choices go back on the wheel, never an empty one -->
+              <add_player_choice text="{1002, 15901}" section="g_interactionmenu" choiceparam="['comply', 'PlayerInfoMenu', [ 0, 0, 'inventory' ]]" comment="Cooperate"/>
+              <add_player_choice text="{1002, 15902}" section="g_interactionresult" choiceparam="'notcomply'" comment="Refuse"/>
+              <debug_text text="'AIC INSPECT talk refused - no live stop with ' + @$tp.knownname" filter="general"/>
+            </do_else>
+          </actions>
+        </cue>
+        <!-- back to the talk section from a nested menu: the wheel is re-armed and the chat reopened (the Speak_menu #228c pattern) -->
+        <cue name="Talk_return" instantiate="true" namespace="this">
+          <conditions>
+            <event_conversation_returned_to_section section="aic_inspect_talk"/>
+          </conditions>
+          <actions>
+            <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+            <add_player_choice text="'Talk to the officer'" section="aic_inspect_talk" position="top_right" choiceparam="'g_playership_illegalcargo'" comment="AiLive #896"/>
+            <add_player_choice text="{1002, 15901}" section="aic_inspect_fb" choiceparam="'comply'" comment="Cooperate"/>
+            <add_player_choice text="{1002, 15902}" section="aic_inspect_fb" choiceparam="'notcomply'" comment="Refuse"/>
+            <do_if value="typeof $C == datatype.table and $C.$state == 'talking' and event.object == $C.$pilot">
+              <run_actions ref="md.ai_influence_chat.Open_chat">
+                <param name="faction" value="md.ai_influence_conversation.State.$facname"/>
+                <param name="target" value="md.ai_influence_conversation.State.$npcname"/>
+              </run_actions>
+              <debug_text text="'AIC INSPECT talk reopened ' + $C.$id" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- the wheel fallback, resolved when picked: no grounds = vanilla Cooperate (cargo or inventory variant, conversations.xml:1688-1696)
+             and Refuse; after a failed bribe or threat (or a defied ruling) Cooperate is withheld - face the officer, or refuse -->
+        <cue name="Fb" instantiate="true" namespace="this">
+          <conditions>
+            <event_conversation_next_section section="aic_inspect_fb"/>
+          </conditions>
+          <actions>
+            <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+            <set_value name="$gr" exact="typeof $C == datatype.table and $C.$grounds != ''"/>
+            <do_if value="not $gr">
+              <do_if value="typeof $C != datatype.table or $C.$onlycargo == 1">
+                <add_player_choice text="{1002, 15901}" section="g_interactionmenu" choiceparam="['comply', 'MapMenu', [ 0, 0, true, player.occupiedship, null, 'infomode', [ 'info', player.occupiedship, ['Storage']] ]]" comment="Cooperate. (drop what they want.)"/>
+              </do_if>
+              <do_else>
+                <add_player_choice text="{1002, 15901}" section="g_interactionmenu" choiceparam="['comply', 'PlayerInfoMenu', [ 0, 0, 'inventory' ]]" comment="Cooperate. (drop what they want.)"/>
+              </do_else>
+            </do_if>
+            <add_player_choice text="{1002, 15902}" section="g_interactionresult" choiceparam="'notcomply'" comment="nope"/>
+            <do_if value="$gr">
+              <add_player_choice text="'Talk to the officer'" section="aic_inspect_talk" position="top_right" choiceparam="'g_playership_illegalcargo'" comment="AiLive #896"/>
+            </do_if>
+            <debug_text text="'AIC INSPECT wheel fallback ' + (if typeof $C == datatype.table then $C.$id else 'none') + (if $gr then ' - grounds: Refuse and Talk only' else ' - Cooperate and Refuse')" filter="general"/>
+          </actions>
+        </cue>
+        <!-- Lua: a bribe or threat of his failed, an attempt landed CATASTROPHIC, or he defied a final ruling -->
+        <cue name="Grounds" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_inspect_grounds'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_inspect_grounds'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$P" exact="event.param3"/>
+            <set_value name="$gid" exact="if typeof $P == datatype.table and $P.$id? then $P.$id else ''"/>
+            <set_value name="$gc" exact="if typeof $P == datatype.table and $P.$cause? then $P.$cause else ''"/>
+            <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+            <do_if value="typeof $C == datatype.table and $gid == $C.$id and $gc != ''">
+              <set_value name="$C.$grounds" exact="$gc"/>
+              <debug_text text="'AIC INSPECT grounds ' + $gid + ' ' + $gc" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- CONFIRM: the officer's ruling, carried out. Settle flips the state to 'closing' FIRST, so a second press cannot run twice. -->
+        <cue name="Settle" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_inspect_settle'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_inspect_settle'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$P" exact="event.param3"/>
+            <set_value name="$sid" exact="if typeof $P == datatype.table and $P.$id? then $P.$id else ''"/>
+            <set_value name="$sv" exact="if typeof $P == datatype.table and $P.$v? then $P.$v else ''"/>
+            <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+            <set_value name="$no" exact="''"/>
+            <set_value name="$mode" exact="md.aic_inspect.Inspect.$CloseMode"/>
+            <do_if value="typeof $C != datatype.table">
+              <set_value name="$no" exact="'stale'"/>
+            </do_if>
+            <do_elseif value="$sid != $C.$id or $C.$state != 'talking'">
+              <set_value name="$no" exact="'stale'"/>
+            </do_elseif>
+            <do_elseif value="not $C.$police.isoperational or (if @$C.$police.order.id then $C.$police.order.id else '') != $C.$order0 or $C.$overtaken != 0">
+              <set_value name="$no" exact="'gone'"/>
+              <run_actions ref="md.aic_inspect.Overtake">
+                <param name="why" value="'gone at the settle'"/>
+              </run_actions>
+            </do_elseif>
+            <do_elseif value="$sv != 'confiscate' and $sv != 'look_away'">
+              <set_value name="$no" exact="'verdict'"/>
+            </do_elseif>
+            <do_else>
+              <set_value name="$C.$state" exact="'closing'"/>
+              <set_value name="$C.$v" exact="$sv"/>
+              <do_if value="$sv == 'look_away'">
+                <set_value name="$C.$respOld" exact="$C.$police.signal.{'policefoundcontraband'}.response.id"/>
+                <set_object_signal_response object="$C.$police" signal="'policefoundcontraband'" response="'ignore'"/>
+                <debug_text text="'AIC INSPECT lookaway ' + $C.$id + ' response ' + $C.$respOld + ' -> ' + $C.$police.signal.{'policefoundcontraband'}.response.id" filter="general"/>
+              </do_if>
+              <do_if value="$mode == 'cancel'">
+                <set_value name="$C.$dropOnClose" exact="$sv"/>
+              </do_if>
+              <do_else>
+                <run_actions ref="md.aic_inspect.Drop">
+                  <param name="v" value="$sv"/>
+                </run_actions>
+              </do_else>
+            </do_else>
+            <debug_text text="'AIC INSPECT settle ' + $sid + ' ' + $sv + ' mode ' + $mode + (if $no != '' then ' no=' + $no else '')" filter="general"/>
+            <raise_lua_event name="'AIChat.inspect_done'" param="'id=' + $sid + '|v=' + $sv + '|no=' + $no + '|mode=' + $mode"/>
+          </actions>
+        </cue>
+        <!-- Lua closes the chat: it tells MD FIRST, so Abort_watch can tell its close from a wheel pick -->
+        <cue name="Close" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_inspect_close'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_inspect_close'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$P" exact="event.param3"/>
+            <set_value name="$cid" exact="if typeof $P == datatype.table and $P.$id? then $P.$id else ''"/>
+            <set_value name="$how" exact="if typeof $P == datatype.table and $P.$how? then $P.$how else ''"/>
+            <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+            <do_if value="typeof $C == datatype.table and $cid == $C.$id">
+              <do_if value="$C.$state == 'talking'">
+                <set_value name="$C.$state" exact="'closing'"/>
+              </do_if>
+              <set_value name="$C.$how" exact="$how"/>
+              <debug_text text="'AIC INSPECT close ' + $cid + ' -> ' + $how" filter="general"/>
+              <do_if value="$how == 'notcomply'">
+                <signal_cue cue="md.aic_inspect.Notcomply_check"/>
+              </do_if>
+            </do_if>
+            <do_else>
+              <debug_text text="'AIC INSPECT close ' + $cid + ' -> ' + $how + ' (no live stop by that id)'" filter="general"/>
+            </do_else>
+          </actions>
+        </cue>
+        <!-- DEV (probe P3, test commands only): sim inspect mode cancel|menu|proceed -->
+        <cue name="Mode" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_inspect_mode'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_inspect_mode'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$P" exact="event.param3"/>
+            <set_value name="$m" exact="if typeof $P == datatype.table and $P.$mode? then $P.$mode else ''"/>
+            <do_if value="$m == 'cancel' or $m == 'menu' or $m == 'proceed'">
+              <set_value name="md.aic_inspect.Inspect.$CloseMode" exact="$m"/>
+            </do_if>
+            <debug_text text="'AIC INSPECT close mode ' + md.aic_inspect.Inspect.$CloseMode + ' (stuck repairs so far: ' + md.aic_inspect.Inspect.$Stuck + ')'" filter="general"/>
+          </actions>
+        </cue>
+        <!-- a look-away's response is put back 45 s after the outcome: vanilla's clearing branch reads it again after 'proceed' and its 11204
+             line (recon :1630) - restored at once, the crates he was promised would be destroyed after all -->
+        <cue name="Restore" instantiate="true" namespace="this">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <delay exact="45s"/>
+          <actions>
+            <set_value name="$R" exact="event.param"/>
+            <do_if value="typeof $R == datatype.table and $R.$police.exists and $R.$resp != ''">
+              <set_object_signal_response object="$R.$police" signal="'policefoundcontraband'" response="$R.$resp"/>
+              <debug_text text="'AIC INSPECT response restored ' + $R.$id + ' ' + $R.$police.signal.{'policefoundcontraband'}.response.id" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+    <!-- a stop: its facts read from the engine (4.4) and logged once -->
+    <library name="Mint" purpose="run_actions">
+      <params>
+        <param name="police"/>
+        <param name="ship"/>
+      </params>
+      <actions>
+        <set_value name="md.aic_inspect.Inspect.$n" operation="add"/>
+        <set_value name="$pf" exact="$police.zone.policefaction"/>
+        <set_value name="$C" exact="table[]"/>
+        <set_value name="$C.$id" exact="'I' + md.aic_inspect.Inspect.$n"/>
+        <set_value name="$C.$police" exact="$police"/>
+        <set_value name="$C.$pilot" exact="$police.pilot"/>
+        <set_value name="$C.$pf" exact="$pf"/>
+        <set_value name="$C.$ship" exact="$ship"/>
+        <set_value name="$C.$t0" exact="player.age"/>
+        <set_value name="$C.$talkT" exact="player.age"/>
+        <set_value name="$C.$closeT" exact="0"/>
+        <set_value name="$C.$state" exact="'found'"/>
+        <set_value name="$C.$accepted" exact="0"/>
+        <set_value name="$C.$overtaken" exact="0"/>
+        <set_value name="$C.$grounds" exact="''"/>
+        <set_value name="$C.$respOld" exact="''"/>
+        <set_value name="$C.$dropOnClose" exact="''"/>
+        <set_value name="$C.$v" exact="''"/>
+        <set_value name="$C.$how" exact="''"/>
+        <set_value name="$C.$result" exact="0"/>
+        <set_value name="$C.$order0" exact="if @$police.order.id then $police.order.id else ''"/>
+        <set_value name="$C.$pname" exact="$police.knownname"/>
+        <set_value name="$C.$pcode" exact="if @$police.idcode then $police.idcode else ''"/>
+        <set_value name="$C.$sector" exact="if @$ship.sector.knownname then $ship.sector.knownname else 'unknown space'"/>
+        <!-- the :1046 rule: cargo illegal here and a hold that hides nothing = vanilla checks the cargo only -->
+        <set_value name="$C.$onlycargo" exact="if @$ship.cargo.illegalto.{$pf} and not @$ship.hidecargochance then 1 else 0"/>
+        <run_actions ref="md.aic_inspect.Read_hold">
+          <param name="stop" value="$C"/>
+        </run_actions>
+        <set_value name="$C.$hide" exact="if @$ship.hidecargochance then ($ship.hidecargochance)i else 0"/>
+        <set_value name="$po" exact="$police.owner"/>
+        <!-- recon :1403: the services that never look away (no "in" list in MD: an == chain) -->
+        <set_value name="$C.$incorr" exact="if $po == faction.paranid or $po == faction.holyorder or $po == faction.trinity then 1 else 0"/>
+        <set_value name="$C.$stand" exact="($pf.relationto.{faction.player} * 100)i"/>
+        <set_value name="md.aic_inspect.Inspect.$Cur" exact="$C"/>
+        <do_if value="player.entity">
+          <set_value name="player.entity.$aicInspLive" exact="$police"/>
+        </do_if>
+        <debug_text text="'AIC INSPECT found ' + $C.$id + ' ' + $pf.id + ' police ' + $C.$pname + ' ' + $C.$pcode + ' order ' + $C.$order0 + ' -> ' + $ship.knownname + ' ' + (if @$ship.idcode then $ship.idcode else '') + ' in ' + $C.$sector + ': cargo [' + $C.$cargo + '] inv [' + $C.$inv + '] onlycargo ' + $C.$onlycargo + ' value ' + $C.$value + ' hide ' + $C.$hide + ' incorr ' + $C.$incorr + ' stand ' + $C.$stand" filter="general"/>
+      </actions>
+    </library>
+    <!-- the hold as the law reads it NOW (4.4): read at Found, again at Talk (the officer's facts) and right before the Drop (the read-back is
+         compared with this, never with a read the commander's own jettison has made stale - #896 review E12) -->
+    <library name="Read_hold" purpose="run_actions">
+      <params>
+        <param name="stop"/>
+      </params>
+      <actions>
+        <set_value name="$pf" exact="$stop.$pf"/>
+        <set_value name="$ship" exact="$stop.$ship"/>
+        <!-- licence-aware (the commander's licences): only what is illegal to him by this faction's law -->
+        <set_value name="$cTxt" exact="''"/>
+        <set_value name="$cVal" exact="0"/>
+        <set_value name="$cN" exact="0"/>
+        <set_value name="$cK" exact="0"/>
+        <set_value name="$wn1" exact="''"/>
+        <do_for_each name="$w" in="if $ship.exists then $ship.cargo.list else []">
+          <do_if value="$w.illegalto.{$pf}.{faction.player}">
+            <set_value name="$wq" exact="$ship.cargo.{$w}.count"/>
+            <set_value name="$wv" exact="($wq * $w.averageprice / 1Cr)i"/>
+            <set_value name="$cTxt" exact="(if $cTxt == '' then '' else $cTxt + '; ') + $w.name + ' x' + $wq + ' ~' + $wv"/>
+            <set_value name="$cVal" operation="add" exact="$wv"/>
+            <set_value name="$cN" operation="add" exact="$wq"/>
+            <set_value name="$cK" operation="add"/>
+            <do_if value="$wn1 == ''">
+              <set_value name="$wn1" exact="$w.name"/>
+            </do_if>
+          </do_if>
+        </do_for_each>
+        <set_value name="$iTxt" exact="''"/>
+        <set_value name="$iVal" exact="0"/>
+        <set_value name="$iN" exact="0"/>
+        <set_value name="$iK" exact="0"/>
+        <do_if value="$stop.$onlycargo == 0 and player.entity">
+          <do_for_each name="$w" in="player.entity.inventory.list">
+            <do_if value="$w.illegalto.{$pf}.{faction.player}">
+              <set_value name="$wq" exact="player.entity.inventory.{$w}.count"/>
+              <set_value name="$wv" exact="($wq * $w.averageprice / 1Cr)i"/>
+              <set_value name="$iTxt" exact="(if $iTxt == '' then '' else $iTxt + '; ') + $w.name + ' x' + $wq + ' ~' + $wv"/>
+              <set_value name="$iVal" operation="add" exact="$wv"/>
+              <set_value name="$iN" operation="add" exact="$wq"/>
+              <set_value name="$iK" operation="add"/>
+              <do_if value="$wn1 == ''">
+                <set_value name="$wn1" exact="$w.name"/>
+              </do_if>
+            </do_if>
+          </do_for_each>
+        </do_if>
+        <set_value name="$stop.$cargo" exact="$cTxt"/>
+        <set_value name="$stop.$inv" exact="$iTxt"/>
+        <set_value name="$stop.$value" exact="$cVal + $iVal"/>
+        <set_value name="$stop.$nC" exact="$cN"/>
+        <set_value name="$stop.$kC" exact="$cK"/>
+        <set_value name="$stop.$nI" exact="$iN"/>
+        <set_value name="$stop.$kI" exact="$iK"/>
+        <set_value name="$stop.$wn" exact="if $wn1 == '' then 'contraband' else (if $cK + $iK gt 1 then $wn1 + ' and the rest of your contraband' else $wn1)"/>
+      </actions>
+    </library>
+    <!-- the drop set is vanilla's :1526 predicate: inventory (when the hold was not onlycargo) FIRST, cargo last, so the ship-level drop event
+         fires when everything is clean. The engine's own lists come back and are compared with the facts. -->
+    <library name="Drop" purpose="run_actions">
+      <params>
+        <param name="v"/>
+      </params>
+      <actions>
+        <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+        <run_actions ref="md.aic_inspect.Read_hold">
+          <param name="stop" value="$C"/>
+        </run_actions>
+        <set_value name="$dTxt" exact="''"/>
+        <set_value name="$dN" exact="0"/>
+        <set_value name="$dK" exact="0"/>
+        <set_value name="$iW" exact="[]"/>
+        <set_value name="$iA" exact="[]"/>
+        <set_value name="$cW" exact="[]"/>
+        <set_value name="$cA" exact="[]"/>
+        <do_if value="$C.$onlycargo == 0 and player.entity">
+          <drop_illegal_inventory object="player.entity" faction="$C.$pf" wares="$iW" amounts="$iA"/>
+        </do_if>
+        <do_if value="$C.$ship.exists">
+          <drop_illegal_cargo object="$C.$ship" faction="$C.$pf" wares="$cW" amounts="$cA"/>
+        </do_if>
+        <do_all exact="$iW.count" counter="$k">
+          <set_value name="$dTxt" exact="(if $dTxt == '' then '' else $dTxt + '; ') + $iW.{$k}.name + ' x' + $iA.{$k}"/>
+          <set_value name="$dN" operation="add" exact="$iA.{$k}"/>
+          <set_value name="$dK" operation="add"/>
+        </do_all>
+        <do_all exact="$cW.count" counter="$k">
+          <set_value name="$dTxt" exact="(if $dTxt == '' then '' else $dTxt + '; ') + $cW.{$k}.name + ' x' + $cA.{$k}"/>
+          <set_value name="$dN" operation="add" exact="$cA.{$k}"/>
+          <set_value name="$dK" operation="add"/>
+        </do_all>
+        <set_value name="$defect" exact="0"/>
+        <do_if value="$dN != $C.$nC + $C.$nI or $dK != $C.$kC + $C.$kI">
+          <set_value name="$defect" exact="1"/>
+          <debug_text text="'AIC INSPECT DEFECT drop set ' + $C.$id + ': dropped [' + $dTxt + '] facts [' + $C.$cargo + ' | ' + $C.$inv + ']'" filter="general"/>
+        </do_if>
+        <debug_text text="'AIC INSPECT dropped ' + $C.$id + ': ' + (if $dTxt == '' then 'nothing' else $dTxt) + ' (' + $v + ')'" filter="general"/>
+        <raise_lua_event name="'AIChat.inspect_dropped'" param="'id=' + $C.$id + '|v=' + $v + '|n=' + $dN + '|defect=' + $defect + '|fname=' + $C.$pf.knownname + '|sector=' + $C.$sector + '|wares=' + $dTxt + '|officer=' + @$C.$pilot.knownname + '|ship=' + $C.$ship.knownname"/>
+      </actions>
+    </library>
+    <library name="Overtake" purpose="run_actions">
+      <params>
+        <param name="why"/>
+      </params>
+      <actions>
+        <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+        <do_if value="typeof $C == datatype.table and $C.$overtaken == 0">
+          <set_value name="$C.$overtaken" exact="1"/>
+          <debug_text text="'AIC INSPECT overtaken ' + $C.$id + ' (' + $why + ') state ' + $C.$state" filter="general"/>
+          <do_if value="not md.ai_influence_backend.Toggles.$insp? or md.ai_influence_backend.Toggles.$insp != 0">
+            <show_notification text="$C.$pname + ': called away - you are clear.'"/>
+          </do_if>
+          <raise_lua_event name="'AIChat.inspect_overtaken'" param="'id=' + $C.$id"/>
+          <signal_cue cue="md.aic_inspect.Stuck_watch"/>
+        </do_if>
+      </actions>
+    </library>
+    <!-- the stop is over: logged, the look-away response queued for restore, Lua told, the live flag released, every watcher cancelled -->
+    <library name="End" purpose="run_actions">
+      <params>
+        <param name="out"/>
+      </params>
+      <actions>
+        <set_value name="$C" exact="md.aic_inspect.Inspect.$Cur"/>
+        <do_if value="typeof $C == datatype.table">
+          <do_if value="$C.$respOld != ''">
+            <signal_cue_instantly cue="md.aic_inspect.Restore" param="table[$police = $C.$police, $resp = $C.$respOld, $id = $C.$id]"/>
+          </do_if>
+          <debug_text text="'AIC INSPECT outcome ' + $out + ' ' + $C.$id + ' after ' + (player.age - $C.$t0)i + 's' + (if $C.$v != '' then ' verdict ' + $C.$v else '')" filter="general"/>
+          <raise_lua_event name="'AIChat.inspect_outcome'" param="'id=' + $C.$id + '|out=' + $out + '|v=' + $C.$v + '|how=' + $C.$how + '|grounds=' + $C.$grounds + '|after=' + (player.age - $C.$t0)i + '|fname=' + $C.$pf.knownname + '|wn=' + $C.$wn"/>
+          <do_if value="@player.entity.$aicInspLive == $C.$police">
+            <remove_value name="player.entity.$aicInspLive"/>
+          </do_if>
+          <set_value name="$C.$state" exact="'over'"/>
+          <set_value name="md.aic_inspect.Inspect.$Last" exact="$C"/>
+          <set_value name="md.aic_inspect.Inspect.$Cur" exact="null"/>
+          <reset_cue cue="md.aic_inspect.Watch"/>
+        </do_if>
+      </actions>
+    </library>
+  </cues>
+</mdscript>

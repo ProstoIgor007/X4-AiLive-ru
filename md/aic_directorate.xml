@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="AIC_Directorate" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- CODEX DEC80: fixed typed requests only. Lua revalidates identity, revision and the real owner. -->
+  <cues>
+    <cue name="Appoint" instantiate="true">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'director_appoint'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'director_appoint'"/></check_any></conditions>
+      <actions>
+        <do_if value="event.param3? and typeof event.param3 == datatype.table">
+          <raise_lua_event name="'AIChat.directorate_appoint'" param="'token=' + (if event.param3.$token? and typeof event.param3.$token == datatype.string then event.param3.$token else '') + '|revision=' + (if event.param3.$revision? and typeof event.param3.$revision == datatype.string then event.param3.$revision else '')"/>
+        </do_if>
+        <do_else><raise_lua_event name="'AIChat.directorate_appoint'" param="''"/></do_else>
+      </actions>
+    </cue>
+    <cue name="Release" instantiate="true">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'director_release'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'director_release'"/></check_any></conditions>
+      <actions>
+        <do_if value="event.param3? and typeof event.param3 == datatype.table">
+          <raise_lua_event name="'AIChat.directorate_release'" param="'token=' + (if event.param3.$token? and typeof event.param3.$token == datatype.string then event.param3.$token else '') + '|revision=' + (if event.param3.$revision? and typeof event.param3.$revision == datatype.string then event.param3.$revision else '')"/>
+        </do_if>
+        <do_else><raise_lua_event name="'AIChat.directorate_release'" param="''"/></do_else>
+      </actions>
+    </cue>
+    <cue name="Release_case_officer" instantiate="true">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'caseofficer_release'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'caseofficer_release'"/></check_any></conditions>
+      <actions>
+        <do_if value="event.param3? and typeof event.param3 == datatype.table">
+          <raise_lua_event name="'AIChat.directorate_caseofficer'" param="'token=' + (if event.param3.$token? and typeof event.param3.$token == datatype.string then event.param3.$token else '') + '|revision=' + (if event.param3.$revision? and typeof event.param3.$revision == datatype.string then event.param3.$revision else '') + '|file=' + (if event.param3.$file? and typeof event.param3.$file == datatype.string then event.param3.$file else '')"/>
+        </do_if>
+        <do_else><raise_lua_event name="'AIChat.directorate_caseofficer'" param="''"/></do_else>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

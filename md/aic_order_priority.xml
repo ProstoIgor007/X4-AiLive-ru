@@ -1,0 +1,648 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_order_priority" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- CODEX: saved command provenance. Only real accepted orders and newly issued mandates are stamped.
+       A derived mission inherits its parent's authorization: an old plan cannot manufacture priority. -->
+  <cues>
+    <library name="Priority_next" purpose="run_actions">
+      <actions>
+        <set_value name="md.ai_influence_chat.Cards.$commandSeq" exact="(if md.ai_influence_chat.Cards.$commandSeq? then md.ai_influence_chat.Cards.$commandSeq else 0) + 1"/>
+        <return value="md.ai_influence_chat.Cards.$commandSeq"/>
+      </actions>
+    </library>
+    <library name="Priority_mission" purpose="run_actions">
+      <params><param name="key"/><param name="ship"/><param name="grant" default="0"/><param name="parent" default="''"/><param name="parentkey" default="''"/></params>
+      <actions>
+        <do_if value="not $ship or not $ship.exists or $ship.owner != faction.player or not $ship.pilot or $key != '$p' + $ship.idcode or not md.ai_influence_chat.Cards.$mandates? or not md.ai_influence_chat.Cards.$mandates.{$key}? or md.ai_influence_chat.Cards.$mandates.{$key}.$state != 'active'"><return/></do_if>
+        <run_actions ref="md.aic_order_priority.Priority_next" result="$piSeq"/>
+        <set_value name="$piAuth" exact="if $grant == 1 and $parent == '' and $parentkey == '' then $piSeq else 0"/>
+        <do_if value="$parentkey != ''">
+          <set_value name="$piAuth" exact="0"/>
+          <do_if value="$grant == 1 and $parent != '' and md.ai_influence_chat.Cards.$mandates.{$parentkey}?">
+            <set_value name="$piP" exact="md.ai_influence_chat.Cards.$mandates.{$parentkey}"/>
+            <do_if value="$piP.$state == 'active' and $piP.$mid? and $piP.$mid == $parent and $piP.$ship? and $piP.$ship.exists and $piP.$ship.owner == faction.player and $piP.$ship.pilot and $piP.$pseed? and $piP.$pseed == ('' + $piP.$ship.pilot.seed) and $piP.$ship.idcode == md.ai_influence_chat.Cards.$mandates.{$key}.$from and $piP.$pgrant? and $piP.$pgrant == 1 and $piP.$pauthority? and $piP.$pauthority gt 0">
+              <set_value name="$piAuth" exact="$piP.$pauthority"/>
+            </do_if>
+          </do_if>
+        </do_if>
+        <set_value name="md.ai_influence_chat.Cards.$mandates.{$key}.$pseq" exact="$piSeq"/>
+        <set_value name="md.ai_influence_chat.Cards.$mandates.{$key}.$pauthority" exact="$piAuth"/>
+        <set_value name="md.ai_influence_chat.Cards.$mandates.{$key}.$pgrant" exact="if $piAuth gt 0 then 1 else 0"/>
+        <set_value name="md.ai_influence_chat.Cards.$mandates.{$key}.$pseed" exact="'' + $ship.pilot.seed"/>
+      </actions>
+    </library>
+    <library name="Priority_prune" purpose="run_actions">
+      <params><param name="ship"/></params>
+      <actions>
+        <set_value name="$ppKeep" exact="[]"/>
+        <do_if value="not $ship or not $ship.exists or not $ship.pilot or not md.ai_influence_chat.Cards.$commandOrders? or not md.ai_influence_chat.Cards.$commandOrders.{$ship}?"><return value="$ppKeep"/></do_if>
+        <do_for_each name="$ppR" in="md.ai_influence_chat.Cards.$commandOrders.{$ship}">
+          <do_if value="$ppR.$ord? and $ppR.$ord.exists and $ppR.$ord.object == $ship and (($ship.orders? and $ship.orders.indexof.{$ppR.$ord} gt 0) or $ship.order == $ppR.$ord or $ship.defaultorder == $ppR.$ord)">
+            <do_if value="not $ppR.$seed? or $ppR.$seed != ('' + $ship.pilot.seed)"><set_value name="$ppR.$invalid" exact="1"/></do_if>
+            <append_to_list name="$ppKeep" exact="$ppR"/>
+          </do_if>
+        </do_for_each>
+        <set_value name="md.ai_influence_chat.Cards.$commandOrders.{$ship}" exact="$ppKeep"/>
+        <return value="$ppKeep"/>
+      </actions>
+    </library>
+    <library name="Priority_record" purpose="run_actions">
+      <params><param name="ship"/><param name="order"/><param name="direct" default="0"/><param name="force" default="0"/><param name="verb" default="''"/></params>
+      <actions>
+        <do_if value="not $ship or not $ship.exists or $ship.owner != faction.player or not $ship.pilot or not $order or not $order.exists or $order.object != $ship"><return value="0"/></do_if>
+        <run_actions ref="md.aic_order_priority.Priority_prune" result="$poKeep"><param name="ship" value="$ship"/></run_actions>
+        <set_value name="$poNew" exact="[]"/>
+        <do_for_each name="$poR" in="$poKeep">
+          <do_if value="$poR.$ord == $order">
+            <do_if value="$force != 1"><return value="if $poR.$seq? then $poR.$seq else 0"/></do_if>
+          </do_if>
+          <do_else><append_to_list name="$poNew" exact="$poR"/></do_else>
+        </do_for_each>
+        <run_actions ref="md.aic_order_priority.Priority_next" result="$poSeq"/>
+        <append_to_list name="$poNew" exact="table[$ord = $order, $seq = $poSeq, $seed = '' + $ship.pilot.seed, $direct = (if $direct == 1 then 1 else 0), $standing = (if $direct == 1 and $order == $ship.defaultorder then 1 else 0), $invalid = 0, $at = player.age, $verb = $verb]"/>
+        <do_if value="not md.ai_influence_chat.Cards.$commandOrders?"><set_value name="md.ai_influence_chat.Cards.$commandOrders" exact="table[]"/></do_if>
+        <set_value name="md.ai_influence_chat.Cards.$commandOrders.{$ship}" exact="$poNew"/>
+        <return value="$poSeq"/>
+      </actions>
+    </library>
+    <!-- RELIEF-1: select the active combat handle from the existing command ledger.
+         A later Commander order still takes priority while it is waiting in the queue. -->
+    <library name="Priority_autonomous_combat" purpose="run_actions">
+      <params><param name="ship"/></params>
+      <actions>
+        <do_if value="not $ship or not $ship.exists or not $ship.isoperational or $ship.trueowner != faction.player or $ship == player.occupiedship or $ship == player.controlled or not $ship.pilot">
+          <return value="null"/>
+        </do_if>
+        <set_value name="$active" exact="$ship.order"/>
+        <do_if value="not $active or not $active.exists or not @$active.object or $active.object != $ship or $active == $ship.defaultorder or $active.state == orderstate.critical or ['Attack', 'TacticalOrder', 'Patrol', 'ProtectPosition', 'ProtectShip', 'ProtectStation'].indexof.{$active.id} == 0">
+          <return value="null"/>
+        </do_if>
+        <!-- Vanilla Patrol -> move.seekenemies creates an immediate Attack with internalorder=true.
+             A mod reflex may own an override, but only by the exact handle already stored. -->
+        <set_value name="$sd" exact="if md.ai_influence_combat.State.$SdShip? and md.ai_influence_combat.State.$SdShip.{$ship}? then md.ai_influence_combat.State.$SdShip.{$ship} else null"/>
+        <set_value name="$standing" exact="$active.id == 'Attack' and $sd and $sd.$ord == $active and $sd.$post == 'standing' and not @$sd.$by"/>
+        <do_if value="$active.isoverride and not $standing"><return value="null"/></do_if>
+        <set_value name="$internal" exact="$active.id == 'Attack' and @$active.$internalorder and not $active.isoverride"/>
+        <run_actions ref="md.aic_order_priority.Priority_prune" result="$records"><param name="ship" value="$ship"/></run_actions>
+        <set_value name="$autonomous" exact="0"/>
+        <set_value name="$direct" exact="0"/>
+        <do_for_each name="$record" in="$records">
+          <do_if value="$record.$ord == $active and (not $record.$invalid? or not $record.$direct? or $record.$invalid != 0 or $record.$direct == 1)"><return value="null"/></do_if>
+          <do_if value="$record.$seq? and $record.$seq gt 0 and $record.$invalid? and $record.$invalid == 0 and $record.$direct?">
+            <!-- 1222 (#277, live 1221: a destroyer on the Commander's own patrol order stood under fire from a XEN K, never relieved):
+                 he ordered the patrol, not the fight vanilla Patrol started by itself - that Attack stays the ship's own. -->
+            <do_if value="$record.$direct == 1 and not ($internal and @$record.$ord.id == 'Patrol')">
+              <set_value name="$direct" exact="[$direct, $record.$seq].max"/>
+            </do_if>
+            <do_elseif value="$record.$direct == 0 and $record.$ord == $active">
+              <set_value name="$autonomous" exact="$record.$seq"/>
+            </do_elseif>
+          </do_if>
+        </do_for_each>
+        <do_if value="$autonomous gt $direct"><return value="$active"/></do_if>
+        <do_if value="$direct gt 0 or not ($internal or $standing)"><return value="null"/></do_if>
+        <!-- Keep an explicit native attack waiting in the queue, even without a mod receipt. -->
+        <do_for_each name="$queued" in="$ship.orders">
+          <do_if value="$queued != $active and $queued.exists and ['Attack', 'Attack_Player'].indexof.{$queued.id} gt 0 and not @$queued.$internalorder">
+            <return value="null"/>
+          </do_if>
+        </do_for_each>
+        <return value="$active"/>
+      </actions>
+    </library>
+
+    <library name="Priority_forget" purpose="run_actions">
+      <params><param name="ship"/><param name="order"/></params>
+      <actions>
+        <do_if value="not $ship or not $ship.exists or not $ship.pilot or not $order or not $order.exists"><return/></do_if>
+        <run_actions ref="md.aic_order_priority.Priority_prune" result="$pfKeep"><param name="ship" value="$ship"/></run_actions>
+        <set_value name="$pfFound" exact="false"/>
+        <do_for_each name="$pfR" in="$pfKeep"><do_if value="$pfR.$ord == $order"><set_value name="$pfR.$invalid" exact="1"/><set_value name="$pfR.$edits" exact="(if $pfR.$edits? then $pfR.$edits else 0) + 1"/><set_value name="$pfFound" exact="true"/></do_if></do_for_each>
+        <do_if value="not $pfFound"><append_to_list name="$pfKeep" exact="table[$ord = $order, $seq = 0, $seed = '' + $ship.pilot.seed, $direct = 0, $standing = 0, $invalid = 1, $edits = 1]"/></do_if>
+        <do_if value="not md.ai_influence_chat.Cards.$commandOrders?"><set_value name="md.ai_influence_chat.Cards.$commandOrders" exact="table[]"/></do_if>
+        <set_value name="md.ai_influence_chat.Cards.$commandOrders.{$ship}" exact="$pfKeep"/>
+      </actions>
+    </library>
+    <library name="Priority_snapshot" purpose="run_actions">
+      <params><param name="ship"/></params>
+      <actions>
+        <set_value name="$ps" exact="table[$max = 0, $standing = 0, $unknown = 0, $unknownQueue = 0, $lock = 0, $directid = '', $directverb = '', $directage = -1, $orders = [], $edits = 0]"/>
+        <do_if value="not $ship or not $ship.exists or $ship.owner != faction.player or not $ship.pilot"><set_value name="$ps.$unknown" exact="1"/><set_value name="$ps.$unknownQueue" exact="1"/><return value="$ps"/></do_if>
+        <run_actions ref="md.aic_order_priority.Priority_prune" result="$psRecords"><param name="ship" value="$ship"/></run_actions>
+        <set_value name="$psOrders" exact="if $ship.orders? then $ship.orders.clone else []"/>
+        <do_if value="$ship.order and $psOrders.indexof.{$ship.order} == 0"><append_to_list name="$psOrders" exact="$ship.order"/></do_if>
+        <do_if value="$ship.defaultorder and $psOrders.indexof.{$ship.defaultorder} == 0"><append_to_list name="$psOrders" exact="$ship.defaultorder"/></do_if>
+        <set_value name="$sdActive" exact="md.ai_influence_combat.State.$SdShip? and md.ai_influence_combat.State.$SdShip.{$ship}? and (($ship.order and $ship.order == @md.ai_influence_combat.State.$SdShip.{$ship}.$ord) or ($ship.order and $ship.order == @md.ai_influence_combat.State.$SdShip.{$ship}.$hold))"/>
+        <do_if value="$ship == player.controlled or $ship.subordinategroupdockoverride or (md.AIC_Upkeep.Store.$Trips? and md.AIC_Upkeep.Store.$Trips.{$ship}?) or $sdActive"><set_value name="$ps.$lock" exact="1"/></do_if>
+        <set_value name="$psHasGuardParent" exact="false"/>
+        <do_for_each name="$psCheck" in="$psOrders">
+          <do_if value="$psCheck.exists and ['Patrol', 'ProtectPosition', 'ProtectShip', 'ProtectStation'].indexof.{$psCheck.id} gt 0">
+            <set_value name="$psHasGuardParent" exact="true"/>
+          </do_if>
+        </do_for_each>
+        <set_value name="$psSubCombat" exact="@$ship.commander.exists and $ship.commander.owner == faction.player and ([assignment.defence, assignment.attack, assignment.interception, assignment.bombardment].indexof.{$ship.assignment} gt 0)"/>
+        <set_value name="$psOpenRecon" exact="$ship.idcode? and md.ai_influence_chat.Cards.$recon? and md.ai_influence_chat.Cards.$recon.{'$r' + $ship.idcode}? and @md.ai_influence_chat.Cards.$recon.{'$r' + $ship.idcode}.$state == 'open'"/>
+        <set_value name="$psOpenCourier" exact="$ship.idcode? and md.ai_influence_chat.Cards.$couriers? and md.ai_influence_chat.Cards.$couriers.{'$c' + $ship.idcode}? and @md.ai_influence_chat.Cards.$couriers.{'$c' + $ship.idcode}.$state != 'closed'"/>
+        <do_for_each name="$psO" in="$psOrders">
+          <do_if value="$psO.exists">
+            <set_value name="$psRecord" exact="null"/>
+            <do_for_each name="$psR" in="$psRecords"><do_if value="$psR.$ord == $psO"><set_value name="$psRecord" exact="$psR"/></do_if></do_for_each>
+            <!-- Live221: a reset tombstone with no proven issuer is not an instruction to keep idling.
+                 Only the benign native fallback is neutral; explicit standing/direct work and safety parameters survive. -->
+            <set_value name="$psIdle" exact="$psO == $ship.defaultorder and $psO.id == 'Wait' and not @$psO.$holdfire and not @$psO.$noattackresponse and not @$psO.$attacker and (not @$psO.$timeout or @$psO.$timeout == 0s)"/>
+            <set_value name="$psInternalAttack" exact="$psHasGuardParent and $psO.id == 'Attack' and @$psO.$internalorder and not $psO.isoverride and not $psRecord"/>
+            <set_value name="$psSdReflex" exact="$sdActive and ($psO == @md.ai_influence_combat.State.$SdShip.{$ship}.$ord or $psO == @md.ai_influence_combat.State.$SdShip.{$ship}.$hold) and not $psRecord"/>
+            <set_value name="$psModHold" exact="(md.ai_influence_combat.State.$ModHold? and md.ai_influence_combat.State.$ModHold.{$ship}? and md.ai_influence_combat.State.$ModHold.{$ship} == $psO) or (md.ai_influence_combat.State.$SaOrd? and md.ai_influence_combat.State.$SaOrd.{$ship}? and @md.ai_influence_combat.State.$SaOrd.{$ship}.$ord == $psO)"/>
+            <set_value name="$psFleetDefault" exact="$psO == $ship.defaultorder and $psSubCombat and ((($psO.id == 'Escort' or $psO.id == 'ProtectShip') and @$psO.$target == $ship.commander) or $psO.id == 'Patrol')"/>
+            <!-- GEMINI #194 SPEC-GOVERNOR-PROSPECT-1: unedited vanilla station mining defaultorder may be temporarily
+                 tasked with Prospect while explicit manual/queued/direct/player-held orders remain blocked. -->
+            <set_value name="$psStationMiner" exact="@$ship.commander.exists and $ship.commander.isclass.station and $ship.commander.owner == faction.player and $ship.assignment == assignment.mining and $psO == $ship.defaultorder and ['MiningRoutine', 'MiningRoutine_Basic', 'MiningRoutine_Advanced', 'MiningRoutine_Expert'].indexof.{$psO.id} gt 0"/>
+            <set_value name="$psSubMoveWait" exact="$psSubCombat and $psO != $ship.defaultorder and $psO.id == 'MoveWait' and not @$psO.$holdfire and not @$psO.$withdraw and not $psOpenRecon and not $psOpenCourier"/>
+            <!-- CODEX native327: conflict identity includes actual non-neutral queue handles.
+                 Only the already-supported harmless native Wait fallback (plus transient Patrol internal Attack / SdShip reflex handles) is ignored;
+                 explicit player, unknown edited, safety-bearing and wrong-pilot defaults remain real restrictions. -->
+            <set_value name="$psNeutral" exact="$psInternalAttack or $psSdReflex or ($psIdle and (not $psRecord or ($psRecord.$direct == 0 and $psRecord.$standing == 0 and $psRecord.$seed? and $psRecord.$seed == ('' + $ship.pilot.seed))))"/>
+            <do_if value="not $psNeutral"><append_to_list name="$ps.$orders" exact="$psO"/></do_if>
+            <do_if value="$psRecord">
+              <do_if value="not $psNeutral and $psRecord.$edits?"><set_value name="$ps.$edits" operation="add" exact="$psRecord.$edits"/></do_if>
+              <do_if value="$psRecord.$invalid == 1">
+                <do_if value="not (($psIdle or $psFleetDefault or $psSubMoveWait or $psModHold) and $psRecord.$direct == 0 and $psRecord.$standing == 0 and $psRecord.$seed? and $psRecord.$seed == ('' + $ship.pilot.seed))">
+                  <set_value name="$ps.$unknown" exact="1"/>
+                  <do_if value="$psO != $ship.defaultorder"><set_value name="$ps.$unknownQueue" exact="1"/></do_if>
+                </do_if>
+              </do_if>
+              <do_elseif value="$psRecord.$direct == 1">
+                <do_if value="not $psRecord.$seq? or $psRecord.$seq le 0">
+                  <set_value name="$ps.$unknown" exact="1"/>
+                  <do_if value="$psO != $ship.defaultorder"><set_value name="$ps.$unknownQueue" exact="1"/></do_if>
+                </do_if>
+                <do_else>
+                  <set_value name="$ps.$max" exact="[$ps.$max, $psRecord.$seq].max"/>
+                  <do_if value="$psO == $ship.order">
+                    <set_value name="$ps.$directid" exact="$psO.id"/>
+                    <set_value name="$ps.$directverb" exact="if $psRecord.$verb? then $psRecord.$verb else ''"/>
+                    <do_if value="$psRecord.$at? and $psRecord.$at le player.age">
+                      <set_value name="$ps.$directage" exact="(player.age - $psRecord.$at) / 1s"/>
+                    </do_if>
+                  </do_if>
+                </do_else>
+                <do_if value="$psRecord.$standing == 1"><set_value name="$ps.$standing" exact="1"/></do_if>
+              </do_elseif>
+            </do_if>
+            <do_else>
+              <!-- A surviving MID watch proves old mission ownership, never an invented player-origin timestamp. -->
+              <set_value name="$psOwned" exact="false"/>
+              <do_if value="md.ai_influence_combat.State.$OrdWatch?">
+                <do_for_each name="$psW" in="md.ai_influence_combat.State.$OrdWatch">
+                  <do_if value="$psW.count ge 11 and $psW.{1} == $ship and $psW.{2} == $psO and $psW.{11} != ''"><set_value name="$psOwned" exact="true"/></do_if>
+                </do_for_each>
+              </do_if>
+              <!-- GEMINI #194 FIX #2: a governor-dispatched order (e.g. Prospect) in $GovOrdWatch is owned by AiLive when $psRecord is absent. -->
+              <do_if value="$psInternalAttack or $psSdReflex or $psModHold or $psSubMoveWait or (md.ai_influence_combat.State.$GovOrdWatch? and md.ai_influence_combat.State.$GovOrdWatch.{$psO}?)"><set_value name="$psOwned" exact="true"/></do_if>
+              <do_if value="$psO == $ship.defaultorder">
+                <do_if value="$psIdle or $psFleetDefault or $psStationMiner"><set_value name="$psOwned" exact="true"/></do_if>
+              </do_if>
+              <do_if value="not $psOwned">
+                <set_value name="$ps.$unknown" exact="1"/>
+                <do_if value="$psO != $ship.defaultorder"><set_value name="$ps.$unknownQueue" exact="1"/></do_if>
+              </do_if>
+            </do_else>
+            <do_if value="$psO.isoverride or $psO.state == orderstate.critical or @$psO.trade or @$psO.build or ['Repair', 'Resupply', 'RestockSubordinates', 'Equip', 'Undock', 'RecallSubordinates'].indexof.{$psO.id} gt 0"><set_value name="$ps.$lock" exact="1"/></do_if>
+          </do_if>
+        </do_for_each>
+        <return value="$ps"/>
+      </actions>
+    </library>
+    <library name="Priority_before" purpose="run_actions">
+      <params><param name="ship"/></params>
+      <actions>
+        <return value="table[$orders = (if $ship and $ship.orders? then $ship.orders.clone else []), $default = (if $ship then $ship.defaultorder else null), $current = (if $ship then $ship.order else null)]"/>
+      </actions>
+    </library>
+    <library name="Priority_after" purpose="run_actions">
+      <params><param name="ship"/><param name="before"/><param name="direct" default="0"/><param name="edit" default="null"/><param name="created" default="null"/><param name="verb" default="''"/></params>
+      <actions>
+        <do_if value="not $ship or not $ship.exists or not $before"><return/></do_if>
+        <do_if value="$ship.orders?">
+          <do_for_each name="$paO" in="$ship.orders">
+            <do_if value="$before.$orders.indexof.{$paO} == 0 and $paO != @$before.$current"><run_actions ref="md.aic_order_priority.Priority_record"><param name="ship" value="$ship"/><param name="order" value="$paO"/><param name="direct" value="$direct"/><param name="verb" value="$verb"/></run_actions></do_if>
+          </do_for_each>
+        </do_if>
+        <do_if value="$ship.defaultorder and $ship.defaultorder != $before.$default"><run_actions ref="md.aic_order_priority.Priority_record"><param name="ship" value="$ship"/><param name="order" value="$ship.defaultorder"/><param name="direct" value="$direct"/><param name="verb" value="$verb"/></run_actions></do_if>
+        <!-- An immediate native order can be current without being in the queue. Only an exact new handle proves it. -->
+        <do_if value="$created and $created.exists and $created == $ship.order and $created != @$before.$current and $created != $before.$default and $before.$orders.indexof.{$created} == 0">
+          <run_actions ref="md.aic_order_priority.Priority_record"><param name="ship" value="$ship"/><param name="order" value="$created"/><param name="direct" value="$direct"/><param name="verb" value="$verb"/></run_actions>
+        </do_if>
+        <do_if value="$edit and $edit.exists"><run_actions ref="md.aic_order_priority.Priority_record"><param name="ship" value="$ship"/><param name="order" value="$edit"/><param name="direct" value="$direct"/><param name="force" value="1"/><param name="verb" value="$verb"/></run_actions></do_if>
+      </actions>
+    </library>
+    <library name="Priority_evaluate" purpose="run_actions">
+      <params><param name="cmdr"/><param name="ship"/></params>
+      <actions>
+        <set_value name="$pe" exact="table[$allow = 0, $code = 'UNKNOWN', $why = 'The orders in force cannot be confirmed. Clarification is needed before replacing them.']"/>
+        <do_if value="not $cmdr or not $cmdr.exists or $cmdr.owner != faction.player or not $cmdr.pilot or not $ship or not $ship.exists or $ship.owner != faction.player"><return value="$pe"/></do_if>
+        <run_actions ref="md.aic_order_priority.Priority_snapshot" result="$peS"><param name="ship" value="$ship"/></run_actions>
+        <do_if value="$peS.$lock == 1"><set_value name="$pe.$code" exact="'PROTECTED'"/><set_value name="$pe.$why" exact="'This ship must finish its immediate safety or paid work before it can take a different task.'"/><return value="$pe"/></do_if>
+        <do_if value="$peS.$standing == 1"><set_value name="$pe.$code" exact="'STANDING'"/><set_value name="$pe.$why" exact="'The commander gave this ship a standing instruction. It remains in force until changed.'"/><return value="$pe"/></do_if>
+        <!-- An unclassified default cannot erase the issuer of a verified current reconnaissance flight
+             or direct player order. Other orders remain protected and mission-first still governs proven earlier work. -->
+        <set_value name="$peRecon" exact="if $peS.$directid == 'MoveWait' then @md.ai_influence_chat.Cards.$recon.{'$r' + $ship.idcode} else null"/>
+        <set_value name="$peOnRecon" exact="false"/>
+        <do_if value="$peRecon and @$peRecon.$state == 'open' and @$peRecon.$ship == $ship and @$peRecon.$seed == ('' + $ship.pilot.seed) and not @$peRecon.$career">
+          <set_value name="$peOnRecon" exact="@$peRecon.$order == $ship.order"/>
+          <!-- Older recon records can still have their exact native dispatch watch. -->
+          <do_if value="not $peRecon.$order? and $peRecon.$t? and md.ai_influence_combat.State.$OrdWatch?">
+            <do_for_each name="$peWatch" in="md.ai_influence_combat.State.$OrdWatch">
+              <do_if value="$peWatch.count ge 7 and $peWatch.{1} == $ship and $peWatch.{2} == $ship.order and $peWatch.{5} == $peRecon.$t and $peWatch.{7} == 'recon'">
+                <set_value name="$peOnRecon" exact="true"/><break/>
+              </do_if>
+            </do_for_each>
+          </do_if>
+        </do_if>
+        <set_value name="$peDirectVerb" exact="if $peS.$directverb? then $peS.$directverb else ''"/>
+        <set_value name="$peOnDirect" exact="$peS.$directid != '' and $peDirectVerb != '' and $peDirectVerb != 'recon'"/>
+        <!-- Older saves recorded direct holds without $verb; authenticate them only via an exact non-mission native watch. -->
+        <do_if value="not $peOnDirect and $peS.$directid != '' and $peS.$directid != 'MoveWait' and $peDirectVerb == '' and $ship.order and md.ai_influence_combat.State.$OrdWatch?">
+          <do_for_each name="$peDWatch" in="md.ai_influence_combat.State.$OrdWatch">
+            <do_if value="$peDWatch.count ge 11 and $peDWatch.{1} == $ship and $peDWatch.{2} == $ship.order and $peDWatch.{7} != '' and $peDWatch.{7} != 'recon' and $peDWatch.{11} == ''">
+              <set_value name="$peOnDirect" exact="true"/>
+              <set_value name="$peDirectVerb" exact="$peDWatch.{7}"/>
+              <break/>
+            </do_if>
+          </do_for_each>
+        </do_if>
+        <do_if value="$peS.$unknown == 1 and ($peS.$unknownQueue == 1 or (not $peOnRecon and not $peOnDirect))"><return value="$pe"/></do_if>
+        <do_if value="$peS.$max gt 0">
+          <set_value name="$peM" exact="if md.ai_influence_chat.Cards.$mandates? and md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdr.idcode}? then md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdr.idcode} else null"/>
+          <do_if value="$peS.$unknown == 0 and (if md.ai_influence_backend.Toggles.$orderpriority? then md.ai_influence_backend.Toggles.$orderpriority else 1) == 1 and $peM and $peM.$state == 'active' and $peM.$ship? and $peM.$ship == $cmdr and $peM.$pseed? and $peM.$pseed == ('' + $cmdr.pilot.seed) and $peM.$pgrant? and $peM.$pgrant == 1 and $peM.$pauthority? and $peM.$pauthority gt $peS.$max">
+            <set_value name="$pe.$allow" exact="1"/><set_value name="$pe.$code" exact="'OLDER'"/><set_value name="$pe.$why" exact="'This mission takes precedence over the earlier ordinary direct task.'"/><return value="$pe"/>
+          </do_if>
+          <do_if value="$peOnRecon"><set_value name="$pe.$code" exact="'PLAYER_RECON'"/><set_value name="$pe.$why" exact="'This ship is carrying out your reconnaissance order.'"/><return value="$pe"/></do_if>
+          <do_if value="$peOnDirect"><set_value name="$pe.$code" exact="'PLAYER_DIRECT'"/><set_value name="$pe.$why" exact="if $peDirectVerb == 'hold' then 'This ship is carrying out your direct hold order.' else 'This ship is carrying out your direct order.'"/><return value="$pe"/></do_if>
+          <set_value name="$pe.$code" exact="'DIRECT'"/><set_value name="$pe.$why" exact="'The direct orders in force take precedence over this mission. Clarification is needed.'"/><return value="$pe"/>
+        </do_if>
+        <set_value name="$pe.$allow" exact="1"/><set_value name="$pe.$code" exact="'CLEAR'"/><set_value name="$pe.$why" exact="''"/><return value="$pe"/>
+      </actions>
+    </library>
+    <library name="Priority_guard" purpose="run_actions">
+      <params><param name="cmdr"/><param name="ship"/><param name="auto" default="0"/><param name="mission" default="''"/><param name="expected" default="0"/></params>
+      <actions>
+        <do_if value="$auto != 1 or not $cmdr or $cmdr.owner != faction.player"><return value="table[$allow = 1, $code = 'CLEAR', $why = '']"/></do_if>
+        <run_actions ref="md.aic_order_priority.Priority_evaluate" result="$pg"><param name="cmdr" value="$cmdr"/><param name="ship" value="$ship"/></run_actions>
+        <do_if value="$pg.$code == 'OLDER'">
+          <set_value name="$pgM" exact="if md.ai_influence_chat.Cards.$mandates? and md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdr.idcode}? then md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdr.idcode} else null"/>
+          <do_if value="$mission == '' or not $pgM or not $pgM.$mid? or $pgM.$mid != $mission">
+            <set_value name="$pg.$allow" exact="0"/><set_value name="$pg.$code" exact="'DIRECT'"/><set_value name="$pg.$why" exact="'The current mission does not authorize replacing these direct orders.'"/>
+          </do_if>
+        </do_if>
+        <!-- CODEX order priority: a same-type exception is bound to the still-current direct ordinal.
+             An accepted replacement has no direct ordinal, so stale census cannot restart its own mission. -->
+        <do_if value="$expected != 0">
+          <run_actions ref="md.aic_order_priority.Priority_snapshot" result="$pgNow"><param name="ship" value="$ship"/></run_actions>
+          <do_if value="$pg.$allow != 1 or $pg.$code != 'OLDER' or $pgNow.$max != $expected">
+            <set_value name="$pg.$allow" exact="0"/><set_value name="$pg.$code" exact="'CHANGED'"/>
+            <set_value name="$pg.$why" exact="'The earlier direct task has changed. Keep the orders in force and request a fresh review.'"/>
+          </do_if>
+        </do_if>
+        <return value="$pg"/>
+      </actions>
+    </library>
+    <library name="Priority_reviewfacts" purpose="run_actions">
+      <params><param name="cmdr"/></params>
+      <actions>
+        <run_actions ref="md.aic_order_priority.Priority_snapshot" result="$pv"><param name="ship" value="$cmdr"/></run_actions>
+        <set_value name="$pvA" exact="0"/>
+        <set_value name="$pvM" exact="if $cmdr and $cmdr.idcode? and md.ai_influence_chat.Cards.$mandates? and md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdr.idcode}? then md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdr.idcode} else null"/>
+        <do_if value="$pvM and $pvM.$state == 'active' and $pvM.$ship? and $pvM.$ship == $cmdr and $cmdr.pilot and $pvM.$pseed? and $pvM.$pseed == ('' + $cmdr.pilot.seed) and $pvM.$pgrant? and $pvM.$pgrant == 1 and $pvM.$pauthority? and $pvM.$pauthority gt 0"><set_value name="$pvA" exact="$pvM.$pauthority"/></do_if>
+        <set_value name="$pvHeld" exact="''"/>
+        <do_if value="$pvM and $pvM.$state == 'active' and $pvM.$ship? and $pvM.$ship == $cmdr and $cmdr.pilot
+          and $pvM.$seed? and $pvM.$seed == ('' + $cmdr.pilot.seed) and $pvM.$priorityConflicts?">
+          <do_for_each name="$pvKey" in="$pvM.$priorityConflicts.keys.list">
+            <set_value name="$pvConflict" exact="$pvM.$priorityConflicts.{$pvKey}"/>
+            <set_value name="$pvTarget" exact="@$pvConflict.$ship"/>
+            <do_if value="@$pvTarget.exists and $pvTarget.owner == faction.player and $pvTarget.pilot">
+              <run_actions ref="md.aic_order_priority.Priority_evaluate" result="$pvEval"><param name="cmdr" value="$cmdr"/><param name="ship" value="$pvTarget"/></run_actions>
+              <do_if value="$pvEval.$allow != 1">
+                <run_actions ref="md.aic_order_priority.Priority_snapshot" result="$pvCurrent"><param name="ship" value="$pvTarget"/></run_actions>
+                <run_actions ref="md.aic_order_priority.Priority_conflict_same" result="$pvSame">
+                  <param name="conflict" value="$pvConflict"/><param name="snapshot" value="$pvCurrent"/>
+                  <param name="code" value="$pvEval.$code"/><param name="ship" value="$pvTarget"/>
+                </run_actions>
+                <do_if value="not $pvSame and $pvConflict.$lock == 0 and $pvEval.$code == 'PROTECTED' and md.ai_influence_combat.State.$SdShip? and md.ai_influence_combat.State.$SdShip.{$pvTarget}? and (($pvTarget.order and $pvTarget.order == @md.ai_influence_combat.State.$SdShip.{$pvTarget}.$ord) or ($pvTarget.order and $pvTarget.order == @md.ai_influence_combat.State.$SdShip.{$pvTarget}.$hold))">
+                  <set_value name="$pvUnderlying" exact="table[$orders = $pvCurrent.$orders, $max = $pvCurrent.$max, $standing = $pvCurrent.$standing, $unknown = $pvCurrent.$unknown, $lock = 0, $edits = $pvCurrent.$edits]"/>
+                  <run_actions ref="md.aic_order_priority.Priority_conflict_same" result="$pvSame">
+                    <param name="conflict" value="$pvConflict"/><param name="snapshot" value="$pvUnderlying"/>
+                    <param name="code" value="$pvConflict.$code"/><param name="ship" value="$pvTarget"/>
+                  </run_actions>
+                </do_if>
+                <do_if value="$pvSame">
+                  <set_value name="$pvHeld" exact="$pvHeld + (if $pvHeld == '' then '' else ',') + $pvTarget.idcode"/>
+                </do_if>
+              </do_if>
+              <do_else>
+                <do_if value="$pvM.$priorityBatch? and $pvM.$priorityBatch.$items.indexof.{$pvConflict} gt 0"><remove_value name="$pvM.$priorityBatch"/></do_if>
+                <remove_value name="$pvM.$priorityConflicts.{$pvKey}"/>
+              </do_else>
+            </do_if>
+          </do_for_each>
+        </do_if>
+        <return value="'|pauthority=' + $pvA + '|pmax=' + $pv.$max + '|pstanding=' + $pv.$standing + '|punknown=' + $pv.$unknown + '|plock=' + $pv.$lock + '|pdirect=' + $pv.$directid + '|pdirectage=' + $pv.$directage + '|pheld=' + $pvHeld"/>
+      </actions>
+    </library>
+    <!-- Reuse the report fingerprint for repeat holds. An unchanged conflict can still be pending delivery. -->
+    <library name="Priority_conflict_same" purpose="run_actions">
+      <params><param name="conflict"/><param name="snapshot"/><param name="code"/><param name="ship"/></params>
+      <actions>
+        <do_if value="not $conflict or not $conflict.$orders? or $conflict.$orders.count != $snapshot.$orders.count
+          or $conflict.$code != $code or $conflict.$max != $snapshot.$max or $conflict.$standing != $snapshot.$standing
+          or $conflict.$unknown != $snapshot.$unknown or $conflict.$lock != $snapshot.$lock
+          or $conflict.$mode != (if md.ai_influence_backend.Toggles.$orderpriority? then md.ai_influence_backend.Toggles.$orderpriority else 1)">
+          <return value="false"/>
+        </do_if>
+        <do_if value="($conflict.$targetseed? and $conflict.$targetseed != (if $ship.pilot then '' + $ship.pilot.seed else ''))
+          or ($code == 'UNKNOWN' and (not $conflict.$targetseed? or not $conflict.$edits?
+          or $conflict.$edits != $snapshot.$edits))">
+          <return value="false"/>
+        </do_if>
+        <do_all exact="$snapshot.$orders.count" counter="$pcIndex">
+          <do_if value="$conflict.$orders.{$pcIndex} != $snapshot.$orders.{$pcIndex}"><return value="false"/></do_if>
+        </do_all>
+        <return value="true"/>
+      </actions>
+    </library>
+    <library name="Priority_conflict" purpose="run_actions">
+      <params><param name="cmdr"/><param name="ship"/><param name="verdict"/></params>
+      <actions>
+        <do_if value="not $cmdr or not $cmdr.exists or $cmdr.owner != faction.player or not $cmdr.pilot or not $ship or not $ship.exists or not $verdict or $verdict.$allow == 1"><return/></do_if>
+        <run_actions ref="md.aic_mission_family.Family_identity" result="$pnMID"><param name="key" value="'$p' + $cmdr.idcode"/><param name="ship" value="$cmdr"/></run_actions>
+        <set_value name="$pnM" exact="if md.ai_influence_chat.Cards.$mandates? and md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdr.idcode}? then md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdr.idcode} else null"/>
+        <do_if value="not $pnM or $pnM.$state != 'active' or not $pnM.$ship? or $pnM.$ship != $cmdr or not $pnM.$seed? or $pnM.$seed != ('' + $cmdr.pilot.seed)"><return/></do_if>
+        <run_actions ref="md.aic_order_priority.Priority_snapshot" result="$pnS"><param name="ship" value="$ship"/></run_actions>
+        <do_if value="not $pnM.$priorityConflicts?"><set_value name="$pnM.$priorityConflicts" exact="table[]"/></do_if>
+        <set_value name="$pnK" exact="'$c' + $ship.idcode"/>
+        <set_value name="$pnOld" exact="if $pnM.$priorityConflicts.{$pnK}? then $pnM.$priorityConflicts.{$pnK} else null"/>
+        <!-- A fulfilled direction needs no clarification. Rebuild an older batch only when it included this ship. -->
+        <do_if value="$verdict.$code == 'PLAYER_RECON' or $verdict.$code == 'PLAYER_DIRECT'">
+          <do_if value="$pnOld">
+            <do_if value="$pnM.$priorityBatch? and $pnM.$priorityBatch.$items.indexof.{$pnOld} gt 0"><remove_value name="$pnM.$priorityBatch"/></do_if>
+            <remove_value name="$pnM.$priorityConflicts.{$pnK}"/>
+          </do_if>
+          <return/>
+        </do_if>
+        <run_actions ref="md.aic_order_priority.Priority_conflict_same" result="$pnSame">
+          <param name="conflict" value="$pnOld"/><param name="snapshot" value="$pnS"/><param name="code" value="$verdict.$code"/><param name="ship" value="$ship"/>
+        </run_actions>
+        <do_if value="not $pnSame and $pnOld and $pnOld.$lock == 0 and $verdict.$code == 'PROTECTED' and md.ai_influence_combat.State.$SdShip? and md.ai_influence_combat.State.$SdShip.{$ship}? and (($ship.order and $ship.order == @md.ai_influence_combat.State.$SdShip.{$ship}.$ord) or ($ship.order and $ship.order == @md.ai_influence_combat.State.$SdShip.{$ship}.$hold))">
+          <set_value name="$pnUnderlying" exact="table[$orders = $pnS.$orders, $max = $pnS.$max, $standing = $pnS.$standing, $unknown = $pnS.$unknown, $lock = 0, $edits = $pnS.$edits]"/>
+          <run_actions ref="md.aic_order_priority.Priority_conflict_same" result="$pnSame">
+            <param name="conflict" value="$pnOld"/><param name="snapshot" value="$pnUnderlying"/><param name="code" value="$pnOld.$code"/><param name="ship" value="$ship"/>
+          </run_actions>
+        </do_if>
+        <do_if value="$pnSame"><return/></do_if>
+        <set_value name="$pnM.$priorityConflicts.{$pnK}" exact="table[$code = $verdict.$code, $max = $pnS.$max, $standing = $pnS.$standing, $unknown = $pnS.$unknown, $lock = $pnS.$lock, $order = $ship.order, $default = $ship.defaultorder, $mode = (if md.ai_influence_backend.Toggles.$orderpriority? then md.ai_influence_backend.Toggles.$orderpriority else 1), $orders = $pnS.$orders, $targetseed = (if $ship.pilot then '' + $ship.pilot.seed else ''), $edits = $pnS.$edits, $label = $ship.knownname + ' ' + $ship.idcode, $why = $verdict.$why, $detail = $ship.knownname + ' ' + $ship.idcode + ': ' + $verdict.$why + ' No replacement order was issued.', $pending = 1, $ship = $ship]"/>
+        <!-- A changed conflict invalidates the earlier batch's acknowledgement. -->
+        <remove_value name="$pnM.$priorityBatch"/>
+      </actions>
+    </library>
+    <library name="Priority_report" purpose="run_actions">
+      <params><param name="cmdr"/><param name="quiet" default="0"/></params>
+      <actions>
+        <set_value name="$prM" exact="if $cmdr and $cmdr.exists and $cmdr.owner == faction.player and $cmdr.pilot and md.ai_influence_chat.Cards.$mandates? and md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdr.idcode}? then md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdr.idcode} else null"/>
+        <do_if value="not $prM or $prM.$state != 'active' or not $prM.$seed? or $prM.$seed != ('' + $cmdr.pilot.seed) or not $prM.$priorityConflicts?"><return/></do_if>
+        <do_if value="$prM.$priorityBatch? and $prM.$priorityBatch.$at? and player.age lt $prM.$priorityBatch.$at + (if @$quiet == 1 then 15min else 1min)"><return/></do_if>
+        <do_for_each name="$prPruneKey" in="$prM.$priorityConflicts.keys.list">
+          <set_value name="$prPruneC" exact="$prM.$priorityConflicts.{$prPruneKey}"/>
+          <do_if value="$prPruneC.$ship? and @$prPruneC.$ship.exists and $prPruneC.$ship.owner == faction.player and $prPruneC.$ship.pilot">
+            <run_actions ref="md.aic_order_priority.Priority_evaluate" result="$prPruneEval"><param name="cmdr" value="$cmdr"/><param name="ship" value="$prPruneC.$ship"/></run_actions>
+            <do_if value="$prPruneEval.$allow == 1 or @$prPruneC.$ship.isunit">
+              <do_if value="$prM.$priorityBatch? and $prM.$priorityBatch.$items.indexof.{$prPruneC} gt 0"><remove_value name="$prM.$priorityBatch"/></do_if>
+              <remove_value name="$prM.$priorityConflicts.{$prPruneKey}"/>
+            </do_if>
+          </do_if>
+        </do_for_each>
+        <set_value name="$prList" exact="if $prM.$priorityBatch? then $prM.$priorityBatch.$items else []"/><set_value name="$prDetail" exact="''"/>
+        <do_if value="not $prM.$priorityBatch?">
+        <do_for_each name="$prKey" in="$prM.$priorityConflicts.keys.list">
+          <set_value name="$prC" exact="$prM.$priorityConflicts.{$prKey}"/>
+          <do_if value="$prC.$pending == 1 and $prList.count lt 8">
+            <append_to_list name="$prList" exact="$prC"/>
+          </do_if>
+        </do_for_each>
+        </do_if>
+        <!-- Preserve the native refusal on every ship. Voice each distinct cause once for this batch.
+             Records saved before labels were stored still carry their complete original detail. -->
+        <set_value name="$reportedReasons" exact="[]"/>
+        <do_for_each name="$prC" in="$prList">
+          <do_if value="not $prC.$label? or not $prC.$why?">
+            <set_value name="$prDetail" exact="$prDetail + $prC.$detail + ' '"/>
+          </do_if>
+          <do_elseif value="$reportedReasons.indexof.{$prC.$why} == 0">
+            <append_to_list name="$reportedReasons" exact="$prC.$why"/>
+            <set_value name="$labels" exact="[]"/>
+            <do_for_each name="$same" in="$prList">
+              <do_if value="$same.$label? and $same.$why? and $same.$why == $prC.$why">
+                <append_to_list name="$labels" exact="$same.$label"/>
+              </do_if>
+            </do_for_each>
+            <set_value name="$names" exact="''"/>
+            <do_all exact="$labels.count" counter="$labelIndex">
+              <set_value name="$names" exact="$names + (if $labelIndex == 1 then '' else if $labelIndex == $labels.count then ' and ' else ', ') + $labels.{$labelIndex}"/>
+            </do_all>
+            <do_if value="$prC.$code == 'UNKNOWN'"><set_value name="$line" exact="'The current orders for ' + $names + ' still need confirmation.'"/></do_if>
+            <do_elseif value="$prC.$code == 'PROTECTED'"><set_value name="$line" exact="'The immediate work aboard ' + $names + ' has to finish first.'"/></do_elseif>
+            <do_elseif value="$prC.$code == 'STANDING'"><set_value name="$line" exact="'Your standing instructions for ' + $names + ' still apply.'"/></do_elseif>
+            <do_elseif value="$prC.$code == 'DIRECT'"><set_value name="$line" exact="'Your direct orders for ' + $names + ' still apply.'"/></do_elseif>
+            <do_elseif value="$prC.$code == 'CHANGED'"><set_value name="$line" exact="'The earlier task for ' + $names + ' has changed. The current orders still apply.'"/></do_elseif>
+            <do_else><set_value name="$line" exact="$names + ': ' + $prC.$why"/></do_else>
+            <set_value name="$prDetail" exact="$prDetail + $line + ' '"/>
+          </do_elseif>
+        </do_for_each>
+        <do_if value="$prList.count == 0"><return/></do_if>
+        <do_if value="not $prM.$priorityBatch?">
+          <run_actions ref="md.aic_order_priority.Priority_next" result="$prSeq"/>
+          <set_value name="$prM.$priorityBatch" exact="table[$key = $prM.$mid + ':' + $prSeq, $items = $prList]"/>
+        </do_if>
+        <set_value name="$prM.$priorityBatch.$at" exact="player.age"/>
+        <run_actions ref="md.ai_influence_combat.Officer_report"><param name="cmdr" value="$cmdr"/><param name="ship" value="$cmdr"/><param name="kind" value="'conflict'"/><param name="detail" value="$prDetail"/><param name="orderkey" value="$prM.$priorityBatch.$key"/></run_actions>
+        <debug_text text="'AIC PRIORITY report pending ' + $cmdr.idcode + ' key=' + $prM.$priorityBatch.$key + ' - route admission not yet confirmed'" filter="general"/>
+      </actions>
+    </library>
+    <library name="Priority_ack" purpose="run_actions">
+      <params><param name="cmdid"/><param name="seed"/><param name="key"/></params>
+      <actions>
+        <set_value name="$pkM" exact="if md.ai_influence_chat.Cards.$mandates? and md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdid}? then md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdid} else null"/>
+        <do_if value="not $pkM or $pkM.$state != 'active' or not $pkM.$ship? or not $pkM.$ship.exists or not $pkM.$ship.pilot or not $pkM.$seed? or $pkM.$seed != $seed or $seed != ('' + $pkM.$ship.pilot.seed) or not $pkM.$priorityBatch? or $pkM.$priorityBatch.$key != $key"><return/></do_if>
+        <do_for_each name="$pkC" in="$pkM.$priorityBatch.$items"><set_value name="$pkC.$pending" exact="0"/></do_for_each>
+        <remove_value name="$pkM.$priorityBatch"/>
+        <debug_text text="'AIC PRIORITY report handed to communications ' + $cmdid + ' key=' + $key + ' - not proof of delivery'" filter="general"/>
+      </actions>
+    </library>
+    <library name="Priority_pending" purpose="run_actions">
+      <params><param name="cmdid"/><param name="seed"/><param name="key"/></params>
+      <actions>
+        <set_value name="$ppM" exact="if md.ai_influence_chat.Cards.$mandates? and md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdid}? then md.ai_influence_chat.Cards.$mandates.{'$p' + $cmdid} else null"/>
+        <return value="$ppM and $ppM.$state == 'active' and $ppM.$ship? and $ppM.$ship.exists and $ppM.$ship.pilot and $ppM.$seed? and $ppM.$seed == $seed and $seed == ('' + $ppM.$ship.pilot.seed) and $ppM.$priorityBatch? and $ppM.$priorityBatch.$key == $key"/>
+      </actions>
+    </library>
+
+    <library name="Priority_changed" purpose="run_actions">
+      <params><param name="ship"/><param name="order"/></params>
+      <actions>
+        <!-- A noncritical parameter edit resets a native handle, but supplies no issuer evidence.
+             Invalidate even our own ambiguous reset; never turn ready/reset time into fresh player priority. -->
+        <do_if value="not $ship or not $ship.exists or $ship.owner != faction.player or not $order or not $order.exists or not (($ship.orders? and $ship.orders.indexof.{$order} gt 0) or $ship.order == $order or $ship.defaultorder == $order)"><return/></do_if>
+        <do_if value="$ship.order and ($ship.order.isoverride or ($order.id == 'DockAndWait' and $ship.order.id == 'DockAt' and @$ship.order.$dockandwaitid == $order))"><return/></do_if>
+        <!-- Starting any queued order suspends the active defaultorder without editing its parameters (live: LAI-067/ZHZ-308/JSR-057). -->
+        <do_if value="$order == $ship.defaultorder and @$ship.order.exists and $ship.order != $order and $ship.orders? and $ship.orders.indexof.{$ship.order} == 1"><return/></do_if>
+        <!-- Patrol/guard duties suspend their parent when move.seekenemies or escort combat inserts an immediate internal Attack. -->
+        <do_if value="$ship.order and $ship.order.exists and $ship.order.id == 'Attack' and $ship.order.object == $ship and @$ship.order.$internalorder
+                      and $order.object == $ship and ['Patrol', 'ProtectPosition', 'ProtectShip', 'ProtectStation'].indexof.{$order.id} gt 0
+                      and $ship.orders? and $ship.orders.indexof.{$ship.order} == 1 and ($ship.orders.indexof.{$order} == 2 or $order == $ship.defaultorder)"><return/></do_if>
+        <run_actions ref="md.aic_order_priority.Priority_forget"><param name="ship" value="$ship"/><param name="order" value="$order"/></run_actions>
+      </actions>
+    </library>
+    <library name="Priority_cleanup" purpose="run_actions">
+      <actions>
+        <do_if value="md.ai_influence_chat.Cards.$commandOrders?">
+          <do_for_each name="$pcShip" in="md.ai_influence_chat.Cards.$commandOrders.keys.list">
+            <do_if value="not $pcShip or not $pcShip.exists or $pcShip.owner != faction.player"><remove_value name="md.ai_influence_chat.Cards.$commandOrders.{$pcShip}"/></do_if>
+            <do_else><run_actions ref="md.aic_order_priority.Priority_prune"><param name="ship" value="$pcShip"/></run_actions></do_else>
+          </do_for_each>
+        </do_if>
+      </actions>
+    </library>
+    <library name="Priority_group" purpose="run_actions">
+      <params><param name="cmdr"/><param name="ships"/><param name="auto" default="0"/><param name="mission" default="''"/><param name="group" default="-1"/></params>
+      <actions>
+        <set_value name="$pgroupOK" exact="true"/>
+        <do_if value="$auto == 1 and $cmdr and $cmdr.owner == faction.player">
+          <do_for_each name="$pgroupShip" in="$ships">
+            <!-- Native drones have no captain/command provenance; this policy governs crewed ships. -->
+            <do_if value="not $pgroupShip.isunit and ($group lt 0 or $pgroupShip.subordinategroupid == $group)">
+              <run_actions ref="md.aic_order_priority.Priority_guard" result="$pgroupResult"><param name="cmdr" value="$cmdr"/><param name="ship" value="$pgroupShip"/><param name="auto" value="$auto"/><param name="mission" value="$mission"/></run_actions>
+              <do_if value="$pgroupResult.$allow != 1"><set_value name="$pgroupOK" exact="false"/><run_actions ref="md.aic_order_priority.Priority_conflict"><param name="cmdr" value="$cmdr"/><param name="ship" value="$pgroupShip"/><param name="verdict" value="$pgroupResult"/></run_actions></do_if>
+            </do_if>
+          </do_for_each>
+        </do_if>
+        <return value="$pgroupOK"/>
+      </actions>
+    </library>
+    <!-- CODEX ORDER-END-2: never cancel a flight order while its ship is in a highway.
+         Pending work retains exact order handles, not permission to clear a later queue. -->
+    <library name="Order_cancel_when_clear" purpose="run_actions">
+      <params><param name="order"/></params>
+      <actions>
+        <do_if value="not $order or not $order.exists"><return/></do_if>
+        <set_value name="$ocShip" exact="$order.object"/>
+        <do_if value="not $ocShip or not $ocShip.exists"><return/></do_if>
+        <do_if value="not @$ocShip.zone.isclass.highway">
+          <do_if value="(md.ai_influence_combat.State.$GovOrdWatch? and md.ai_influence_combat.State.$GovOrdWatch.{$order}?) or (md.ai_influence_chat.Cards.$govProspect? and md.ai_influence_chat.Cards.$govProspect.keys.count gt 0)">
+            <do_if value="not md.ai_influence_combat.State.$ModCancel?"><set_value name="md.ai_influence_combat.State.$ModCancel" exact="table[]"/></do_if>
+            <set_value name="md.ai_influence_combat.State.$ModCancel.{$order}" exact="player.age"/>
+          </do_if>
+          <cancel_order order="$order"/>
+        </do_if>
+        <do_else>
+          <do_if value="not md.ai_influence_chat.Cards.$cancelWait?"><set_value name="md.ai_influence_chat.Cards.$cancelWait" exact="[]"/></do_if>
+          <do_if value="md.ai_influence_chat.Cards.$cancelWait.indexof.{$order} == 0">
+            <append_to_list name="md.ai_influence_chat.Cards.$cancelWait" exact="$order"/>
+            <signal_cue_instantly cue="md.aic_order_priority.Cancel_after_highway" param="[$order, $ocShip]"/>
+            <debug_text text="'AIC ORDER CANCEL deferred until highway exit ' + $ocShip.idcode" filter="general"/>
+          </do_if>
+        </do_else>
+      </actions>
+    </library>
+    <library name="Orders_cancel_when_clear" purpose="run_actions">
+      <params><param name="object"/></params>
+      <actions>
+        <do_if value="not $object or not $object.exists"><return/></do_if>
+        <do_if value="not @$object.zone.isclass.highway">
+          <do_if value="$object.orders?">
+            <do_for_each name="$ocMark" in="$object.orders">
+              <do_if value="(md.ai_influence_combat.State.$GovOrdWatch? and md.ai_influence_combat.State.$GovOrdWatch.{$ocMark}?) or (md.ai_influence_chat.Cards.$govProspect? and md.ai_influence_chat.Cards.$govProspect.keys.count gt 0)">
+                <do_if value="not md.ai_influence_combat.State.$ModCancel?"><set_value name="md.ai_influence_combat.State.$ModCancel" exact="table[]"/></do_if>
+                <set_value name="md.ai_influence_combat.State.$ModCancel.{$ocMark}" exact="player.age"/>
+              </do_if>
+            </do_for_each>
+          </do_if>
+          <cancel_all_orders object="$object"/>
+        </do_if>
+        <do_else>
+          <!-- Snapshot the native queue now; never clear the ship's future queue on exit.
+               Default/override orders are not added beyond the queue's actual members. -->
+          <set_value name="$ocOrders" exact="if $object.orders? then $object.orders.clone else []"/>
+          <do_for_each name="$ocOrder" in="$ocOrders">
+            <run_actions ref="md.aic_order_priority.Order_cancel_when_clear"><param name="order" value="$ocOrder"/></run_actions>
+          </do_for_each>
+        </do_else>
+      </actions>
+    </library>
+    <library name="Order_cancel_forget" purpose="run_actions">
+      <params><param name="order"/></params>
+      <actions>
+        <do_if value="not md.ai_influence_chat.Cards.$cancelWait?"><return/></do_if>
+        <set_value name="$ocKeep" exact="[]"/>
+        <do_for_each name="$ocOther" in="md.ai_influence_chat.Cards.$cancelWait">
+          <do_if value="$ocOther != $order and @$ocOther.exists"><append_to_list name="$ocKeep" exact="$ocOther"/></do_if>
+        </do_for_each>
+        <set_value name="md.ai_influence_chat.Cards.$cancelWait" exact="$ocKeep"/>
+      </actions>
+    </library>
+    <cue name="Cancel_after_highway" instantiate="true" namespace="this">
+      <conditions><event_cue_signalled/></conditions>
+      <actions>
+        <set_value name="$cancelOrder" exact="event.param.{1}"/>
+        <set_value name="$cancelShip" exact="event.param.{2}"/>
+      </actions>
+      <cues>
+        <cue name="Cancel_ready" checkinterval="1s">
+          <conditions><check_value value="not @$cancelOrder.exists or not @$cancelShip.exists or $cancelOrder.object != $cancelShip or not @$cancelShip.zone.isclass.highway"/></conditions>
+          <actions>
+            <!-- Consume only this request; cue and pending list are ordinary saved MD state. -->
+            <set_value name="$cancelOwned" exact="md.ai_influence_chat.Cards.$cancelWait? and md.ai_influence_chat.Cards.$cancelWait.indexof.{$cancelOrder} gt 0"/>
+            <run_actions ref="md.aic_order_priority.Order_cancel_forget"><param name="order" value="$cancelOrder"/></run_actions>
+            <do_if value="$cancelOwned and @$cancelOrder.exists and @$cancelShip.exists and $cancelOrder.object == $cancelShip and not @$cancelShip.zone.isclass.highway">
+              <!-- A critical native order may only receive a cancellation request.
+                   Do not fabricate a terminal lifecycle/report from this action. -->
+              <do_if value="(md.ai_influence_combat.State.$GovOrdWatch? and md.ai_influence_combat.State.$GovOrdWatch.{$cancelOrder}?) or (md.ai_influence_chat.Cards.$govProspect? and md.ai_influence_chat.Cards.$govProspect.keys.count gt 0)">
+                <do_if value="not md.ai_influence_combat.State.$ModCancel?"><set_value name="md.ai_influence_combat.State.$ModCancel" exact="table[]"/></do_if>
+                <set_value name="md.ai_influence_combat.State.$ModCancel.{$cancelOrder}" exact="player.age"/>
+              </do_if>
+              <cancel_order order="$cancelOrder"/>
+              <debug_text text="'AIC ORDER CANCEL requested after highway exit ' + $cancelShip.idcode" filter="general"/>
+            </do_if>
+            <cancel_cue cue="parent"/>
+          </actions>
+        </cue>
+        <!-- Native parameter edits preserve a critical handle; noncritical edits reset it.
+             Either relinquishes this old request before a later request can be accepted. -->
+        <cue name="Cancel_param_edited">
+          <conditions><event_object_order_param_edited object="$cancelShip" order="$cancelOrder"/></conditions>
+          <actions>
+            <run_actions ref="md.aic_order_priority.Order_cancel_forget"><param name="order" value="$cancelOrder"/></run_actions>
+            <debug_text text="'AIC ORDER CANCEL withdrawn after order edit ' + $cancelShip.idcode" filter="general"/>
+            <cancel_cue cue="parent"/>
+          </actions>
+        </cue>
+        <!-- #188 FORGE-OVERRIDE-1: temporary override suspension (interrupt.attacked Attack/Flee override="true") leaves $cancelOrder alive under $cancelShip.order.isoverride; keep waiting for highway exit. Real cancel (not @$cancelOrder.exists, vanilla md/factionsubgoal_recon.xml:639) and noncritical edit reset (not @$cancelShip.order.isoverride) still withdraw. -->
+        <cue name="Cancel_reset">
+          <conditions>
+            <event_object_order_cancelled object="$cancelShip" order="$cancelOrder" immediate="true"/>
+            <check_value value="not @$cancelOrder.exists or not @$cancelShip.order.isoverride"/>
+          </conditions>
+          <actions>
+            <run_actions ref="md.aic_order_priority.Order_cancel_forget"><param name="order" value="$cancelOrder"/></run_actions>
+            <cancel_cue cue="parent"/>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+    <cue name="Conflict_ack" instantiate="true" namespace="this">
+      <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'command_conflict_ack'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'command_conflict_ack'"/></check_any></conditions>
+      <actions>
+        <do_if value="event.param3.$cmdid? and event.param3.$seed? and event.param3.$key?">
+          <run_actions ref="md.aic_order_priority.Priority_ack"><param name="cmdid" value="event.param3.$cmdid"/><param name="seed" value="event.param3.$seed"/><param name="key" value="event.param3.$key"/></run_actions>
+        </do_if>
+      </actions>
+    </cue>
+  </cues>
+</mdscript>

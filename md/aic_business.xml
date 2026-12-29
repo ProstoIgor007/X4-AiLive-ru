@@ -1,0 +1,854 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_business" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- AiLive #891 N1 STATION MANAGERS (Notion 4064618ed15b81dfaa48f80f6e59edc3). Slices here: S1 probes, S2 the station at hand in
+       conversation (Stn_ctx), S3 reports (Stn_books_tick, Stn_seen, Stn_review, Stn_held, Stn_report). ALL N1 STATE LIVES HERE, in
+       the save (Store): the novelty keys of what each manager has reported ($seen), when each situation was last reported ($rep),
+       his digest clock ($digestAt), the hourly bucket of LOOKS for all stations ($bucket - each look is a model call), the tries a
+       review was held ($held), his recent outcomes ($outc), the station components by idcode ($stns), the rotation ($off).
+       Lua (aic_business.lua) reads the books, the manager decides; this file names the station, keeps the clocks, and delivers a
+       report ONLY in comms range and only under the manager who wrote it. S3 moves no money and sets no budget, limit or price.
+       No player-typed name rides a separator wire: Lua reads names from the engine, and Stn_ctx sends the station's name LAST.
+       S4a saves exact ordered proposals and gates their one-use approval in Stn_act; only that cue moves approved account money,
+       with adjacent Money_log and both-account readbacks. S1 diagnostic P2 also makes its bounded explicit test roundtrip.
+       No S3 review can propose funding or spend; no station price changes are offered here.
+       Existing MD owner; new builds use the approved slot3 state, never damagedslot8. Fixed120k diagnostic modes cross vanilla100kfloor only on an empty zero-production account. -->
+  <cues>
+    <cue name="Store" namespace="this">
+      <actions>
+        <set_value name="$seen" exact="table[]"/>
+        <set_value name="$rep" exact="table[]"/>
+        <set_value name="$held" exact="table[]"/>
+        <set_value name="$digestAt" exact="table[]"/>
+        <set_value name="$bucket" exact="[]"/>
+        <set_value name="$outc" exact="table[]"/>
+        <set_value name="$stns" exact="table[]"/>
+        <set_value name="$off" exact="0"/>
+        <set_value name="$p2" exact="table[]"/>
+        <set_value name="$p5" exact="table[]"/>
+        <set_value name="$p5stn" exact="table[]"/>
+        <debug_text text="'AIC STN books open'" filter="general"/>
+      </actions>
+      <cues>
+        <!-- S2: a channel opened to one of the player's own managers (aic_business.lua asks on AIChat.open): name his station. He
+             must BE its manager ($stn.tradenpc == the speaker) and the station truly the player's. Anyone else: an empty answer.
+             The station's name goes LAST: a name the player typed may hold the "|" the fields are split on. -->
+        <cue name="Stn_ctx" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_stn_ctx'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_ctx'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not md.aic_business.Store.$stns?">
+              <set_value name="md.aic_business.Store.$stns" exact="table[]"/>
+            </do_if>
+            <set_value name="$cxN" exact="if md.ai_influence_conversation.State.$current_npc? then md.ai_influence_conversation.State.$current_npc else null"/>
+            <set_value name="$cxS" exact="null"/>
+            <do_if value="$cxN and $cxN.exists and $cxN.container and $cxN.container.isclass.station and $cxN.container.trueowner == faction.player and $cxN.container.tradenpc and $cxN.container.tradenpc == $cxN">
+              <set_value name="$cxS" exact="$cxN.container"/>
+            </do_if>
+            <do_if value="$cxS">
+              <set_value name="$cxK" exact="'$' + $cxS.idcode"/>
+              <set_value name="md.aic_business.Store.$stns.{$cxK}" exact="$cxS"/>
+              <set_value name="$cxG" exact="if md.ai_influence_chat.Cards.$governors? and md.ai_influence_chat.Cards.$governors.{'$g' + $cxS.idcode}? and md.ai_influence_chat.Cards.$governors.{'$g' + $cxS.idcode}.$state == 'active' then 1 else 0"/>
+              <set_value name="$cxO" exact="''"/>
+              <do_if value="md.aic_business.Store.$outc? and md.aic_business.Store.$outc.{$cxK}?">
+                <do_for_each name="$cxL" in="md.aic_business.Store.$outc.{$cxK}">
+                  <set_value name="$cxO" exact="$cxO + (if $cxO != '' then '^' else '') + $cxL"/>
+                </do_for_each>
+              </do_if>
+              <run_actions ref="md.aic_business.Stn_fund_init"/>
+              <run_actions ref="md.aic_business.Stn_fund_lapse"><param name="code" value="$cxS.idcode"/></run_actions>
+              <raise_lua_event name="'AIChat.stnctx'" param="'s=' + $cxS.idcode + '|mgr=' + $cxN.knownname + '|seed=' + $cxN.seed + '|sk=' + $cxN.combinedskill + '|gov=' + $cxG + '|ff=' + (if md.aic_business.Store.$fundCool.{$cxK + 'F'}? then md.aic_business.Store.$fundCool.{$cxK + 'F'} / 1s else 0) + '|fr=' + (if md.aic_business.Store.$fundCool.{$cxK + 'R'}? then md.aic_business.Store.$fundCool.{$cxK + 'R'} / 1s else 0) + '|fb=' + (if md.aic_business.Store.$fundCool.{$cxK + 'B'}? then md.aic_business.Store.$fundCool.{$cxK + 'B'} / 1s else 0) + '|fk=' + (if md.aic_business.Store.$fundCool.{$cxK + 'K'}? then md.aic_business.Store.$fundCool.{$cxK + 'K'} / 1s else 0) + '|fc=' + (if md.aic_business.Store.$fundCool.{$cxK + 'C'}? then md.aic_business.Store.$fundCool.{$cxK + 'C'} / 1s else 0) + '|outc=' + $cxO + '|name=' + $cxS.knownname"/>
+              <do_if value="md.aic_business.Store.$fundAsk.{$cxK}?">
+                <set_value name="$cxAsk" exact="md.aic_business.Store.$fundAsk.{$cxK}"/>
+                <set_value name="$cxIsLim" exact="['B','K','C'].indexof.{$cxAsk.$k} gt 0"/>
+                <do_if value="(if $cxIsLim then (md.aic_business.Store.$fundCfg.$lim? and md.aic_business.Store.$fundCfg.$lim == 1) else md.aic_business.Store.$fundCfg.$on == 1) and not $cxAsk.$used and $cxAsk.$stn == $cxS and $cxAsk.$mgr == $cxN and player.age lt $cxAsk.$exp">
+                  <run_actions ref="md.aic_business.Stn_fund_offer"><param name="r" value="$cxAsk"/></run_actions>
+                </do_if>
+              </do_if>
+              <debug_text text="'AIC STN CTX ' + $cxS.idcode + ' (' + $cxS.knownname + ') manager ' + $cxN.knownname + ' skill ' + $cxN.combinedskill + ' governor ' + $cxG" filter="general"/>
+            </do_if>
+            <do_else>
+              <raise_lua_event name="'AIChat.stnctx'" param="'s='"/>
+              <debug_text text="'AIC STN CTX none: the speaker is not the manager of a station of yours'" filter="general"/>
+            </do_else>
+          </actions>
+        </cue>
+        <!-- S3: every 10 minutes. Stations that are gone or no longer the player's are forgotten (every table). Then up to 20 of the
+             player's stations with a manager - in turn, the rotation carried in $off, so a 21st station is looked at on the next
+             tick - each with its comms range, governor flag, novelty keys, digest clock and report stamps, and the looks of the
+             last hour, to Lua (AIChat.stn_tick). Lua reviews at most ONE. The wire's field order is A.STN_TICK_FIELDS in Lua. -->
+        <cue name="Stn_books_tick" namespace="this">
+          <delay exact="600s"/>
+          <actions>
+            <do_if value="not md.aic_business.Store.$seen?">
+              <set_value name="md.aic_business.Store.$seen" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_business.Store.$rep?">
+              <set_value name="md.aic_business.Store.$rep" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_business.Store.$held?">
+              <set_value name="md.aic_business.Store.$held" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_business.Store.$digestAt?">
+              <set_value name="md.aic_business.Store.$digestAt" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_business.Store.$outc?">
+              <set_value name="md.aic_business.Store.$outc" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_business.Store.$bucket?">
+              <set_value name="md.aic_business.Store.$bucket" exact="[]"/>
+            </do_if>
+            <do_if value="not md.aic_business.Store.$stns?">
+              <set_value name="md.aic_business.Store.$stns" exact="table[]"/>
+            </do_if>
+            <set_value name="$tkB" exact="[]"/>
+            <do_for_each name="$tkT" in="md.aic_business.Store.$bucket">
+              <do_if value="$tkT gt player.age - 1h">
+                <append_to_list name="$tkB" exact="$tkT"/>
+              </do_if>
+            </do_for_each>
+            <set_value name="md.aic_business.Store.$bucket" exact="$tkB"/>
+            <!-- forget what is gone: a station lost, sold or no longer the player's leaves every table -->
+            <set_value name="$tkGone" exact="0"/>
+            <do_for_each name="$tkPk" in="md.aic_business.Store.$stns.keys.list">
+              <set_value name="$tkPs" exact="md.aic_business.Store.$stns.{$tkPk}"/>
+              <do_if value="not ($tkPs and $tkPs.exists and $tkPs.trueowner == faction.player)">
+                <remove_value name="md.aic_business.Store.$stns.{$tkPk}"/>
+                <do_if value="md.aic_business.Store.$seen.{$tkPk}?">
+                  <remove_value name="md.aic_business.Store.$seen.{$tkPk}"/>
+                </do_if>
+                <do_if value="md.aic_business.Store.$rep.{$tkPk}?">
+                  <remove_value name="md.aic_business.Store.$rep.{$tkPk}"/>
+                </do_if>
+                <do_if value="md.aic_business.Store.$held.{$tkPk}?">
+                  <remove_value name="md.aic_business.Store.$held.{$tkPk}"/>
+                </do_if>
+                <do_if value="md.aic_business.Store.$digestAt.{$tkPk}?">
+                  <remove_value name="md.aic_business.Store.$digestAt.{$tkPk}"/>
+                </do_if>
+                <do_if value="md.aic_business.Store.$outc.{$tkPk}?">
+                  <remove_value name="md.aic_business.Store.$outc.{$tkPk}"/>
+                </do_if>
+                <set_value name="$tkGone" operation="add"/>
+              </do_if>
+            </do_for_each>
+            <!-- #83 / SPEC-905 F5: skip only the station scan & AIChat.stn_tick when Managers know the books is OFF (missing = 1 ON) -->
+            <do_if value="not md.aic_business.Store.$booksOn? or md.aic_business.Store.$booksOn == 1">
+              <do_if value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$governors == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)">
+              <find_station_by_true_owner name="$tkAll" faction="faction.player" space="player.galaxy" multiple="true"/>
+              <set_value name="$tkL" exact="[]"/>
+              <do_for_each name="$tkS" in="$tkAll">
+                <do_if value="$tkS.isoperational and not $tkS.isconstruction and $tkS.tradenpc and $tkS.tradenpc.exists">
+                  <append_to_list name="$tkL" exact="$tkS"/>
+                </do_if>
+              </do_for_each>
+              <set_value name="$tkC" exact="$tkL.count"/>
+              <set_value name="$tkTake" exact="[$tkC, 20].min"/>
+              <set_value name="$tkO" exact="if md.aic_business.Store.$off? and $tkC gt 0 then md.aic_business.Store.$off % $tkC else 0"/>
+              <set_value name="$tkW" exact="''"/>
+              <set_value name="$tkN" exact="0"/>
+              <do_all exact="$tkTake" counter="$tkI">
+                <set_value name="$tkS" exact="$tkL.{(($tkO + $tkI - 1) % $tkC) + 1}"/>
+                <set_value name="$tkK" exact="'$' + $tkS.idcode"/>
+                <set_value name="md.aic_business.Store.$stns.{$tkK}" exact="$tkS"/>
+                <set_value name="$tkIn" exact="true"/>
+                <run_actions ref="md.ai_influence_galaxynews.In_comms_range" result="$tkIn">
+                  <param name="obj" value="$tkS"/>
+                </run_actions>
+                <set_value name="$tkG" exact="if md.ai_influence_chat.Cards.$governors? and md.ai_influence_chat.Cards.$governors.{'$g' + $tkS.idcode}? and md.ai_influence_chat.Cards.$governors.{'$g' + $tkS.idcode}.$state == 'active' then 1 else 0"/>
+                <do_if value="not md.aic_business.Store.$digestAt.{$tkK}?">
+                  <set_value name="md.aic_business.Store.$digestAt.{$tkK}" exact="player.age"/>
+                </do_if>
+                <set_value name="$tkW" exact="$tkW + (if $tkW != '' then '^' else '') + $tkS.idcode + '~' + $tkS.tradenpc.seed + '~' + $tkS.tradenpc.combinedskill + '~' + $tkG + '~' + (if $tkIn then 1 else 0) + '~' + (if md.aic_business.Store.$seen.{$tkK}? then md.aic_business.Store.$seen.{$tkK} else '') + '~' + ((player.age - md.aic_business.Store.$digestAt.{$tkK}) / 1s)i + '~' + (if md.aic_business.Store.$rep.{$tkK}? then md.aic_business.Store.$rep.{$tkK} else '')"/>
+                <set_value name="$tkN" operation="add"/>
+              </do_all>
+              <set_value name="md.aic_business.Store.$off" exact="if $tkC gt 0 then ($tkO + $tkTake) % $tkC else 0"/>
+              <raise_lua_event name="'AIChat.stn_tick'" param="'now=' + (player.age / 1s)i + '|bucket=' + md.aic_business.Store.$bucket.count + '|st=' + $tkW"/>
+              <debug_text text="'AIC STN TICK ' + $tkN + ' of ' + $tkC + ' station(s) with a manager' + (if $tkC gt $tkN then ' (the rest in the next ticks, in turn)' else '') + ', ' + md.aic_business.Store.$bucket.count + ' look(s) in the last hour' + (if $tkGone gt 0 then ', ' + $tkGone + ' station(s) gone and forgotten' else '')" filter="general"/>
+              </do_if>
+            </do_if>
+            <do_else>
+              <debug_text text="'AIC STN TICK: Managers know the books is OFF - scan skipped' + (if $tkGone gt 0 then ', ' + $tkGone + ' station(s) gone and forgotten' else '')" filter="general"/>
+            </do_else>
+            <reset_cue cue="Stn_books_tick"/>
+          </actions>
+        </cue>
+        <!-- #83 / SPEC-905 F5: MD mirror of SETTINGS e_stnBooks ("Managers know the books", missing = 1 ON) -->
+        <cue name="Stn_books_mode" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_stn_books_1'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_books_1'"/>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_stn_books_0'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_books_0'"/>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_stn_books_mode'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_books_mode'"/>
+            </check_any>
+            <check_value value="event.param2 != 'aic_stn_books_mode' or (event.param3? and event.param3.$books?)"/>
+          </conditions>
+          <actions>
+            <set_value name="md.aic_business.Store.$booksOn" exact="if event.param2 == 'aic_stn_books_1' then 1 else if event.param2 == 'aic_stn_books_0' then 0 else if event.param3.$books == 0 then 0 else 1"/>
+            <debug_text text="'AIC STN books mode: ' + (if md.aic_business.Store.$booksOn == 1 then 'ON' else 'OFF')" filter="general"/>
+          </actions>
+        </cue>
+        <!-- S3: the novelty keys after Lua's look (a situation cleared past its margin leaves, so it is news again if it comes back);
+             dg = 1 resets the digest clock (a digest he chose not to send still counts as his look); rv = 1 (his review answered
+             "nothing worth his time") ends the held tries -->
+        <cue name="Stn_seen" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_stn_seen'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_seen'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$snS" exact="if event.param3.$s? then event.param3.$s else ''"/>
+            <do_if value="$snS != ''">
+              <do_if value="not md.aic_business.Store.$seen?">
+                <set_value name="md.aic_business.Store.$seen" exact="table[]"/>
+              </do_if>
+              <set_value name="md.aic_business.Store.$seen.{'$' + $snS}" exact="if event.param3.$k? then event.param3.$k else ''"/>
+              <do_if value="event.param3.$dg? and event.param3.$dg == 1 and md.aic_business.Store.$digestAt?">
+                <set_value name="md.aic_business.Store.$digestAt.{'$' + $snS}" exact="player.age"/>
+              </do_if>
+              <do_if value="event.param3.$rv? and event.param3.$rv == 1 and md.aic_business.Store.$held? and md.aic_business.Store.$held.{'$' + $snS}?">
+                <remove_value name="md.aic_business.Store.$held.{'$' + $snS}"/>
+              </do_if>
+              <debug_text text="'AIC STN SEEN ' + $snS + ': ' + md.aic_business.Store.$seen.{'$' + $snS}" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- S3: a manager LOOKS at his books for the commander (Lua, as the model call starts): the hourly bucket counts every look,
+             whatever comes of it - each is a call to Player2 (row "Station reports per hour") -->
+        <cue name="Stn_review" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_stn_review'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_review'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not md.aic_business.Store.$bucket?">
+              <set_value name="md.aic_business.Store.$bucket" exact="[]"/>
+            </do_if>
+            <append_to_list name="md.aic_business.Store.$bucket" exact="player.age"/>
+            <debug_text text="'AIC STN LOOK ' + (if event.param3.$s? then event.param3.$s else '?') + ': ' + md.aic_business.Store.$bucket.count + ' look(s) in the last hour'" filter="general"/>
+          </actions>
+        </cue>
+        <!-- S3: his answer could not be used twice (the floor model): nothing is marked seen, so the next tick asks again - up to 3
+             tries for that station; after the 3rd the situation rests (marked seen) rather than cost a call every 10 minutes -->
+        <cue name="Stn_held" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_stn_held'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_held'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$hdS" exact="if event.param3.$s? then event.param3.$s else ''"/>
+            <do_if value="$hdS != ''">
+              <set_value name="$hdK" exact="'$' + $hdS"/>
+              <do_if value="not md.aic_business.Store.$held?">
+                <set_value name="md.aic_business.Store.$held" exact="table[]"/>
+              </do_if>
+              <set_value name="md.aic_business.Store.$held.{$hdK}" exact="(if md.aic_business.Store.$held.{$hdK}? then md.aic_business.Store.$held.{$hdK} else 0) + 1"/>
+              <do_if value="md.aic_business.Store.$held.{$hdK} ge 3">
+                <set_value name="md.aic_business.Store.$seen.{$hdK}" exact="if event.param3.$k? then event.param3.$k else ''"/>
+                <do_if value="event.param3.$dg? and event.param3.$dg == 1 and md.aic_business.Store.$digestAt?">
+                  <set_value name="md.aic_business.Store.$digestAt.{$hdK}" exact="player.age"/>
+                </do_if>
+                <remove_value name="md.aic_business.Store.$held.{$hdK}"/>
+                <debug_text text="'AIC STN HELD ' + $hdS + ': no usable answer in 3 tries - the situation rests (marked seen)'" filter="general"/>
+              </do_if>
+              <do_else>
+                <debug_text text="'AIC STN HELD ' + $hdS + ': try ' + md.aic_business.Store.$held.{$hdK} + ' of 3 - the next tick asks again'" filter="general"/>
+              </do_else>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- S3: the manager's report. Delivered ONLY by the manager who wrote it (his seed), and ONLY when the station is in comms
+             range now (it was at the tick - a few seconds may have passed); then the native message from the manager, a logbook
+             entry, the novelty keys, the report stamps, the digest clock (any report counts as his look), his outcome line, and
+             AIChat.stn_reported (his card remembers what he told the commander). Otherwise nothing changes and the next tick
+             looks again. The hourly bucket was stamped when the look began (Stn_review). -->
+        <cue name="Stn_report" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_stn_report'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_report'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$rpS" exact="if event.param3.$s? then event.param3.$s else ''"/>
+            <set_value name="$rpT" exact="if event.param3.$t? then event.param3.$t else ''"/>
+            <set_value name="$rpW" exact="if event.param3.$w? then '' + event.param3.$w else ''"/>
+            <set_value name="$rpK" exact="'$' + $rpS"/>
+            <set_value name="$rpSt" exact="if $rpS != '' and md.aic_business.Store.$stns? and md.aic_business.Store.$stns.{$rpK}? then md.aic_business.Store.$stns.{$rpK} else null"/>
+            <set_value name="$rpOk" exact="0"/>
+            <set_value name="$rpWhy" exact="''"/>
+            <do_if value="$rpT == '' or not $rpSt or not $rpSt.exists or not $rpSt.isoperational or $rpSt.trueowner != faction.player or not $rpSt.tradenpc">
+              <set_value name="$rpWhy" exact="'the station or its manager is gone, or the report is empty'"/>
+            </do_if>
+            <do_elseif value="$rpW != '' and ('' + $rpSt.tradenpc.seed) != $rpW">
+              <set_value name="$rpWhy" exact="'the manager who wrote it is no longer in post'"/>
+            </do_elseif>
+            <do_else>
+              <set_value name="$rpIn" exact="true"/>
+              <run_actions ref="md.ai_influence_galaxynews.In_comms_range" result="$rpIn">
+                <param name="obj" value="$rpSt"/>
+              </run_actions>
+              <do_if value="not $rpIn">
+                <set_value name="$rpWhy" exact="'held: the station is out of comms range'"/>
+              </do_if>
+              <do_else>
+                <set_value name="$rpMgr" exact="$rpSt.tradenpc.knownname"/>
+                <run_actions ref="md.ai_influence_galaxynews.Comms_write">
+                  <param name="title" value="'STATION - ' + $rpMgr + ' (' + $rpSt.knownname + ')'"/>
+                  <param name="body" value="$rpT"/>
+                  <param name="sender" value="$rpMgr"/>
+                  <param name="high" value="event.param3.$hi? and event.param3.$hi == 1"/>
+                  <param name="cship" value="$rpSt"/>
+                </run_actions>
+                <do_if value="(if md.ai_influence_backend.Toggles.$replog? then md.ai_influence_backend.Toggles.$replog else 1) != 3">
+                  <write_to_logbook category="general" title="'Station report - ' + $rpSt.knownname" text="$rpMgr + ': ' + $rpT"/>
+                </do_if>
+                <do_if value="not md.aic_business.Store.$seen?">
+                  <set_value name="md.aic_business.Store.$seen" exact="table[]"/>
+                </do_if>
+                <set_value name="md.aic_business.Store.$seen.{$rpK}" exact="if event.param3.$k? then event.param3.$k else ''"/>
+                <do_if value="not md.aic_business.Store.$rep?">
+                  <set_value name="md.aic_business.Store.$rep" exact="table[]"/>
+                </do_if>
+                <do_if value="event.param3.$r?">
+                  <set_value name="md.aic_business.Store.$rep.{$rpK}" exact="event.param3.$r"/>
+                </do_if>
+                <do_if value="md.aic_business.Store.$digestAt?">
+                  <set_value name="md.aic_business.Store.$digestAt.{$rpK}" exact="player.age"/>
+                </do_if>
+                <do_if value="md.aic_business.Store.$held? and md.aic_business.Store.$held.{$rpK}?">
+                  <remove_value name="md.aic_business.Store.$held.{$rpK}"/>
+                </do_if>
+                <do_if value="not md.aic_business.Store.$outc?">
+                  <set_value name="md.aic_business.Store.$outc" exact="table[]"/>
+                </do_if>
+                <do_if value="not md.aic_business.Store.$outc.{$rpK}?">
+                  <set_value name="md.aic_business.Store.$outc.{$rpK}" exact="[]"/>
+                </do_if>
+                <append_to_list name="md.aic_business.Store.$outc.{$rpK}" exact="'' + (player.age / 1s)i + ' ' + (if event.param3.$dg? and event.param3.$dg == 1 then 'a digest' else 'a problem')"/>
+                <do_if value="md.aic_business.Store.$outc.{$rpK}.count gt 6">
+                  <remove_value name="md.aic_business.Store.$outc.{$rpK}.{1}"/>
+                </do_if>
+                <set_value name="$rpOk" exact="1"/>
+                <raise_lua_event name="'AIChat.stn_reported'" param="'s=' + $rpS + '|seed=' + $rpSt.tradenpc.seed + '|t=' + $rpT"/>
+              </do_else>
+            </do_else>
+            <debug_text text="'AIC STN REPORT ' + $rpS + ' delivered=' + $rpOk + (if $rpWhy != '' then ' (' + $rpWhy + ')' else '') + ' looks=' + (if md.aic_business.Store.$bucket? then md.aic_business.Store.$bucket.count else 0)" filter="general"/>
+          </actions>
+        </cue>
+        <!-- ========================== S1 PROBES - a test lane ("sim stn ..."), stripped after the probes pass ==========================
+             p1   MD's own view of one station (money, productionmoney, min/max budget, construction, manager skill)
+             p2   read | rule (raise the max budget if set and too low, 10,000 Cr in, 120 s, back) | bounce (planted: a LOW max, 10,000
+                  in - vanilla's PlayerOwnedMoneyUpdated must sweep it; only on a station within 40,000 Cr of its minimum, and never on
+                  an UNSET max: vanilla sweeps only when maxbudget ge 0). One probe at a time per station ($p2 by idcode).
+             p2s  Lua's reading of the sweep (the station's "transfer" entries since the probe), 120 s after it: Stn_p2_watch settles
+             p3o  the station's buy offer for one ware (find_buy_offer buyer=, the vanilla form), after Lua set or cleared its limit
+             p5   arm: remember the station's manager; check: is he still the one (holds across a save and load; fails after a swap) -->
+        <cue name="Stn_probe" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'aic_stn_probe'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_probe'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$pbP" exact="if event.param3.$p? then event.param3.$p else ''"/>
+            <set_value name="$pbId" exact="if event.param3.$s? then event.param3.$s else ''"/>
+            <set_value name="$pbM" exact="if event.param3.$m? then event.param3.$m else 'read'"/>
+            <set_value name="$pbS" exact="null"/>
+            <find_station_by_true_owner name="$pbAll" faction="faction.player" space="player.galaxy" multiple="true"/>
+            <do_for_each name="$pbX" in="$pbAll">
+              <do_if value="not $pbS and $pbX.idcode == $pbId">
+                <set_value name="$pbS" exact="$pbX"/>
+              </do_if>
+            </do_for_each>
+            <do_if value="not md.aic_business.Store.$p2?">
+              <set_value name="md.aic_business.Store.$p2" exact="table[]"/>
+            </do_if>
+            <set_value name="$pbK2" exact="'$' + $pbId"/>
+            <do_if value="not $pbS">
+              <debug_text text="'AIC STN PROBE ' + $pbP + ' ' + $pbId + ': not a station of yours'" filter="general"/>
+            </do_if>
+            <do_elseif value="$pbP == 'p1'">
+              <debug_text text="'AIC STN P1 MD ' + $pbId + ' money=' + ($pbS.money / 1Cr)i + ' productionmoney=' + ($pbS.productionmoney / 1Cr)i + ' minbudget=' + ($pbS.minbudget / 1Cr)i + ' maxbudget=' + ($pbS.maxbudget / 1Cr)i + ' operational=' + $pbS.isoperational + ' construction=' + $pbS.isconstruction + ' trueowner=' + $pbS.trueowner.id + ' manager=' + (if $pbS.tradenpc then $pbS.tradenpc.knownname + ' skill ' + $pbS.tradenpc.combinedskill else 'none') + ' buildstorage=' + (if $pbS.buildstorage then ($pbS.buildstorage.money / 1Cr)i else -1)" filter="general"/>
+            </do_elseif>
+            <do_elseif value="$pbP == 'p2'">
+              <set_value name="$pbEffMax" exact="[$pbS.maxbudget, ($pbS.productionmoney * 3) / 2, 100000Cr].max"/>
+              <set_value name="$pbEffMin" exact="[$pbS.minbudget, $pbS.productionmoney].max"/>
+              <debug_text text="'AIC STN P2 read ' + $pbId + ' money=' + ($pbS.money / 1Cr)i + ' productionmoney=' + ($pbS.productionmoney / 1Cr)i + ' minbudget=' + ($pbS.minbudget / 1Cr)i + ' maxbudget=' + ($pbS.maxbudget / 1Cr)i + (if $pbS.maxbudget lt 0Cr then ' (UNSET: vanilla never sweeps)' else '') + ' effective max=' + ($pbEffMax / 1Cr)i + ' effective min=' + ($pbEffMin / 1Cr)i" filter="general"/>
+              <do_if value="$pbM == 'rule' or $pbM == 'bounce' or $pbM == 'rule120' or $pbM == 'bounce120'">
+                <set_value name="$pbHigh" exact="$pbM == 'rule120' or $pbM == 'bounce120'"/>
+                <set_value name="$pbAmount" exact="if $pbHigh then 120000Cr else 10000Cr"/>
+                <set_value name="$pbProtected" exact="0Cr"/>
+                <do_if value="$pbHigh">
+                  <set_value name="$pbProtected" exact="if md.AIC_Upkeep.Store.$Floor? then md.AIC_Upkeep.Store.$Floor * 1Cr else player.money"/>
+                  <do_if value="md.AIC_Upkeep.Store.$Req?">
+                    <do_for_each name="$pbRk" in="md.AIC_Upkeep.Store.$Req.keys.list">
+                      <set_value name="$pbR" exact="md.AIC_Upkeep.Store.$Req.{$pbRk}"/>
+                      <do_if value="['APPROVED','HELD','YOURS','UNDER_WAY','AT_YARD'].indexof.{$pbR.$st} gt 0 and $pbR.$ceil?">
+                        <set_value name="$pbProtected" exact="$pbProtected + $pbR.$ceil * 1Cr"/>
+                      </do_if>
+                    </do_for_each>
+                  </do_if>
+                </do_if>
+                <set_value name="$pbOld" exact="$pbS.maxbudget"/>
+                <set_value name="$pbChanged" exact="0"/>
+                <set_value name="$pbGo" exact="1"/>
+                <do_if value="md.aic_business.Store.$p2.{$pbK2}?">
+                  <set_value name="$pbGo" exact="0"/>
+                  <debug_text text="'AIC STN P2 REFUSED ' + $pbId + ': a probe is still out on this station - wait for its result'" filter="general"/>
+                </do_if>
+                <do_elseif value="$pbHigh and (not md.AIC_Upkeep.Store.$CfgAt? or player.age - md.AIC_Upkeep.Store.$CfgAt gt 2min or not md.AIC_Upkeep.Store.$Req? or not $pbS.isoperational or $pbS.isconstruction or not $pbS.tradenpc or $pbS.money != 0Cr or $pbS.productionmoney != 0Cr or $pbS.minbudget != 0Cr or $pbS.maxbudget lt 0Cr)">
+                  <set_value name="$pbGo" exact="0"/>
+                  <debug_text text="'AIC STN P2 HIGH REFUSED ' + $pbId + ': needs an operational managed station with empty account, zero production/minimum and an already set maximum'" filter="general"/>
+                </do_elseif>
+                <do_elseif value="player.money - $pbProtected lt $pbAmount">
+                  <set_value name="$pbGo" exact="0"/>
+                  <debug_text text="'AIC STN P2 REFUSED ' + $pbId + ': the probe would cross available funds or protected savings'" filter="general"/>
+                </do_elseif>
+                <do_elseif value="$pbM == 'rule' or $pbM == 'rule120'">
+                  <!-- the design's rule (6): raise the max only when it is set and below 1.5 x the new balance; never lower it -->
+                  <set_value name="$pbNew" exact="(($pbS.money + $pbAmount) * 3) / 2"/>
+                  <do_if value="$pbS.maxbudget ge 0Cr and $pbS.maxbudget lt $pbNew">
+                    <set_object_max_budget object="$pbS" amount="$pbNew"/>
+                    <set_value name="$pbChanged" exact="1"/>
+                  </do_if>
+                </do_elseif>
+                <do_elseif value="$pbS.maxbudget lt 0Cr">
+                  <!-- the planted case needs a SET max: vanilla sweeps only when maxbudget ge 0 (notifications.xml) - an unset max is
+                       the premise "never bounces", and setting one would leave the station on a budget it never had -->
+                  <set_value name="$pbGo" exact="0"/>
+                  <debug_text text="'AIC STN P2 bounce REFUSED ' + $pbId + ': its max budget is unset - vanilla never sweeps it; pick a station with a max set'" filter="general"/>
+                </do_elseif>
+                <do_elseif value="$pbS.money - $pbEffMin gt 40000Cr">
+                  <!-- the planted case: a LOW max. Bounded: only where the sweep (money - effective min) stays small -->
+                  <set_value name="$pbGo" exact="0"/>
+                  <debug_text text="'AIC STN P2 bounce REFUSED ' + $pbId + ': the sweep would move ' + (($pbS.money - $pbEffMin) / 1Cr)i + ' Cr - pick a station within 40,000 Cr of its minimum'" filter="general"/>
+                </do_elseif>
+                <do_else>
+                  <set_object_max_budget object="$pbS" amount="$pbS.money + 5000Cr"/>
+                  <set_value name="$pbChanged" exact="1"/>
+                  <debug_text text="'AIC STN P2 bounce armed ' + $pbId + ': max set to ' + ($pbS.maxbudget / 1Cr)i + ' (asked ' + (($pbS.money + 5000Cr) / 1Cr)i + '); a sweep is possible only above ' + ([$pbS.maxbudget, ($pbS.productionmoney * 3) / 2, 100000Cr].max / 1Cr)i" filter="general"/>
+                </do_else>
+                <do_if value="$pbGo == 1 and player.money - $pbProtected ge $pbAmount">
+                  <set_value name="$pbSB" exact="$pbS.money"/>
+                  <set_value name="$mlB" exact="player.money"/>
+                  <transfer_money from="faction.player" to="$pbS" amount="$pbAmount" result="$pbPaid"/>
+                  <run_actions ref="md.ai_influence_chat.Money_log">
+                    <param name="why" value="'to station account (probe)'"/>
+                    <param name="who" value="$pbS.knownname"/>
+                    <param name="before" value="$mlB"/>
+                  </run_actions>
+                  <debug_text text="'AIC STN P2 ' + $pbM + ' ' + $pbId + ': moved in result=' + ($pbPaid / 1Cr)i + ' player delta=' + ((player.money - $mlB) / 1Cr)i + ' station delta=' + (($pbS.money - $pbSB) / 1Cr)i + ' maxbudget ' + ($pbOld / 1Cr)i + ' -> ' + ($pbS.maxbudget / 1Cr)i + ' (changed=' + $pbChanged + ')'" filter="general"/>
+                  <set_value name="md.aic_business.Store.$p2.{$pbK2}" exact="table[$stn = $pbS, $mode = $pbM, $old = $pbOld, $changed = $pbChanged, $before = $pbSB, $after = $pbS.money, $amount = $pbAmount, $mgr = $pbS.tradenpc, $setmax = $pbS.maxbudget, $t = player.age]"/>
+                  <signal_cue cue="Stn_p2_wait"/>
+                </do_if>
+                <do_elseif value="$pbGo == 1">
+                  <debug_text text="'AIC STN P2 ' + $pbId + ': your available account cannot cover this probe - nothing moved'" filter="general"/>
+                  <do_if value="$pbChanged == 1">
+                    <set_object_max_budget object="$pbS" amount="$pbOld"/>
+                    <debug_text text="'AIC STN P2 ' + $pbId + ': maxbudget back to ' + ($pbS.maxbudget / 1Cr)i" filter="general"/>
+                  </do_if>
+                </do_elseif>
+              </do_if>
+            </do_elseif>
+            <do_elseif value="$pbP == 'p2s'">
+              <do_if value="md.aic_business.Store.$p2.{$pbK2}?">
+                <set_value name="md.aic_business.Store.$p2.{$pbK2}.$sw" exact="if event.param3.$sw? then event.param3.$sw else -1"/>
+                <signal_cue cue="Stn_p2_watch"/>
+              </do_if>
+              <do_else>
+                <debug_text text="'AIC STN P2 ' + $pbId + ': a sweep reading with no probe out'" filter="general"/>
+              </do_else>
+            </do_elseif>
+            <do_elseif value="$pbP == 'p3o'">
+              <set_value name="$pbW" exact="if event.param3.$w? then event.param3.$w else ''"/>
+              <set_value name="$pbAmt" exact="0"/>
+              <set_value name="$pbOn" exact="0"/>
+              <do_if value="$pbW != '' and ware.{$pbW}?">
+                <find_buy_offer result="$pbO" buyer="$pbS" wares="ware.{$pbW}" multiple="true"/>
+                <do_for_each name="$pbOx" in="$pbO">
+                  <set_value name="$pbAmt" exact="$pbAmt + $pbOx.amount"/>
+                  <set_value name="$pbOn" operation="add"/>
+                </do_for_each>
+              </do_if>
+              <debug_text text="'AIC STN P3 MD ' + $pbId + ' ' + $pbW + ': ' + $pbOn + ' buy offer(s), amount ' + $pbAmt" filter="general"/>
+            </do_elseif>
+            <do_elseif value="$pbP == 'p5'">
+              <do_if value="not md.aic_business.Store.$p5?">
+                <set_value name="md.aic_business.Store.$p5" exact="table[]"/>
+                <set_value name="md.aic_business.Store.$p5stn" exact="table[]"/>
+              </do_if>
+              <set_value name="$pbK" exact="'$' + $pbId"/>
+              <do_if value="$pbM == 'arm'">
+                <set_value name="md.aic_business.Store.$p5.{$pbK}" exact="$pbS.tradenpc"/>
+                <set_value name="md.aic_business.Store.$p5stn.{$pbK}" exact="$pbS"/>
+                <debug_text text="'AIC STN P5 armed ' + $pbId + ': manager ' + (if $pbS.tradenpc then $pbS.tradenpc.knownname else 'none')" filter="general"/>
+              </do_if>
+              <do_elseif value="md.aic_business.Store.$p5.{$pbK}?">
+                <debug_text text="'AIC STN P5 check ' + $pbId + ': same=' + (if $pbS.tradenpc and $pbS.tradenpc == md.aic_business.Store.$p5.{$pbK} then 1 else 0) + ' (now ' + (if $pbS.tradenpc then $pbS.tradenpc.knownname else 'none') + ')'" filter="general"/>
+              </do_elseif>
+              <do_else>
+                <debug_text text="'AIC STN P5 ' + $pbId + ': not armed - sim stn p5 ' + $pbId + ' arm'" filter="general"/>
+              </do_else>
+            </do_elseif>
+          </actions>
+        </cue>
+        <!-- S4a + S5: saved exact proposals. No background review can call this lane.
+             DEC-71 has no implicit answer: enabled config requires an explicit fresh-order policy. -->
+        <library name="Stn_fund_init" purpose="run_actions">
+          <actions>
+            <do_if value="not md.aic_business.Store.$fundAsk?"><set_value name="md.aic_business.Store.$fundAsk" exact="table[]"/></do_if>
+            <do_if value="not md.aic_business.Store.$fundCool?"><set_value name="md.aic_business.Store.$fundCool" exact="table[]"/></do_if>
+            <do_if value="not md.aic_business.Store.$limitExec?"><set_value name="md.aic_business.Store.$limitExec" exact="table[]"/></do_if>
+            <do_if value="not md.aic_business.Store.$fundSeq?"><set_value name="md.aic_business.Store.$fundSeq" exact="0"/></do_if>
+            <do_if value="not md.aic_business.Store.$fundCfg?"><set_value name="md.aic_business.Store.$fundCfg" exact="table[$on = 0, $lim = 0, $cap = 1000000, $cool = 8]"/></do_if>
+          </actions>
+        </library>
+        <library name="Stn_fund_config" purpose="run_actions">
+          <params><param name="p"/></params>
+          <actions>
+            <run_actions ref="md.aic_business.Stn_fund_init"/>
+            <!-- Invalid/missing configuration disables approval; it never retains a previous ON. -->
+            <set_value name="md.aic_business.Store.$fundCfg.$on" exact="0"/>
+            <set_value name="md.aic_business.Store.$fundCfg.$lim" exact="0"/>
+            <set_value name="$fcLim" exact="if $p.$lim? then $p.$lim else 0"/>
+            <!-- CODEX native321: Lua sends LF. Use vanilla large-integer casts for stepped/integral checks, never LF modulo. -->
+            <do_if value="not $p.$on? or not $p.$cap? or not $p.$cool? or ($p.$on != 0 and $p.$on != 1) or ($fcLim != 0 and $fcLim != 1) or $p.$cap != $p.$cap or $p.$cool != $p.$cool or $p.$cap lt 100000 or $p.$cap gt 5000000 or ($p.$cap / 100000)L * 100000 != $p.$cap or $p.$cool lt 2 or $p.$cool gt 24 or ($p.$cool / 2)L * 2 != $p.$cool"><return value="false"/></do_if>
+            <do_if value="($p.$on == 1 or $fcLim == 1) and (not $p.$fresh? or ($p.$fresh != 0 and $p.$fresh != 1))"><return value="false"/></do_if>
+            <set_value name="md.aic_business.Store.$fundCfg" exact="table[$on = $p.$on, $lim = $fcLim, $cap = $p.$cap, $cool = $p.$cool, $fresh = if $p.$fresh? then $p.$fresh else -1, $at = player.age]"/>
+            <return value="true"/>
+          </actions>
+        </library>
+        <cue name="Stn_cfg" instantiate="true" namespace="this">
+          <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'aic_stn_cfg'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_cfg'"/></check_any></conditions>
+          <actions><run_actions ref="md.aic_business.Stn_fund_config"><param name="p" value="event.param3"/></run_actions></actions>
+        </cue>
+        <library name="Stn_fund_free" purpose="run_actions">
+          <actions>
+            <!-- Same protected purse as #899, including every unpaid committed ceiling. -->
+            <do_if value="not md.AIC_Upkeep.Store.$CfgAt? or player.age lt md.AIC_Upkeep.Store.$CfgAt or player.age - md.AIC_Upkeep.Store.$CfgAt gt 2min or not md.AIC_Upkeep.Store.$Floor? or md.AIC_Upkeep.Store.$Floor != md.AIC_Upkeep.Store.$Floor or md.AIC_Upkeep.Store.$Floor lt 0 or md.AIC_Upkeep.Store.$Floor gt 90071992547409L or not md.AIC_Upkeep.Store.$Req?"><return value="-1Cr"/></do_if>
+            <set_value name="$ffProtected" exact="md.AIC_Upkeep.Store.$Floor * 1Cr"/>
+            <do_for_each name="$ffKey" in="md.AIC_Upkeep.Store.$Req.keys.list">
+              <set_value name="$ffR" exact="md.AIC_Upkeep.Store.$Req.{$ffKey}"/>
+              <do_if value="['APPROVED','HELD','YOURS','UNDER_WAY','AT_YARD'].indexof.{$ffR.$st} gt 0">
+                <do_if value="not $ffR.$ceil? or $ffR.$ceil != $ffR.$ceil or $ffR.$ceil lt 0 or $ffR.$ceil gt 90071992547409L"><return value="-1Cr"/></do_if>
+                <set_value name="$ffProtected" exact="$ffProtected + $ffR.$ceil * 1Cr"/>
+              </do_if>
+            </do_for_each>
+            <return value="player.money - $ffProtected"/>
+          </actions>
+        </library>
+        <library name="Stn_fund_check" purpose="run_actions">
+          <params><param name="r"/><param name="e"/><param name="t"/></params>
+          <actions>
+            <set_value name="$fc" exact="md.aic_business.Store.$fundCfg"/>
+            <set_value name="$fcIsLim" exact="['B','K','C'].indexof.{$r.$k} gt 0"/>
+            <do_if value="not $fc.$at? or player.age lt $fc.$at or player.age - $fc.$at gt 2min or (if $fcIsLim then (not $fc.$lim? or $fc.$lim != 1) else $fc.$on != 1)"><return value="if $fcIsLim then 'Station trade-limit orders are switched off or their settings have not been read.' else 'Station account transfers are switched off or their settings have not been read.'"/></do_if>
+            <do_if value="$r.$used or player.age ge $r.$exp"><return value="'The proposed transfer has expired or was already used.'"/></do_if>
+            <set_value name="$fs" exact="$r.$stn"/>
+            <do_if value="not ($fs and $fs.exists and $fs.isoperational and $fs.trueowner == faction.player and $fs.tradenpc and $fs.tradenpc == $r.$mgr and $r.$mgr.exists)"><return value="'The station or its manager is no longer available under those terms.'"/></do_if>
+            <do_if value="not md.ai_influence_conversation.State.$current_npc? or md.ai_influence_conversation.State.$current_npc != $r.$mgr"><return value="'That proposal belongs to a different station manager.'"/></do_if>
+            <do_if value="$e != $e or $e lt 0 or $e gt 90071992547409L or ($e)L != $e or $t != $t or $t gt player.age / 1s + 1 or $t lt player.age / 1s - 5"><return value="'The current operating requirement has not been read; nothing moved.'"/></do_if>
+            <do_if value="$fcIsLim">
+              <set_value name="$fw" exact="if $r.$w? then '' + $r.$w else ''"/>
+              <do_if value="$fw == '' or not ware.{$fw}?"><return value="'That ware is not available on this station.'"/></do_if>
+              <do_if value="$r.$a != $r.$a or ($r.$a)L != $r.$a or $r.$a gt 2147483647 or ($r.$k == 'B' and $r.$a lt 1) or ($r.$k == 'K' and $r.$a lt 0) or ($r.$k == 'C' and $r.$a != 0)"><return value="'The proposed trade limit is outside valid unit bounds.'"/></do_if>
+              <return value="''"/>
+            </do_if>
+            <do_if value="$r.$a != $r.$a or $r.$a lt 10000 or $r.$a gt $fc.$cap or ($r.$a)L != $r.$a or ($r.$k != 'F' and $r.$k != 'R')"><return value="'The proposed amount is outside your current transfer limit.'"/></do_if>
+            <do_if value="$e * 1Cr lt $fs.productionmoney"><return value="'The current operating requirement has not been read; nothing moved.'"/></do_if>
+            <do_if value="$r.$k == 'F'">
+              <run_actions ref="md.aic_business.Stn_fund_free" result="$ff"/>
+              <do_if value="$ff lt $r.$a * 1Cr"><return value="'Your available funds no longer cover this transfer without using protected money.'"/></do_if>
+            </do_if>
+            <do_elseif value="$fs.money - $e * 1Cr lt $r.$a * 1Cr"><return value="'That amount would now use the station funds needed to operate.'"/></do_elseif>
+            <return value="''"/>
+          </actions>
+        </library>
+        <library name="Stn_fund_offer" purpose="run_actions">
+          <params><param name="r"/></params>
+          <actions>
+            <raise_lua_event name="'AIChat.stn_asked'" param="'s=' + $r.$code + '|n=' + $r.$nonce + '|k=' + $r.$k + '|a=' + $r.$a + '|e=' + $r.$e + '|exp=' + ($r.$exp / 1s) + '|req=' + $r.$requested + (if $r.$w? and $r.$w != '' then '|w=' + $r.$w else '') + '|seed=' + $r.$seed + '|name=' + $r.$stn.knownname"/>
+          </actions>
+        </library>
+        <library name="Stn_limit_finish" purpose="run_actions">
+          <params><param name="r"/><param name="state"/><param name="why"/></params>
+          <actions>
+            <set_value name="$lfText" exact="'Station trade-limit proposal ' + $r.$nonce + ': ' + $why"/>
+            <set_value name="$lfKey" exact="'$' + $r.$code"/>
+            <do_if value="not md.aic_business.Store.$outc?"><set_value name="md.aic_business.Store.$outc" exact="table[]"/></do_if>
+            <do_if value="not md.aic_business.Store.$outc.{$lfKey}?"><set_value name="md.aic_business.Store.$outc.{$lfKey}" exact="[]"/></do_if>
+            <append_to_list name="md.aic_business.Store.$outc.{$lfKey}" exact="'' + (player.age / 1s)i + ' ' + $lfText"/>
+            <do_if value="md.aic_business.Store.$outc.{$lfKey}.count gt 6"><remove_value name="md.aic_business.Store.$outc.{$lfKey}.{1}"/></do_if>
+            <run_actions ref="md.ai_influence_galaxynews.Comms_write"><param name="title" value="'STATION TRADE LIMITS - ' + $r.$code"/><param name="body" value="$lfText"/><param name="sender" value="$r.$by"/><param name="high" value="$state != 'DONE'"/><param name="cship" value="if $r.$stn and $r.$stn.exists then $r.$stn else null"/></run_actions>
+            <raise_lua_event name="'AIChat.stn_done'" param="'s=' + $r.$code + '|n=' + $r.$nonce + '|state=' + $state + '|seed=' + $r.$seed + '|t=' + $lfText"/>
+            <debug_text text="'AIC STN LIMIT ACT k=' + $r.$k + ' station=' + $r.$code + ' ware=' + (if $r.$w? then $r.$w else '') + ' nonce=' + $r.$nonce + ' state=' + $state + ' ' + $why" filter="general"/>
+          </actions>
+        </library>
+        <library name="Stn_fund_done" purpose="run_actions">
+          <params><param name="r"/><param name="state"/><param name="why"/><param name="pd" default="0"/><param name="sd" default="0"/></params>
+          <actions>
+            <set_value name="$fdText" exact="'Station account proposal ' + $r.$nonce + ': ' + $why + ' Player account change: ' + $pd + ' Cr. Station account change: ' + $sd + ' Cr.'"/>
+            <set_value name="$fdKey" exact="'$' + $r.$code"/>
+            <do_if value="not md.aic_business.Store.$outc?"><set_value name="md.aic_business.Store.$outc" exact="table[]"/></do_if>
+            <do_if value="not md.aic_business.Store.$outc.{$fdKey}?"><set_value name="md.aic_business.Store.$outc.{$fdKey}" exact="[]"/></do_if>
+            <append_to_list name="md.aic_business.Store.$outc.{$fdKey}" exact="'' + (player.age / 1s)i + ' ' + $fdText"/>
+            <do_if value="md.aic_business.Store.$outc.{$fdKey}.count gt 6"><remove_value name="md.aic_business.Store.$outc.{$fdKey}.{1}"/></do_if>
+            <run_actions ref="md.ai_influence_galaxynews.Comms_write"><param name="title" value="'STATION ACCOUNT - ' + $r.$code"/><param name="body" value="$fdText"/><param name="sender" value="$r.$by"/><param name="high" value="$state != 'DONE'"/><param name="cship" value="if $r.$stn and $r.$stn.exists then $r.$stn else null"/></run_actions>
+            <raise_lua_event name="'AIChat.stn_done'" param="'s=' + $r.$code + '|n=' + $r.$nonce + '|state=' + $state + '|seed=' + $r.$seed + '|t=' + $fdText"/>
+            <debug_text text="'AIC STN ACT k=' + $r.$k + ' station=' + $r.$code + ' nonce=' + $r.$nonce + ' state=' + $state + ' player_delta=' + $pd + ' station_delta=' + $sd + ' ' + $why" filter="general"/>
+          </actions>
+        </library>
+        <library name="Stn_fund_lapse" purpose="run_actions">
+          <params><param name="code"/></params>
+          <actions>
+            <run_actions ref="md.aic_business.Stn_fund_init"/>
+            <set_value name="$flKey" exact="'$' + $code"/>
+            <do_if value="md.aic_business.Store.$fundAsk.{$flKey}? and player.age ge md.aic_business.Store.$fundAsk.{$flKey}.$exp">
+              <set_value name="$flR" exact="md.aic_business.Store.$fundAsk.{$flKey}"/>
+              <set_value name="md.aic_business.Store.$fundCool.{$flKey + $flR.$k}" exact="$flR.$exp + md.aic_business.Store.$fundCfg.$cool * 1h"/>
+              <remove_value name="md.aic_business.Store.$fundAsk.{$flKey}"/>
+            </do_if>
+          </actions>
+        </library>
+        <library name="Stn_fund_create" purpose="run_actions">
+          <params><param name="p"/></params>
+          <actions>
+            <run_actions ref="md.aic_business.Stn_fund_init"/>
+            <do_if value="not $p.$s? or not $p.$k? or not $p.$a? or not $p.$e? or not $p.$t? or not $p.$origin? or ($p.$origin != 1 and $p.$origin != 2)"><return value="false"/></do_if>
+            <set_value name="$fcN" exact="if md.ai_influence_conversation.State.$current_npc? then md.ai_influence_conversation.State.$current_npc else null"/>
+            <do_if value="not ($fcN and $fcN.exists and $fcN.container and $fcN.container.isclass.station and $fcN.container.idcode == $p.$s and $fcN.container.tradenpc == $fcN)"><return value="false"/></do_if>
+            <set_value name="$fcKey" exact="'$' + $p.$s"/>
+            <set_value name="$fcKind" exact="'$' + $p.$k"/>
+            <set_value name="$fcWare" exact="if $p.$w? then '' + $p.$w else ''"/>
+            <set_value name="$fcCfg" exact="md.aic_business.Store.$fundCfg"/>
+            <set_value name="$fcR" exact="table[$code = $p.$s, $stn = $fcN.container, $mgr = $fcN, $seed = $fcN.seed, $by = $fcN.knownname, $k = $p.$k, $w = $fcWare, $a = $p.$a, $e = $p.$e, $nonce = 0, $exp = player.age + 2h, $used = false, $requested = if $p.$req? then $p.$req else $p.$a]"/>
+            <run_actions ref="md.aic_business.Stn_fund_check" result="$fcWhy"><param name="r" value="$fcR"/><param name="e" value="$p.$e"/><param name="t" value="$p.$t"/></run_actions>
+            <do_if value="$fcWhy != ''"><raise_lua_event name="'AIChat.stn_done'" param="'s=' + $p.$s + '|n=0|state=REFUSED|seed=' + $fcN.seed + '|t=' + $fcWhy"/><return value="false"/></do_if>
+            <do_if value="not $fcCfg.$fresh? or ($fcCfg.$fresh != 0 and $fcCfg.$fresh != 1)"><return value="false"/></do_if>
+            <!-- Expiry starts its rest at the actual expiry, not when the player returns days later. -->
+            <run_actions ref="md.aic_business.Stn_fund_lapse"><param name="code" value="$p.$s"/></run_actions>
+            <do_if value="md.aic_business.Store.$fundCool.{$fcKey + $p.$k}? and player.age lt md.aic_business.Store.$fundCool.{$fcKey + $p.$k} and ($p.$origin != 1 or $fcCfg.$fresh == 0)">
+              <raise_lua_event name="'AIChat.stn_done'" param="'s=' + $p.$s + '|n=0|state=REFUSED|seed=' + $fcN.seed + '|t=The previous proposal is still within your configured waiting period. Nothing moved.'"/><return value="false"/>
+            </do_if>
+            <do_if value="md.aic_business.Store.$fundAsk.{$fcKey}?">
+              <set_value name="$fcOld" exact="md.aic_business.Store.$fundAsk.{$fcKey}"/>
+              <do_if value="not $fcOld.$used and $fcOld.$mgr == $fcN and $fcOld.$k == $p.$k and (if $fcOld.$w? then $fcOld.$w else '') == $fcWare and $fcOld.$a == $p.$a and $fcOld.$e == $p.$e"><run_actions ref="md.aic_business.Stn_fund_offer"><param name="r" value="$fcOld"/></run_actions><return value="true"/></do_if>
+            </do_if>
+            <set_value name="md.aic_business.Store.$fundSeq" operation="add"/>
+            <set_value name="$fcR.$nonce" exact="md.aic_business.Store.$fundSeq"/>
+            <set_value name="md.aic_business.Store.$fundAsk.{$fcKey}" exact="$fcR"/>
+            <run_actions ref="md.aic_business.Stn_fund_offer"><param name="r" value="$fcR"/></run_actions>
+            <debug_text text="'AIC STN ASK ' + $p.$s + ' k=' + $p.$k + (if $fcWare != '' then ' w=' + $fcWare else '') + ' a=' + $p.$a + ' nonce=' + $fcR.$nonce + ' saved; awaiting approval'" filter="general"/>
+            <return value="true"/>
+          </actions>
+        </library>
+        <cue name="Stn_ask" instantiate="true" namespace="this">
+          <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'aic_stn_ask'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_ask'"/></check_any></conditions>
+          <actions><run_actions ref="md.aic_business.Stn_fund_create"><param name="p" value="event.param3"/></run_actions></actions>
+        </cue>
+        <cue name="Stn_act" instantiate="true" namespace="this">
+          <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'aic_stn_act'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_act'"/></check_any></conditions>
+          <actions>
+            <run_actions ref="md.aic_business.Stn_fund_init"/>
+            <set_value name="$faP" exact="event.param3"/>
+            <set_value name="$faKey" exact="if $faP.$s? then '$' + $faP.$s else ''"/>
+            <do_if value="$faP.$n? and $faP.$e? and $faP.$t? and md.aic_business.Store.$fundAsk.{$faKey}? and $faP.$n == md.aic_business.Store.$fundAsk.{$faKey}.$nonce">
+              <set_value name="$faR" exact="md.aic_business.Store.$fundAsk.{$faKey}"/>
+              <run_actions ref="md.aic_business.Stn_fund_check" result="$faWhy"><param name="r" value="$faR"/><param name="e" value="$faP.$e"/><param name="t" value="$faP.$t"/></run_actions>
+              <!-- Consume before any engine action. UI cannot change the saved amount or kind. -->
+              <set_value name="$faR.$used" exact="true"/>
+              <remove_value name="md.aic_business.Store.$fundAsk.{$faKey}"/>
+              <do_if value="['B','K','C'].indexof.{$faR.$k} gt 0">
+                <do_if value="$faWhy == '' and $faR.$stn.trueowner == faction.player">
+                  <set_value name="md.aic_business.Store.$limitExec.{$faKey}" exact="table[$r = $faR, $at = player.age]"/>
+                  <raise_lua_event name="'AIChat.stn_limit_exec'" param="'s=' + $faR.$code + '|n=' + $faR.$nonce + '|k=' + $faR.$k + '|w=' + $faR.$w + '|a=' + $faR.$a + '|seed=' + $faR.$seed"/>
+                </do_if>
+                <do_else>
+                  <do_if value="player.age ge $faR.$exp"><set_value name="md.aic_business.Store.$fundCool.{$faKey + $faR.$k}" exact="$faR.$exp + md.aic_business.Store.$fundCfg.$cool * 1h"/></do_if>
+                  <run_actions ref="md.aic_business.Stn_limit_finish"><param name="r" value="$faR"/><param name="state" value="'REFUSED'"/><param name="why" value="if $faWhy != '' then $faWhy else 'The station is no longer yours. No trade limit was changed.'"/></run_actions>
+                </do_else>
+              </do_if>
+              <do_else>
+                <set_value name="$faState" exact="'REFUSED'"/>
+                <set_value name="$faPD" exact="0"/><set_value name="$faSD" exact="0"/>
+                <do_if value="$faWhy == ''">
+                  <set_value name="$faS" exact="$faR.$stn"/>
+                  <do_if value="$faS.trueowner == faction.player">
+                    <set_value name="$faOldMax" exact="$faS.maxbudget"/><set_value name="$faRaised" exact="false"/>
+                    <do_if value="$faR.$k == 'F'">
+                      <set_value name="$faNewMax" exact="(($faS.money + $faR.$a * 1Cr) * 3) / 2"/>
+                      <do_if value="$faS.maxbudget ge 0Cr and $faS.maxbudget lt $faNewMax"><set_object_max_budget object="$faS" amount="$faNewMax"/><set_value name="$faRaised" exact="true"/></do_if>
+                      <set_value name="$mlB" exact="player.money"/><set_value name="$faSB" exact="$faS.money"/>
+                      <transfer_money from="faction.player" to="$faS" amount="$faR.$a * 1Cr"/>
+                      <run_actions ref="md.ai_influence_chat.Money_log"><param name="before" value="$mlB"/><param name="why" value="'to station account: ' + $faR.$code"/><param name="who" value="$faS.knownname"/></run_actions>
+                    </do_if>
+                    <do_else>
+                      <set_value name="$mlB" exact="player.money"/><set_value name="$faSB" exact="$faS.money"/>
+                      <transfer_money from="$faS" to="faction.player" amount="$faR.$a * 1Cr"/>
+                      <run_actions ref="md.ai_influence_chat.Money_log"><param name="before" value="$mlB"/><param name="why" value="'from station surplus: ' + $faR.$code"/><param name="who" value="$faS.knownname"/></run_actions>
+                    </do_else>
+                    <set_value name="$faPD" exact="(player.money - $mlB) / 1Cr"/><set_value name="$faSD" exact="($faS.money - $faSB) / 1Cr"/>
+                    <do_if value="($faR.$k == 'F' and $faPD == -$faR.$a and $faSD == $faR.$a) or ($faR.$k == 'R' and $faPD == $faR.$a and $faSD == -$faR.$a)">
+                      <set_value name="$faState" exact="'DONE'"/><set_value name="$faWhy" exact="if $faR.$k == 'F' then 'The approved ' + $faR.$a + ' Cr reached the station account.' else 'The approved ' + $faR.$a + ' Cr of surplus reached your account.'"/>
+                    </do_if>
+                    <do_else>
+                      <set_value name="$faState" exact="if $faPD != 0 or $faSD != 0 then 'CHANGED' else 'REFUSED'"/><set_value name="$faWhy" exact="'The account changes did not match the approved transfer. It has not been marked complete and will not be repeated.'"/>
+                      <do_if value="$faPD == 0 and $faSD == 0 and $faRaised and $faS.maxbudget == $faNewMax"><set_object_max_budget object="$faS" amount="$faOldMax"/></do_if>
+                    </do_else>
+                  </do_if>
+                </do_if>
+                <do_if value="player.age ge $faR.$exp"><set_value name="md.aic_business.Store.$fundCool.{$faKey + $faR.$k}" exact="$faR.$exp + md.aic_business.Store.$fundCfg.$cool * 1h"/></do_if>
+                <run_actions ref="md.aic_business.Stn_fund_done"><param name="r" value="$faR"/><param name="state" value="$faState"/><param name="why" value="$faWhy"/><param name="pd" value="$faPD"/><param name="sd" value="$faSD"/></run_actions>
+              </do_else>
+            </do_if>
+            <do_else><raise_lua_event name="'AIChat.stn_done'" param="'s=' + (if $faP.$s? then $faP.$s else '') + '|n=' + (if $faP.$n? then $faP.$n else 0) + '|state=REFUSED|seed=|t=That proposal is no longer open. No transfer was attempted.'"/></do_else>
+          </actions>
+        </cue>
+        <cue name="Stn_limit_done" instantiate="true" namespace="this">
+          <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'aic_stn_limit_done'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_limit_done'"/></check_any></conditions>
+          <actions>
+            <run_actions ref="md.aic_business.Stn_fund_init"/>
+            <set_value name="$ldP" exact="event.param3"/>
+            <set_value name="$ldKey" exact="if $ldP.$s? then '$' + $ldP.$s else ''"/>
+            <do_if value="$ldP.$n? and md.aic_business.Store.$limitExec.{$ldKey}? and md.aic_business.Store.$limitExec.{$ldKey}.$r.$nonce == $ldP.$n">
+              <set_value name="$ldR" exact="md.aic_business.Store.$limitExec.{$ldKey}.$r"/>
+              <remove_value name="md.aic_business.Store.$limitExec.{$ldKey}"/>
+              <set_value name="$ldWareName" exact="if $ldR.$w? and $ldR.$w != '' and ware.{$ldR.$w}? then ware.{$ldR.$w}.name else 'that ware'"/>
+              <do_if value="$ldP.$ok? and $ldP.$ok == 1">
+                <set_value name="$ldBuy" exact="if $ldP.$buy? then ($ldP.$buy)L else 0"/>
+                <set_value name="$ldSell" exact="if $ldP.$sell? then ($ldP.$sell)L else 0"/>
+                <set_value name="$ldBo" exact="if $ldP.$bo? and $ldP.$bo == 1 then 'manual' else 'automatic'"/>
+                <set_value name="$ldSo" exact="if $ldP.$so? and $ldP.$so == 1 then 'manual' else 'automatic'"/>
+                <set_value name="$ldAct" exact="if $ldR.$k == 'C' then ($ldWareName + ' restored to automatic manager trade limits') else (if $ldR.$k == 'B' then ($ldWareName + ' buy limit set to ' + ($ldR.$a)L + ' units') else ($ldWareName + ' reserve floor set to ' + ($ldR.$a)L + ' units'))"/>
+                <set_value name="$ldWhy" exact="$ldAct + ' (current buy limit ' + $ldBuy + ' ' + $ldBo + ', reserve floor ' + $ldSell + ' ' + $ldSo + '). No credits moved.'"/>
+                <run_actions ref="md.aic_business.Stn_limit_finish"><param name="r" value="$ldR"/><param name="state" value="'DONE'"/><param name="why" value="$ldWhy"/></run_actions>
+              </do_if>
+              <do_else>
+                <set_value name="$ldErr" exact="if $ldP.$why? and $ldP.$why != '' then '' + $ldP.$why else 'The trade limit could not be updated.'"/>
+                <run_actions ref="md.aic_business.Stn_limit_finish"><param name="r" value="$ldR"/><param name="state" value="'REFUSED'"/><param name="why" value="$ldErr + ' No credits moved.'"/></run_actions>
+              </do_else>
+            </do_if>
+          </actions>
+        </cue>
+        <cue name="Stn_decline" instantiate="true" namespace="this">
+          <conditions><check_any><event_ui_triggered screen="'ai_influence'" control="'aic_stn_decline'"/><event_object_signalled object="player.entity" param="'aic_rt'" param2="'aic_stn_decline'"/></check_any></conditions>
+          <actions>
+            <run_actions ref="md.aic_business.Stn_fund_init"/>
+            <set_value name="$fdP" exact="event.param3"/><set_value name="$fdKey" exact="if $fdP.$s? then '$' + $fdP.$s else ''"/>
+            <do_if value="$fdP.$n? and md.aic_business.Store.$fundAsk.{$fdKey}? and md.aic_business.Store.$fundAsk.{$fdKey}.$nonce == $fdP.$n">
+              <set_value name="$fdR" exact="md.aic_business.Store.$fundAsk.{$fdKey}"/>
+              <set_value name="$fdR.$used" exact="true"/><remove_value name="md.aic_business.Store.$fundAsk.{$fdKey}"/>
+              <set_value name="md.aic_business.Store.$fundCool.{$fdKey + $fdR.$k}" exact="player.age + md.aic_business.Store.$fundCfg.$cool * 1h"/>
+              <do_if value="['B','K','C'].indexof.{$fdR.$k} gt 0">
+                <run_actions ref="md.aic_business.Stn_limit_finish"><param name="r" value="$fdR"/><param name="state" value="'DECLINED'"/><param name="why" value="'You declined the proposed trade-limit change. No limits or credits changed.'"/></run_actions>
+              </do_if>
+              <do_else>
+                <run_actions ref="md.aic_business.Stn_fund_done"><param name="r" value="$fdR"/><param name="state" value="'DECLINED'"/><param name="why" value="'You declined the proposed account transfer. Nothing moved.'"/></run_actions>
+              </do_else>
+            </do_if>
+          </actions>
+        </cue>
+
+        <!-- P2's wait: 120 s after a probe, ask Lua for the sweep reading of each probe that is due (once each) -->
+        <cue name="Stn_p2_wait" instantiate="true" namespace="this">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <delay exact="120s"/>
+          <actions>
+            <do_if value="md.aic_business.Store.$p2?">
+              <do_for_each name="$pqK" in="md.aic_business.Store.$p2.keys.list">
+                <set_value name="$pqP" exact="md.aic_business.Store.$p2.{$pqK}"/>
+                <do_if value="not $pqP.$asked? and $pqP.$t le player.age - 119s and $pqP.$stn and $pqP.$stn.exists">
+                  <set_value name="md.aic_business.Store.$p2.{$pqK}.$asked" exact="1"/>
+                  <raise_lua_event name="'AIChat.stn_p2w'" param="'s=' + $pqP.$stn.idcode + '|t=' + ($pqP.$t / 1s)i"/>
+                  <debug_text text="'AIC STN P2 wait ' + $pqP.$stn.idcode + ': 120 s on - reading the sweep from its transaction log'" filter="general"/>
+                </do_if>
+              </do_for_each>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- P2's result, once Lua has read the sweep (p2s): bounced = money left the station by transfer since the probe (a purchase
+             in the same 120 s is a trade, never counted). A sweep is written to the ledger as what it was, with Lua's amount; the
+             max is put back and read back; in rule mode with no sweep the probe's 10,000 Cr goes home. -->
+        <cue name="Stn_p2_watch" instantiate="true" namespace="this">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <actions>
+            <do_if value="md.aic_business.Store.$p2?">
+              <do_for_each name="$pwK" in="md.aic_business.Store.$p2.keys.list">
+                <set_value name="$pwP" exact="md.aic_business.Store.$p2.{$pwK}"/>
+                <do_if value="$pwP.$sw?">
+                  <do_if value="$pwP.$stn and $pwP.$stn.exists">
+                    <set_value name="$pwS" exact="$pwP.$stn"/>
+                    <set_value name="$pwBounced" exact="if $pwP.$sw gt 0 then 1 else 0"/>
+                    <debug_text text="'AIC STN P2 watch ' + $pwS.idcode + ' mode=' + $pwP.$mode + ' bounced=' + $pwBounced + ' swept=' + $pwP.$sw + ' Cr (transaction log; -1 unreadable) station ' + ($pwP.$before / 1Cr)i + ' -> ' + ($pwP.$after / 1Cr)i + ' -> now ' + ($pwS.money / 1Cr)i + (if $pwP.$mode == 'rule' or $pwP.$mode == 'rule120' then ' (the rule expects NO bounce)' else ' (the planted case expects a bounce)')" filter="general"/>
+                    <do_if value="$pwP.$sw gt 0">
+                      <!-- vanilla's sweep returned money to the commander: written to the ledger as what it was, its own amount -->
+                      <run_actions ref="md.ai_influence_chat.Money_log">
+                        <param name="why" value="'returned by the station budget (probe)'"/>
+                        <param name="who" value="$pwS.knownname"/>
+                        <param name="before" value="player.money - $pwP.$sw * 1Cr"/>
+                      </run_actions>
+                    </do_if>
+                    <do_if value="$pwP.$changed == 1 and $pwS.trueowner == faction.player and (not $pwP.$setmax? or $pwS.maxbudget == $pwP.$setmax)">
+                      <set_object_max_budget object="$pwS" amount="$pwP.$old"/>
+                    </do_if>
+                    <debug_text text="'AIC STN P2 restore ' + $pwS.idcode + ': maxbudget ' + ($pwS.maxbudget / 1Cr)i + ' (was ' + ($pwP.$old / 1Cr)i + ', changed=' + $pwP.$changed + ')'" filter="general"/>
+                    <!-- Return only what this probe actually left; never another account's original balance. -->
+                    <set_value name="$pwAmount" exact="if $pwP.$amount? then $pwP.$amount else 10000Cr"/>
+                    <set_value name="$pwReturn" exact="[$pwAmount, [$pwS.money - $pwP.$before, 0Cr].max].min"/>
+                    <do_if value="$pwS.trueowner == faction.player and $pwReturn gt 0Cr">
+                      <set_value name="$pwSB" exact="$pwS.money"/>
+                      <set_value name="$mlB" exact="player.money"/>
+                      <transfer_money from="$pwS" to="faction.player" amount="$pwReturn" result="$pwBack"/>
+                      <run_actions ref="md.ai_influence_chat.Money_log">
+                        <param name="why" value="'from station account (probe)'"/>
+                        <param name="who" value="$pwS.knownname"/>
+                        <param name="before" value="$mlB"/>
+                      </run_actions>
+                      <debug_text text="'AIC STN P2 returned ' + $pwS.idcode + ': ' + ($pwBack / 1Cr)i + ' Cr result; player delta=' + ((player.money - $mlB) / 1Cr)i + ' station delta=' + (($pwS.money - $pwSB) / 1Cr)i + '; maxbudget back to ' + ($pwS.maxbudget / 1Cr)i" filter="general"/>
+                    </do_if>
+                  </do_if>
+                  <remove_value name="md.aic_business.Store.$p2.{$pwK}"/>
+                </do_if>
+              </do_for_each>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- P5 across a save and load: every armed station's manager, compared after the load -->
+        <cue name="Stn_p5_load" instantiate="true" namespace="this">
+          <conditions>
+            <event_game_loaded/>
+          </conditions>
+          <delay exact="5s"/>
+          <actions>
+            <do_if value="md.aic_business.Store.$p5? and md.aic_business.Store.$p5stn?">
+              <do_for_each name="$plK" in="md.aic_business.Store.$p5stn.keys.list">
+                <set_value name="$plS" exact="md.aic_business.Store.$p5stn.{$plK}"/>
+                <do_if value="$plS and $plS.exists">
+                  <debug_text text="'AIC STN P5 after load ' + $plS.idcode + ': same=' + (if $plS.tradenpc and md.aic_business.Store.$p5.{$plK}? and $plS.tradenpc == md.aic_business.Store.$p5.{$plK} then 1 else 0)" filter="general"/>
+                </do_if>
+              </do_for_each>
+            </do_if>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

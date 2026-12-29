@@ -1,0 +1,469 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_war_ledger" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- SPEC-WAR-LEDGER-1 S1: per-war loss ledger between active realms (including player).
+       Opens when relation <= -0.1, closes into history when > -0.1.
+       Uses Pattern-1 spread watch (1 warring faction per second) and incremental shipyard builds,
+       weighted XL 4 / L 3 / M 2 / S 1 / station 6 with military (fight/auxiliary) vs civilian split.
+       Reuses POLITICAL > COUNCILS switch (Strat_mode -> strat_mode). -->
+  <cues>
+    <cue name="War_ledger" namespace="this">
+      <actions>
+        <set_value name="$Wids" exact="['player', 'argon', 'antigone', 'alliance', 'hatikvah', 'teladi', 'ministry', 'paranid', 'holyorder', 'split', 'freesplit', 'fallensplit', 'boron', 'terran', 'pioneers', 'scaleplate', 'buccaneers', 'court', 'yaki', 'kaori', 'loanshark', 'trinity', 'scavenger']"/>
+        <set_value name="$Wars" exact="table[]"/>
+        <set_value name="$AtWar" exact="[]"/>
+        <set_value name="$WatchQueue" exact="[]"/>
+        <set_value name="$WatchBusy" exact="0"/>
+        <set_value name="$Enabled" exact="1"/>
+        <create_group groupname="$WL"/>
+        <create_group groupname="$WLn"/>
+        <create_group groupname="$WLY"/>
+        <create_group groupname="$WLYn"/>
+        <debug_text text="'AIC WARLEDGER ready - tracking open wars between player and council realms'" filter="general"/>
+      </actions>
+      <cues>
+        <cue name="War_mode" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'strat_mode'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'strat_mode'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$wmOn" exact="if event.param3? and event.param3.$on? and event.param3.$on == 1 then 1 else 0"/>
+            <set_value name="$Enabled" exact="$wmOn"/>
+            <do_if value="$wmOn == 0">
+              <do_if value="$WL?"><clear_group group="$WL"/></do_if>
+              <do_if value="$WLn?"><clear_group group="$WLn"/></do_if>
+              <do_if value="$WLY?"><clear_group group="$WLY"/></do_if>
+              <do_if value="$WLYn?"><clear_group group="$WLYn"/></do_if>
+              <set_value name="$WatchQueue" exact="[]"/>
+              <set_value name="$WatchBusy" exact="0"/>
+              <debug_text text="'AIC WARLEDGER paused - councils OFF'" filter="general"/>
+            </do_if>
+            <do_else>
+              <signal_cue cue="War_sync_now"/>
+            </do_else>
+            <remove_value name="$wmOn"/>
+          </actions>
+        </cue>
+
+        <cue name="War_sync_tick" instantiate="true" checkinterval="2min" checktime="player.age + 193s">
+          <conditions>
+            <check_value value="not $Enabled? or $Enabled == 1"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$census == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <signal_cue cue="War_sync_now"/>
+          </actions>
+        </cue>
+
+        <cue name="War_on_load" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_game_started/>
+              <event_game_loaded/>
+            </check_any>
+          </conditions>
+          <delay exact="73s"/>
+          <actions>
+            <set_value name="$WatchQueue" exact="[]"/>
+            <set_value name="$WatchBusy" exact="0"/>
+            <set_value name="$WatchSince" exact="0s"/>
+            <do_if value="$WLn?"><clear_group group="$WLn"/></do_if>
+            <do_if value="$WLYn?"><clear_group group="$WLYn"/></do_if>
+            <do_if value="not $Enabled? or $Enabled == 1">
+              <signal_cue cue="War_sync_now"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="War_sync_events" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'war_ledger_sync'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'war_ledger_sync'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not $Enabled? or $Enabled == 1">
+              <signal_cue cue="War_sync_now"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="War_sync_now" instantiate="true">
+          <conditions>
+            <event_cue_signalled/>
+            <check_value value="not $Enabled? or $Enabled == 1"/>
+          </conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfGroups.$census == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil">
+              <set_value name="$WarSyncDeferred" exact="1"/>
+              <debug_text text="'AIC PERF BISECT[census] deferred War_sync_now until ' + (md.ai_influence_chat.Chat_boot.$perfGroupUntil / 1s)i" filter="general"/>
+              <signal_cue cue="War_watch_bisect_wait" check="false"/>
+            </do_if>
+            <do_else>
+              <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1">
+                <set_value name="md.ai_influence_chat.Chat_boot.$perfCounts.$War_sync" exact="(if md.ai_influence_chat.Chat_boot.$perfCounts.$War_sync? then md.ai_influence_chat.Chat_boot.$perfCounts.$War_sync else 0) + 1"/>
+              </do_if>
+              <do_if value="not $Wids?">
+                <set_value name="$Wids" exact="['player', 'argon', 'antigone', 'alliance', 'hatikvah', 'teladi', 'ministry', 'paranid', 'holyorder', 'split', 'freesplit', 'fallensplit', 'boron', 'terran', 'pioneers', 'scaleplate', 'buccaneers', 'court', 'yaki', 'kaori', 'loanshark', 'trinity', 'scavenger']"/>
+              </do_if>
+              <do_if value="not $Wars?"><set_value name="$Wars" exact="table[]"/></do_if>
+              <do_if value="not $AtWar?"><set_value name="$AtWar" exact="[]"/></do_if>
+              <do_if value="not $WatchQueue?"><set_value name="$WatchQueue" exact="[]"/></do_if>
+              <do_if value="not $WatchBusy?"><set_value name="$WatchBusy" exact="0"/></do_if>
+              <do_if value="not $WL?"><create_group groupname="$WL"/></do_if>
+              <do_if value="not $WLn?"><create_group groupname="$WLn"/></do_if>
+              <do_if value="not $WLY?"><create_group groupname="$WLY"/></do_if>
+              <do_if value="not $WLYn?"><create_group groupname="$WLYn"/></do_if>
+
+              <set_value name="$wsChanged" exact="0"/>
+              <set_value name="$wsNow" exact="(player.age / 1s)i"/>
+              <do_all exact="$Wids.count" counter="$wi">
+                <set_value name="$fa" exact="$Wids.{$wi}"/>
+                <do_if value="faction.{$fa}? and ($fa == 'player' or faction.{$fa}.isactive)">
+                  <do_all exact="$Wids.count - $wi" counter="$wjOff">
+                    <set_value name="$fb" exact="$Wids.{$wi + $wjOff}"/>
+                    <do_if value="faction.{$fb}? and ($fb == 'player' or faction.{$fb}.isactive)">
+                      <set_value name="$wk" exact="'$' + $fa + '_' + $fb"/>
+                      <set_value name="$wRel" exact="faction.{$fa}.relationto.{faction.{$fb}}"/>
+                      <do_if value="$wRel le -0.1 and not $Wars.{$wk}?">
+                        <set_value name="$Wars.{$wk}" exact="table[$a = $fa, $b = $fb, $since = $wsNow, $sa = 0, $sb = 0, $ma = 0, $mb = 0, $ca = 0, $cb = 0, $xa = 0, $xb = 0, $xla = 0, $xlb = 0, $la = 0, $lb = 0, $m2a = 0, $m2b = 0, $s2a = 0, $s2b = 0, $dirty = 0]"/>
+                        <set_value name="$wMsg" exact="'op=open|a=' + $fa + '|b=' + $fb + '|since=' + $wsNow + '|closed=0|sa=0|ma=0|ca=0|xa=0|xla=0|la=0|m2a=0|s2a=0|sb=0|mb=0|cb=0|xb=0|xlb=0|lb=0|m2b=0|s2b=0|at=' + $wsNow"/>
+                        <raise_lua_event name="'AIChat.war_ledger'" param="$wMsg"/>
+                        <debug_text text="'AIC WARLEDGER opened ' + $fa + ' vs ' + $fb + ' (rel ' + $wRel + ')'" filter="general"/>
+                        <set_value name="$wsChanged" exact="1"/>
+                      </do_if>
+                      <do_elseif value="$wRel gt -0.1 and $Wars.{$wk}?">
+                        <set_value name="$cw" exact="$Wars.{$wk}"/>
+                        <set_value name="$wMsg" exact="'op=close|a=' + $cw.$a + '|b=' + $cw.$b + '|since=' + $cw.$since + '|closed=' + $wsNow + '|sa=' + $cw.$sa + '|ma=' + $cw.$ma + '|ca=' + $cw.$ca + '|xa=' + $cw.$xa + '|xla=' + $cw.$xla + '|la=' + $cw.$la + '|m2a=' + $cw.$m2a + '|s2a=' + $cw.$s2a + '|sb=' + $cw.$sb + '|mb=' + $cw.$mb + '|cb=' + $cw.$cb + '|xb=' + $cw.$xb + '|xlb=' + $cw.$xlb + '|lb=' + $cw.$lb + '|m2b=' + $cw.$m2b + '|s2b=' + $cw.$s2b + '|at=' + $wsNow"/>
+                        <raise_lua_event name="'AIChat.war_ledger'" param="$wMsg"/>
+                        <debug_text text="'AIC WARLEDGER closed ' + $cw.$a + ' vs ' + $cw.$b + ' (scores ' + $cw.$sa + '-' + $cw.$sb + ')'" filter="general"/>
+                        <remove_value name="$Wars.{$wk}"/>
+                        <set_value name="$wsChanged" exact="1"/>
+                      </do_elseif>
+                    </do_if>
+                  </do_all>
+                </do_if>
+              </do_all>
+
+              <set_value name="$newAtWar" exact="[]"/>
+              <do_for_each name="$wKey" in="$Wars.keys.list">
+                <set_value name="$we" exact="$Wars.{$wKey}"/>
+                <do_if value="$newAtWar.indexof.{$we.$a} == 0"><append_to_list name="$newAtWar" exact="$we.$a"/></do_if>
+                <do_if value="$newAtWar.indexof.{$we.$b} == 0"><append_to_list name="$newAtWar" exact="$we.$b"/></do_if>
+              </do_for_each>
+
+              <do_if value="$newAtWar.count == 0">
+                <set_value name="$AtWar" exact="[]"/>
+                <clear_group group="$WL"/>
+                <clear_group group="$WLn"/>
+                <clear_group group="$WLY"/>
+                <clear_group group="$WLYn"/>
+                <set_value name="$WatchQueue" exact="[]"/>
+                <set_value name="$WatchBusy" exact="0"/>
+              </do_if>
+              <do_else>
+                <set_value name="$prevCount" exact="$AtWar.count"/>
+                <set_value name="$AtWar" exact="$newAtWar"/>
+                <do_if value="$wsChanged == 1 or $prevCount != $AtWar.count or $WL.count == 0">
+                  <signal_cue cue="War_watch_start"/>
+                </do_if>
+              </do_else>
+
+              <remove_value name="$wsChanged"/>
+              <remove_value name="$wsNow"/>
+              <remove_value name="$fa"/>
+              <remove_value name="$fb"/>
+              <remove_value name="$wk"/>
+              <remove_value name="$wRel"/>
+              <remove_value name="$cw"/>
+              <remove_value name="$wMsg"/>
+              <remove_value name="$newAtWar"/>
+              <remove_value name="$prevCount"/>
+            </do_else>
+          </actions>
+        </cue>
+
+        <cue name="War_watch_tick" instantiate="true" checkinterval="15min" checktime="player.age + 211s">
+          <conditions>
+            <check_value value="(not $Enabled? or $Enabled == 1) and $AtWar? and $AtWar.count gt 0"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$census == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <signal_cue cue="War_watch_start"/>
+          </actions>
+        </cue>
+
+        <cue name="War_watch_start" instantiate="true">
+          <conditions>
+            <event_cue_signalled/>
+            <!-- CLAUDE 920 watchdog: a pass that never finished (a save mid-pass, or 919's dead chain) is stale after 5 min or
+                 when it carries no start time, so the 2-min sync restarts the watch instead of leaving it busy forever -->
+            <check_value value="(not $Enabled? or $Enabled == 1) and (not $WatchBusy? or $WatchBusy == 0 or not $WatchSince? or player.age gt $WatchSince + 300s)"/>
+          </conditions>
+          <actions>
+            <do_if value="(@md.ai_influence_chat.Chat_boot.$perfGroups.$census == 1 or @md.ai_influence_chat.Chat_boot.$perfGroups.$listeners == 1) and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil">
+              <set_value name="$WarWatchDeferred" exact="1"/>
+              <debug_text text="'AIC PERF BISECT[census] deferred War_watch_start until ' + (md.ai_influence_chat.Chat_boot.$perfGroupUntil / 1s)i" filter="general"/>
+              <signal_cue cue="War_watch_bisect_wait" check="false"/>
+            </do_if>
+            <do_elseif value="not $AtWar? or $AtWar.count == 0">
+              <do_if value="$WL?"><clear_group group="$WL"/></do_if>
+              <do_if value="$WLY?"><clear_group group="$WLY"/></do_if>
+            </do_elseif>
+            <do_else>
+              <set_value name="$WatchBusy" exact="1"/>
+              <set_value name="$WatchSince" exact="player.age"/>
+              <set_value name="$WatchQueue" exact="if $AtWar? then $AtWar.clone else []"/>   <!-- CLAUDE 919: guard the Forge can see (md.variable_initial_state) -->
+
+              <clear_group group="$WLn"/>
+              <clear_group group="$WLYn"/>
+              <find_station name="$wy1" space="player.galaxy" shipyard="true" checkoperational="true" multiple="true"/>
+              <find_station name="$wy2" space="player.galaxy" wharf="true" checkoperational="true" multiple="true"/>
+              <do_for_each name="$wyl" in="[$wy1, $wy2]">
+                <do_for_each name="$wys" in="$wyl">
+                  <add_to_group groupname="$WLYn" object="$wys"/>
+                </do_for_each>
+              </do_for_each>
+              <add_to_group groupname="$WLY" group="$WLYn" replace="true"/>
+              <clear_group group="$WLYn"/>
+              <remove_value name="$wy1"/>
+              <remove_value name="$wy2"/>
+              <signal_cue cue="War_watch_step"/>
+            </do_else>
+          </actions>
+        </cue>
+
+        <!-- Pattern-1 spread: add one warring faction's assets per second instead of scanning the entire galaxy in one frame -->
+        <cue name="War_watch_step" instantiate="true">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <delay exact="1s"/>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfCounts.$War_watch_step" exact="(if md.ai_influence_chat.Chat_boot.$perfCounts.$War_watch_step? then md.ai_influence_chat.Chat_boot.$perfCounts.$War_watch_step else 0) + 1"/>
+            </do_if>
+            <do_if value="$Enabled? and $Enabled == 0">
+              <set_value name="$WatchQueue" exact="[]"/>
+              <set_value name="$WatchBusy" exact="0"/>
+              <clear_group group="$WLn"/>
+            </do_if>
+            <do_elseif value="$WatchQueue? and $WatchQueue.count gt 0">
+              <set_value name="$wf" exact="$WatchQueue.{1}"/>
+              <remove_from_list name="$WatchQueue" exact="$wf"/>
+              <do_if value="faction.{$wf}? and ($wf == 'player' or faction.{$wf}.isactive)">
+                <!-- CLAUDE 919 (groupgate #620): fresh name= lists, then added to the scratch group - same result, no accumulating find -->
+                <find_ship_by_true_owner name="$wlShips" faction="faction.{$wf}" space="player.galaxy" class="[class.ship_s, class.ship_m, class.ship_l, class.ship_xl]" checkoperational="true" masstraffic="false" multiple="true"/>
+                <find_station name="$wlSts" space="player.galaxy" owner="faction.{$wf}" checkoperational="true" multiple="true"/>
+                <add_to_group groupname="$WLn" list="$wlShips"/>
+                <add_to_group groupname="$WLn" list="$wlSts"/>
+                <remove_value name="$wlShips"/>
+                <remove_value name="$wlSts"/>
+              </do_if>
+              <remove_value name="$wf"/>
+              <do_if value="$WatchQueue.count gt 0">
+                <!-- CLAUDE 919 live: inside this instance its own name is the spent instance ('Signalled cue ... has no corresponding
+                     listeners'); signal the static cue, as vanilla does (cue="static") -->
+                <signal_cue cue="static"/>
+              </do_if>
+              <do_else>
+                <add_to_group groupname="$WL" group="$WLn" replace="true"/>
+                <clear_group group="$WLn"/>
+                <set_value name="$WatchBusy" exact="0"/>
+                <debug_text text="'AIC WARLEDGER watching ' + $WL.count + ' assets across ' + $AtWar.count + ' warring faction(s)'" filter="general"/>
+              </do_else>
+            </do_elseif>
+            <do_else>
+              <do_if value="$WLn? and $WLn.count gt 0">
+                <add_to_group groupname="$WL" group="$WLn" replace="true"/>
+                <clear_group group="$WLn"/>
+              </do_if>
+              <set_value name="$WatchBusy" exact="0"/>
+            </do_else>
+          </actions>
+        </cue>
+
+        <cue name="War_built" instantiate="true">
+          <conditions>
+            <event_build_finished group="$WLY"/>
+            <check_value value="(not $Enabled? or $Enabled == 1) and $AtWar? and $AtWar.count gt 0"/>
+          </conditions>
+          <actions>
+            <set_value name="$bt" exact="event.param3"/>
+            <do_if value="$bt and $bt.isshipbuild and not $bt.isrecycleshipbuild and @$bt.buildobject.exists and @$bt.buildobject.trueowner.id and $AtWar.indexof.{$bt.buildobject.trueowner.id} gt 0">
+              <add_to_group groupname="$WL" object="$bt.buildobject"/>
+            </do_if>
+            <remove_value name="$bt"/>
+          </actions>
+        </cue>
+
+        <cue name="War_loss" instantiate="true">
+          <conditions>
+            <event_object_destroyed group="$WL"/>
+            <check_value value="(not $Enabled? or $Enabled == 1) and $Wars? and $Wars.keys.count gt 0"/>
+          </conditions>
+          <actions>
+            <set_value name="$lv" exact="event.object"/>
+            <set_value name="$lvo" exact="if @$lv.trueowner.id then $lv.trueowner else null"/>
+            <set_value name="$lko" exact="if @event.param.trueowner.id then event.param.trueowner else null"/>
+            <do_if value="not @$lv.isdeployable and $lvo and $lko and $lvo != $lko">
+              <run_actions ref="md.ai_influence_galaxynews.Harm_km" result="$lkm">
+                <param name="m" value="event.param2"/>
+              </run_actions>
+              <do_if value="$lkm == 'bullet' or $lkm == 'missile' or $lkm == 'bomb' or $lkm == 'mine' or $lkm == 'area' or $lkm == 'oos' or $lkm == 'collided'">
+                <set_value name="$ia" exact="$Wids.indexof.{$lvo.id}"/>
+                <set_value name="$ib" exact="$Wids.indexof.{$lko.id}"/>
+                <do_if value="$ia gt 0 and $ib gt 0">
+                  <set_value name="$wk" exact="if $ia lt $ib then '$' + $lvo.id + '_' + $lko.id else '$' + $lko.id + '_' + $lvo.id"/>
+                  <do_if value="$Wars.{$wk}?">
+                    <set_value name="$w" exact="$Wars.{$wk}"/>
+                    <set_value name="$wt" exact="0"/>
+                    <set_value name="$cls" exact="'other'"/>
+                    <do_if value="@$lv.isclass.station">
+                      <set_value name="$wt" exact="6"/><set_value name="$cls" exact="'station'"/>
+                    </do_if>
+                    <do_elseif value="@$lv.isclass.ship_xl">
+                      <set_value name="$wt" exact="4"/><set_value name="$cls" exact="'xl'"/>
+                    </do_elseif>
+                    <do_elseif value="@$lv.isclass.ship_l">
+                      <set_value name="$wt" exact="3"/><set_value name="$cls" exact="'l'"/>
+                    </do_elseif>
+                    <do_elseif value="@$lv.isclass.ship_m">
+                      <set_value name="$wt" exact="2"/><set_value name="$cls" exact="'m'"/>
+                    </do_elseif>
+                    <do_elseif value="@$lv.isclass.ship_s">
+                      <set_value name="$wt" exact="1"/><set_value name="$cls" exact="'s'"/>
+                    </do_elseif>
+                    <do_if value="$wt gt 0">
+                      <set_value name="$isMil" exact="if $cls != 'station' and (@$lv.primarypurpose == purpose.fight or @$lv.primarypurpose == purpose.auxiliary) then 1 else 0"/>
+                      <do_if value="$w.$a == $lvo.id">
+                        <set_value name="$w.$sa" exact="$w.$sa + $wt"/>
+                        <do_if value="$cls == 'station'">
+                          <set_value name="$w.$xa" exact="$w.$xa + 1"/>
+                        </do_if>
+                        <do_else>
+                          <do_if value="$isMil == 1"><set_value name="$w.$ma" exact="$w.$ma + 1"/></do_if>
+                          <do_else><set_value name="$w.$ca" exact="$w.$ca + 1"/></do_else>
+                          <do_if value="$cls == 'xl'"><set_value name="$w.$xla" exact="$w.$xla + 1"/></do_if>
+                          <do_elseif value="$cls == 'l'"><set_value name="$w.$la" exact="$w.$la + 1"/></do_elseif>
+                          <do_elseif value="$cls == 'm'"><set_value name="$w.$m2a" exact="$w.$m2a + 1"/></do_elseif>
+                          <do_elseif value="$cls == 's'"><set_value name="$w.$s2a" exact="$w.$s2a + 1"/></do_elseif>
+                        </do_else>
+                      </do_if>
+                      <do_else>
+                        <set_value name="$w.$sb" exact="$w.$sb + $wt"/>
+                        <do_if value="$cls == 'station'">
+                          <set_value name="$w.$xb" exact="$w.$xb + 1"/>
+                        </do_if>
+                        <do_else>
+                          <do_if value="$isMil == 1"><set_value name="$w.$mb" exact="$w.$mb + 1"/></do_if>
+                          <do_else><set_value name="$w.$cb" exact="$w.$cb + 1"/></do_else>
+                          <do_if value="$cls == 'xl'"><set_value name="$w.$xlb" exact="$w.$xlb + 1"/></do_if>
+                          <do_elseif value="$cls == 'l'"><set_value name="$w.$lb" exact="$w.$lb + 1"/></do_elseif>
+                          <do_elseif value="$cls == 'm'"><set_value name="$w.$m2b" exact="$w.$m2b + 1"/></do_elseif>
+                          <do_elseif value="$cls == 's'"><set_value name="$w.$s2b" exact="$w.$s2b + 1"/></do_elseif>
+                        </do_else>
+                      </do_else>
+                      <set_value name="$w.$dirty" exact="1"/>
+                    </do_if>
+                    <remove_value name="$w"/>
+                    <remove_value name="$wt"/>
+                    <remove_value name="$cls"/>
+                    <remove_value name="$isMil"/>
+                  </do_if>
+                  <remove_value name="$wk"/>
+                </do_if>
+                <remove_value name="$ia"/>
+                <remove_value name="$ib"/>
+              </do_if>
+              <remove_value name="$lkm"/>
+            </do_if>
+            <remove_value name="$lv"/>
+            <remove_value name="$lvo"/>
+            <remove_value name="$lko"/>
+          </actions>
+        </cue>
+
+        <cue name="War_flush" instantiate="true" checkinterval="5min" checktime="player.age + 5min + 17s">
+          <conditions>
+            <check_value value="(not $Enabled? or $Enabled == 1) and $Wars? and $Wars.keys.count gt 0"/>
+          </conditions>
+          <actions>
+            <set_value name="$wfNow" exact="(player.age / 1s)i"/>
+            <set_value name="$wfOut" exact="''"/>
+            <set_value name="$wfN" exact="0"/>
+            <do_for_each name="$wfK" in="$Wars.keys.list">
+              <set_value name="$w" exact="$Wars.{$wfK}"/>
+              <do_if value="$w.$dirty? and $w.$dirty == 1">
+                <set_value name="$rec" exact="'op=sync|a=' + $w.$a + '|b=' + $w.$b + '|since=' + $w.$since + '|closed=0|sa=' + $w.$sa + '|ma=' + $w.$ma + '|ca=' + $w.$ca + '|xa=' + $w.$xa + '|xla=' + $w.$xla + '|la=' + $w.$la + '|m2a=' + $w.$m2a + '|s2a=' + $w.$s2a + '|sb=' + $w.$sb + '|mb=' + $w.$mb + '|cb=' + $w.$cb + '|xb=' + $w.$xb + '|xlb=' + $w.$xlb + '|lb=' + $w.$lb + '|m2b=' + $w.$m2b + '|s2b=' + $w.$s2b + '|at=' + $wfNow"/>
+                <set_value name="$wfOut" exact="if $wfOut == '' then $rec else ($wfOut + '^' + $rec)"/>
+                <set_value name="$w.$dirty" exact="0"/>
+                <set_value name="$wfN" exact="$wfN + 1"/>
+              </do_if>
+            </do_for_each>
+            <do_if value="$wfN gt 0">
+              <raise_lua_event name="'AIChat.war_ledger'" param="$wfOut"/>
+              <debug_text text="'AIC WARLEDGER flushed ' + $wfN + ' updated war(s)'" filter="general"/>
+            </do_if>
+            <remove_value name="$wfNow"/>
+            <remove_value name="$wfOut"/>
+            <remove_value name="$wfN"/>
+            <remove_value name="$w"/>
+            <remove_value name="$rec"/>
+          </actions>
+        </cue>
+
+        <cue name="War_watch_bisect_wait">
+          <conditions>
+            <event_cue_signalled/>
+          </conditions>
+          <cues>
+            <cue name="War_watch_bisect_fire" checkinterval="15s">
+              <conditions>
+                <check_value value="not ((@md.ai_influence_chat.Chat_boot.$perfGroups.$census == 1 or @md.ai_influence_chat.Chat_boot.$perfGroups.$listeners == 1) and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+              </conditions>
+              <actions>
+                <reset_cue cue="War_watch_bisect_wait"/>
+                <do_if value="$WarSyncDeferred? and $WarSyncDeferred == 1">
+                  <set_value name="$WarSyncDeferred" exact="0"/>
+                  <signal_cue cue="War_sync_now" check="false"/>
+                </do_if>
+                <do_if value="$WarWatchDeferred? and $WarWatchDeferred == 1">
+                  <set_value name="$WarWatchDeferred" exact="0"/>
+                  <signal_cue cue="War_watch_start" check="false"/>
+                </do_if>
+              </actions>
+            </cue>
+          </cues>
+        </cue>
+        <cue name="War_listeners_bisect" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_perf_listeners'"/>
+          </conditions>
+          <actions>
+            <do_if value="event.param2 == 'detach'">
+              <do_if value="not $WLStash?"><create_group groupname="$WLStash"/></do_if>
+              <do_if value="$WL? and $WL.count gt 0"><add_to_group groupname="$WLStash" group="$WL"/><clear_group group="$WL"/></do_if>
+              <do_if value="not $WLYStash?"><create_group groupname="$WLYStash"/></do_if>
+              <do_if value="$WLY? and $WLY.count gt 0"><add_to_group groupname="$WLYStash" group="$WLY"/><clear_group group="$WLY"/></do_if>
+              <do_if value="War_loss.state != cuestate.cancelled and War_loss.state != cuestate.disabled"><cancel_cue cue="War_loss"/></do_if>
+              <do_if value="War_built.state != cuestate.cancelled and War_built.state != cuestate.disabled"><cancel_cue cue="War_built"/></do_if>
+            </do_if>
+            <do_elseif value="event.param2 == 'restore'">
+              <do_if value="$WLStash? and $WLStash.count gt 0"><do_if value="not $WL?"><create_group groupname="$WL"/></do_if><add_to_group groupname="$WL" group="$WLStash"/><clear_group group="$WLStash"/></do_if>
+              <do_if value="$WLYStash? and $WLYStash.count gt 0"><do_if value="not $WLY?"><create_group groupname="$WLY"/></do_if><add_to_group groupname="$WLY" group="$WLYStash"/><clear_group group="$WLYStash"/></do_if>
+              <do_if value="War_loss.state == cuestate.cancelled"><reset_cue cue="War_loss"/></do_if>
+              <do_if value="War_built.state == cuestate.cancelled"><reset_cue cue="War_built"/></do_if>
+              <do_if value="(not $Enabled? or $Enabled == 1) and $AtWar? and $AtWar.count gt 0 and (not $WL? or $WL.count == 0)">
+                <signal_cue cue="War_watch_start" check="false"/>
+              </do_if>
+            </do_elseif>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

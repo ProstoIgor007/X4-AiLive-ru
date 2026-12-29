@@ -1,0 +1,637 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_harms" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- AiLive #898 SPEC-898 THE GROUNDS LEDGER - the engine side. ui/addons/ai_influence_chat/aic_harms.lua keeps the ledger; this
+       file (1) keeps the wire's outbox honest - the handshake, Lua's acknowledgement (harm_ack: drop what Lua stored), the resync
+       after a /reloadui (harm_resync: raise again what Lua does not hold) - and its 5-minute flush line; and (2) holds the engine
+       LEVERS the spec's slices S2-S4 ship: A shipyards building warships for a realm's war enemy (event_build_finished on every
+       yard and wharf), B raiders' kills (event_object_killed_object on every plunderer and its wing), C the sector 'police'
+       signal confirmed by illegal cargo (and Q2 that police ship's kill of the offender), D a sector newly contested (the
+       contested-state event and the 30-min diff of contestingfactions), and C4b every council station lost.
+       S0 FIRST (spec 10.2): every lever only COUNTS until Lua turns it on (harm_mode, aic_harms.lua A.HARMS.LEVERS, all off), and
+       every 30 min one line says what each lever would have produced, on which pairs, how kills died and whether .value can be
+       read - 'AIC HARMS PROBE 30 min: ...'. tools/harmsprobe_report.py projects those lines into grounds per day; the numbers
+       decide which lever ships next and whether the defaults must be raised first (the S0 ceiling). Nothing here moves money,
+       cargo, relations or ships, and nothing is ever planted.
+       Attribution is by TRUE owner on both sides (raiders fly false colours, order.plunder.xml), only ships and stations count
+       (never components, drones or units), only weapon kills (a recycle, a timeout, a self-destruct is no harm), and an owner change
+       to 'ownerless' is vanilla retiring a station before recycling it - never a capture (factionlogic_economy Remove_Factory).
+       The record itself is sent by md/ai_influence_galaxynews.xml Harm_emit (always loaded): this file can be missing - a new MD
+       file needs a save-reload (slot 8) - and the galaxy's own harms (sectors, strategic stations, capital ships, warship deals)
+       still reach the outbox. -->
+  <cues>
+    <cue name="Harms" namespace="this">
+      <actions>
+        <create_group groupname="$HY"/>
+        <create_group groupname="$HP"/>
+        <create_group groupname="$HPW"/>
+        <create_group groupname="$HS"/>
+        <create_group groupname="$HO"/>
+        <create_group groupname="$HST"/>
+        <set_value name="$Lv" exact="table[$on = 1, $yard = 0, $piracy = 0, $police = 0, $contest = 0, $stations = 0]"/>
+        <set_value name="$Pr" exact="table[$ya = 0, $ya2 = 0, $ya3 = 0, $rb = 0, $rb2 = 0, $pc = 0, $pc2 = 0, $cd = 0, $ve = 0, $vf = 0, $km = table[], $tg = table[]]"/>
+        <set_value name="$Ct" exact="table[]"/>
+        <set_value name="$PolSeen" exact="table[]"/>
+        <set_value name="$PolBy" exact="table[]"/>
+        <set_value name="$Fl" exact="table[$yard = 0, $pir = 0, $pol = 0, $polraw = 0, $con = 0, $sta = 0]"/>
+        <!-- the council realms (the census's own list) and the realms whose job ships plunder (jobs.xml: default order Plunder) -->
+        <set_value name="$Cids" exact="['argon', 'antigone', 'alliance', 'hatikvah', 'teladi', 'ministry', 'paranid', 'holyorder', 'split', 'freesplit', 'fallensplit', 'boron', 'terran', 'pioneers', 'scaleplate', 'buccaneers', 'court', 'yaki', 'kaori', 'loanshark', 'trinity', 'scavenger']"/>
+        <set_value name="$Raiders" exact="['loanshark', 'hatikvah', 'freesplit', 'fallensplit', 'buccaneers', 'scaleplate']"/>
+        <debug_text text="'AIC HARMS listening: levers count only (S0 probe) until Lua turns one on'" filter="general"/>
+      </actions>
+      <cues>
+        <!-- every load: the handshake (Lua logs the three clocks once) and the outbox said -->
+        <cue name="Harm_boot" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_game_loaded/>
+              <event_game_started/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not global.$AIC_Harm?">
+              <set_value name="global.$AIC_Harm" exact="table[$seq = 0, $lo = 1, $f0 = 0, $t0 = player.age, $out = table[], $sent = 0, $unres = 0, $rec = table[], $sk = table[$rec = 0, $km = 0, $pol = 0]]"/>
+            </do_if>
+            <do_if value="not global.$AIC_Harm.$t0?">
+              <set_value name="global.$AIC_Harm.$t0" exact="player.age"/>
+            </do_if>
+            <do_if value="not $Lv?">
+              <set_value name="$Lv" exact="table[$on = 1, $yard = 0, $piracy = 0, $police = 0, $contest = 0, $stations = 0]"/>
+            </do_if>
+            <raise_lua_event name="'AIChat.harm'" param="'seq=0|at=' + (player.age / 1s)i + '|t0=' + (global.$AIC_Harm.$t0 / 1s)i"/>
+            <debug_text text="'AIC HARMS boot v1: outbox ' + global.$AIC_Harm.$out.keys.count + ' record(s), seq ' + global.$AIC_Harm.$seq + ', acknowledged below ' + global.$AIC_Harm.$lo" filter="general"/>
+          </actions>
+        </cue>
+        <!-- Lua: whether grievances are ON ($Lv.$on, missing = 1) and which levers RECORD (#83 / SPEC-905 F19: OFF clears groups & stops scans) -->
+        <cue name="Harm_mode" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'harm_mode'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'harm_mode'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$hm" exact="event.param3"/>
+            <set_value name="$wasOff" exact="if $Lv? and $Lv.$on? and $Lv.$on == 0 then 1 else 0"/>
+            <set_value name="$wasSta" exact="if $Lv? and $Lv.$stations? and $Lv.$stations == 1 then 1 else 0"/>
+            <set_value name="$Lv" exact="table[]"/>
+            <set_value name="$Lv.$on" exact="if not $hm.$on? or $hm.$on == 1 then 1 else 0"/>
+            <set_value name="$Lv.$yard" exact="if $hm.$yard? and $hm.$yard == 1 then 1 else 0"/>
+            <set_value name="$Lv.$piracy" exact="if $hm.$piracy? and $hm.$piracy == 1 then 1 else 0"/>
+            <set_value name="$Lv.$police" exact="if $hm.$police? and $hm.$police == 1 then 1 else 0"/>
+            <set_value name="$Lv.$contest" exact="if $hm.$contest? and $hm.$contest == 1 then 1 else 0"/>
+            <set_value name="$Lv.$stations" exact="if $hm.$stations? and $hm.$stations == 1 then 1 else 0"/>
+            <do_if value="$Lv.$on == 0">
+              <clear_group group="$HY"/>
+              <clear_group group="$HP"/>
+              <clear_group group="$HPW"/>
+              <clear_group group="$HS"/>
+              <clear_group group="$HO"/>
+              <clear_group group="$HST"/>
+              <set_value name="$PolSeen" exact="table[]"/>
+              <set_value name="$PolBy" exact="table[]"/>
+              <debug_text text="'AIC HARMS mode OFF: groups cleared, listeners idle'" filter="general"/>
+            </do_if>
+            <do_else>
+              <do_if value="$Lv.$stations == 0 and $wasSta == 1">
+                <clear_group group="$HST"/>
+              </do_if>
+              <debug_text text="'AIC HARMS levers recording: on=' + $Lv.$on + ' yard=' + $Lv.$yard + ' piracy=' + $Lv.$piracy + ' police=' + $Lv.$police + ' contest=' + $Lv.$contest + ' stations=' + $Lv.$stations + ' (0 = probe count only)'" filter="general"/>
+              <do_if value="$wasOff == 1 or ($wasSta == 0 and $Lv.$stations == 1)">
+                <signal_cue_instantly cue="Harm_refresh"/>
+              </do_if>
+            </do_else>
+          </actions>
+        </cue>
+        <!-- Lua stored everything up to fl: those records leave the outbox (never before Lua's shard save - aic_harms.lua acks after it) -->
+        <cue name="Harm_ack" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'harm_ack'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'harm_ack'"/>
+            </check_any>
+            <check_value value="global.$AIC_Harm?"/>
+          </conditions>
+          <actions>
+            <set_value name="$fl" exact="if event.param3.$fl? then event.param3.$fl else 0"/>
+            <do_while value="global.$AIC_Harm.$lo le $fl and global.$AIC_Harm.$lo le global.$AIC_Harm.$seq">
+              <remove_value name="global.$AIC_Harm.$out.{'$' + global.$AIC_Harm.$lo}"/>
+              <set_value name="global.$AIC_Harm.$lo" operation="add"/>
+            </do_while>
+          </actions>
+        </cue>
+        <!-- after Lua read its index (a load, a /reloadui): every outbox record after fl is raised again -->
+        <cue name="Harm_resync" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'harm_resync'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'harm_resync'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not global.$AIC_Harm?">
+              <set_value name="global.$AIC_Harm" exact="table[$seq = 0, $lo = 1, $f0 = 0, $t0 = player.age, $out = table[], $sent = 0, $unres = 0, $rec = table[], $sk = table[$rec = 0, $km = 0, $pol = 0]]"/>
+            </do_if>
+            <do_if value="not global.$AIC_Harm.$t0?">
+              <set_value name="global.$AIC_Harm.$t0" exact="player.age"/>
+            </do_if>
+            <raise_lua_event name="'AIChat.harm'" param="'seq=0|at=' + (player.age / 1s)i + '|t0=' + (global.$AIC_Harm.$t0 / 1s)i"/>
+            <debug_text text="'AIC HARMS handshake: outbox ' + global.$AIC_Harm.$out.keys.count + ' record(s), seq ' + global.$AIC_Harm.$seq + ', acknowledged below ' + global.$AIC_Harm.$lo + ', the outbox began ' + ((player.age - global.$AIC_Harm.$t0) / 1h)i + ' h ago'" filter="general"/>
+            <set_value name="$fl" exact="if event.param3.$fl? then event.param3.$fl else 0"/>
+            <do_while value="global.$AIC_Harm.$lo le $fl and global.$AIC_Harm.$lo le global.$AIC_Harm.$seq">
+              <remove_value name="global.$AIC_Harm.$out.{'$' + global.$AIC_Harm.$lo}"/>
+              <set_value name="global.$AIC_Harm.$lo" operation="add"/>
+            </do_while>
+            <set_value name="$rn" exact="0"/>
+            <set_value name="$rs" exact="global.$AIC_Harm.$lo"/>
+            <do_while value="$rs le global.$AIC_Harm.$seq">
+              <do_if value="global.$AIC_Harm.$out.{'$' + $rs}?">
+                <raise_lua_event name="'AIChat.harm'" param="'seq=' + $rs + '|at=' + (player.age / 1s)i + '|lo=' + global.$AIC_Harm.$lo + '|t0=' + (global.$AIC_Harm.$t0 / 1s)i + '|' + global.$AIC_Harm.$out.{'$' + $rs}"/>
+                <set_value name="$rn" operation="add"/>
+              </do_if>
+              <set_value name="$rs" operation="add"/>
+            </do_while>
+            <debug_text text="'AIC HARMS resync after seq ' + $fl + ': ' + $rn + ' record(s) raised again'" filter="general"/>
+          </actions>
+        </cue>
+        <!-- every 5 min, also at zero: what was sent, what each lever recorded, what was dropped, what the outbox holds -->
+        <cue name="Harm_flush" instantiate="true" checkinterval="5min" checktime="player.age + 5min">
+          <conditions>
+            <check_value value="global.$AIC_Harm?"/>
+          </conditions>
+          <actions>
+            <set_value name="$fa" exact="global.$AIC_Harm.$f0 + 1"/>
+            <set_value name="$fb" exact="global.$AIC_Harm.$seq"/>
+            <debug_text text="'AIC HARMS flush seq=' + $fa + '-' + $fb + ': ' + ($fb - $fa + 1) + ' record(s) [yard ' + $Fl.$yard + ', piracy ' + $Fl.$pir + ', police ' + $Fl.$pol + ' (raw ' + $Fl.$polraw + '), contest ' + $Fl.$con + ', stations ' + $Fl.$sta + '], dropped ' + global.$AIC_Harm.$unres + ' unresolved, outbox ' + global.$AIC_Harm.$out.keys.count + (if global.$AIC_Harm.$fullN? and global.$AIC_Harm.$fullN gt 0 then ' - [=ERROR=] AIC HARMS OUTBOX FULL: ' + global.$AIC_Harm.$fullN + ' more dropped since its last line' else '')" filter="general"/>
+            <raise_lua_event name="'AIChat.harm_flush'" param="'skip=' + (global.$AIC_Harm.$sk.$rec + global.$AIC_Harm.$sk.$km + global.$AIC_Harm.$sk.$pol) + '|rec=' + global.$AIC_Harm.$sk.$rec + '|km=' + global.$AIC_Harm.$sk.$km + '|pol=' + global.$AIC_Harm.$sk.$pol"/>
+            <set_value name="global.$AIC_Harm.$f0" exact="$fb"/>
+            <set_value name="$Fl" exact="table[$yard = 0, $pir = 0, $pol = 0, $polraw = 0, $con = 0, $sta = 0]"/>
+          </actions>
+        </cue>
+        <!-- every 30 min: the groups (yards and wharfs, the player's too; plunderers and their wings; every sector; council stations
+             when that lever records) and the contested sectors' diff (a second realm joining a contest fires no event) -->
+        <cue name="Harm_refresh_tick" instantiate="true" checkinterval="30min" checktime="player.age + 199s">
+          <conditions>
+            <check_value value="not $Lv? or not $Lv.$on? or $Lv.$on == 1"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$galaxy_scan == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$listeners == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <signal_cue_instantly cue="Harm_refresh"/>
+          </actions>
+        </cue>
+        <cue name="Harm_refresh" instantiate="true">
+          <conditions>
+            <event_cue_signalled/>
+            <check_value value="not $Lv? or not $Lv.$on? or $Lv.$on == 1"/>
+          </conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfCounts.$Harm_refresh" exact="(if md.ai_influence_chat.Chat_boot.$perfCounts.$Harm_refresh? then md.ai_influence_chat.Chat_boot.$perfCounts.$Harm_refresh else 0) + 1"/>
+            </do_if>
+            <find_station name="$hrY" space="player.galaxy" shipyard="true" checkoperational="true" multiple="true"/>
+            <find_station name="$hrW" space="player.galaxy" wharf="true" checkoperational="true" multiple="true"/>
+            <clear_group group="$HY"/>
+            <do_for_each name="$hrL" in="[$hrY, $hrW]">
+              <do_for_each name="$hr" in="$hrL">
+                <add_to_group groupname="$HY" object="$hr"/>
+              </do_for_each>
+            </do_for_each>
+            <clear_group group="$HP"/>
+            <clear_group group="$HPW"/>
+            <do_for_each name="$hrF" in="$Raiders">
+              <do_if value="faction.{$hrF}? and faction.{$hrF}.isactive">
+                <find_ship_by_true_owner name="$hrS" faction="faction.{$hrF}" space="player.galaxy" class="[class.ship_s, class.ship_m, class.ship_l, class.ship_xl]" checkoperational="true" masstraffic="false" multiple="true"/>
+                <do_for_each name="$hs" in="$hrS">
+                  <do_if value="@$hs.defaultorder.id == 'Plunder'">
+                    <add_to_group groupname="$HP" object="$hs"/>
+                    <do_for_each name="$hw" in="$hs.subordinates">
+                      <do_if value="not @$hw.isunit">
+                        <add_to_group groupname="$HPW" object="$hw"/>
+                      </do_if>
+                    </do_for_each>
+                  </do_if>
+                </do_for_each>
+              </do_if>
+            </do_for_each>
+            <find_sector name="$hrSec" space="player.galaxy" multiple="true"/>
+            <clear_group group="$HS"/>
+            <do_for_each name="$hz" in="$hrSec">
+              <add_to_group groupname="$HS" object="$hz"/>
+            </do_for_each>
+            <do_if value="$Lv? and $Lv.$stations == 1">
+              <clear_group group="$HST"/>
+              <do_for_each name="$hrF" in="$Cids">
+                <do_if value="faction.{$hrF}? and faction.{$hrF}.isactive">
+                  <find_station name="$hrT" space="player.galaxy" owner="faction.{$hrF}" checkoperational="true" multiple="true"/>
+                  <do_for_each name="$ht" in="$hrT">
+                    <add_to_group groupname="$HST" object="$ht"/>
+                  </do_for_each>
+                </do_if>
+              </do_for_each>
+            </do_if>
+            <do_for_each name="$cs" in="$HS">
+              <do_if value="$cs.iscontested or $Ct.{'$' + $cs.macro.id}?">
+                <include_actions ref="Harm_contest_diff"/>
+              </do_if>
+            </do_for_each>
+            <debug_text text="'AIC HARMS watching ' + $HY.count + ' yard(s)/wharf(s), ' + $HP.count + ' plunderer(s) and ' + $HPW.count + ' wing ship(s), ' + $HS.count + ' sector(s), ' + $HST.count + ' council station(s)'" filter="general"/>
+          </actions>
+        </cue>
+        <!-- a plunderer that starts its job between refreshes joins at once -->
+        <cue name="Harm_jobship" instantiate="true">
+          <conditions>
+            <event_job_ship_activated/>
+            <check_value value="(not $Lv? or not $Lv.$on? or $Lv.$on == 1) and event.param and @event.param.trueowner and $Raiders.indexof.{event.param.trueowner.id} gt 0 and @event.param.defaultorder.id == 'Plunder'"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <add_to_group groupname="$HP" object="event.param"/>
+          </actions>
+        </cue>
+        <!-- LEVER A: a yard of one realm finished a WARSHIP (primary purpose fight) for another; the yard's owner does not pick the
+             buyer (vanilla job_helper picks the yard by free build processors; AI-to-AI builds cost 0) -->
+        <cue name="Harm_yard" instantiate="true">
+          <conditions>
+            <event_build_finished group="$HY"/>
+            <check_value value="not $Lv? or not $Lv.$on? or $Lv.$on == 1"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <set_value name="$bt" exact="event.param3"/>
+            <do_if value="$bt and $bt.isshipbuild and not $bt.isrecycleshipbuild and @$bt.buildobject.exists and $bt.faction and @$bt.object.trueowner and $bt.faction != $bt.object.trueowner and @$bt.buildobject.primarypurpose == purpose.fight">
+              <set_value name="$yb" exact="$bt.faction"/>
+              <set_value name="$yy" exact="$bt.object.trueowner"/>
+              <set_value name="$Pr.$ya" exact="$Pr.$ya + 1"/>
+              <set_value name="$yE" exact="0"/>
+              <set_value name="$yO" exact="0"/>
+              <do_for_each name="$yc" in="$Cids">
+                <do_if value="faction.{$yc}? and faction.{$yc} != $yb and faction.{$yc} != $yy and faction.{$yc}.relationto.{$yb} le -0.1">
+                  <set_value name="$yE" exact="1"/>
+                  <do_if value="not faction.{$yc}.isrelationlocked and not $yy.isrelationlocked and faction.{$yc}.relationto.{$yy} gt -0.1 and faction.{$yc}.relationto.{$yy} lt 0.5">
+                    <set_value name="$yO" exact="1"/>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+              <set_value name="$Pr.$ya2" exact="$Pr.$ya2 + $yE"/>
+              <set_value name="$Pr.$ya3" exact="$Pr.$ya3 + $yO"/>
+              <do_if value="$yO == 1">
+                <set_value name="$Pr.$tg.{'$' + $yy.id}" exact="(if $Pr.$tg.{'$' + $yy.id}? then $Pr.$tg.{'$' + $yy.id} else 0) + 1"/>
+              </do_if>
+              <do_if value="$Lv? and $Lv.$yard == 1 and $yE == 1">
+                <set_value name="$Fl.$yard" exact="$Fl.$yard + 1"/>
+                <run_actions ref="md.ai_influence_galaxynews.Harm_emit">
+                  <param name="k" value="'yard_built'"/>
+                  <param name="by" value="$yy.id"/>
+                  <param name="on" value="$yb.id"/>
+                  <param name="val" value="if @$bt.buildobject.value then ($bt.buildobject.value / 1Cr)i else 0"/>
+                  <param name="b" value="if $bt.buildobject.isclass.ship_l or $bt.buildobject.isclass.ship_xl then 1 else 0"/>
+                  <param name="wm" value="if @$bt.object.sector then $bt.object.sector.macro.id else ''"/>
+                  <param name="wn" value="if @$bt.object.sector then $bt.object.sector.knownname else ''"/>
+                  <param name="dk" value="'yb:' + $bt.buildobject.idcode"/>
+                  <param name="vs" value="1"/>
+                  <param name="src" value="'md:yard'"/>
+                  <param name="xn" value="$bt.buildobject.knownname"/>
+                </run_actions>
+              </do_if>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- LEVER B: a plunderer (or its wing) destroyed a ship or a station - weapon kills only, true owners on both sides -->
+        <cue name="Harm_pirate" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_object_killed_object group="$HP"/>
+              <event_object_killed_object group="$HPW"/>
+            </check_any>
+            <check_value value="not $Lv? or not $Lv.$on? or $Lv.$on == 1"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <set_value name="$pk" exact="event.object"/>
+            <set_value name="$pv" exact="event.param"/>
+            <run_actions ref="md.ai_influence_galaxynews.Harm_km" result="$pkm">
+              <param name="m" value="event.param2"/>
+            </run_actions>
+            <set_value name="$Pr.$km.{'$' + $pkm}" exact="(if $Pr.$km.{'$' + $pkm}? then $Pr.$km.{'$' + $pkm} else 0) + 1"/>
+            <do_if value="$pv and (@$pv.isclass.station or (@$pv.isclass.ship and not @$pv.isclass.ship_xs and not @$pv.isunit)) and @$pk.trueowner and @$pv.trueowner and $pk.trueowner != $pv.trueowner">
+              <set_value name="$pw" exact="$pkm == 'bullet' or $pkm == 'missile' or $pkm == 'bomb' or $pkm == 'mine' or $pkm == 'area' or $pkm == 'oos'"/>
+              <set_value name="$Pr.$vf" exact="$Pr.$vf + 1"/>
+              <do_if value="@$pv.value">
+                <set_value name="$Pr.$ve" exact="$Pr.$ve + 1"/>
+              </do_if>
+              <do_if value="not $pw">
+                <set_value name="global.$AIC_Harm.$sk.$km" exact="global.$AIC_Harm.$sk.$km + 1"/>
+              </do_if>
+              <do_else>
+                <set_value name="$Pr.$rb" exact="$Pr.$rb + 1"/>
+                <set_value name="$pvF" exact="$pv.trueowner"/>
+                <set_value name="$pkF" exact="$pk.trueowner"/>
+                <do_if value="$Cids.indexof.{$pvF.id} gt 0 and not $pvF.isrelationlocked and not $pkF.isrelationlocked and $pvF.relationto.{$pkF} gt -0.1 and $pvF.relationto.{$pkF} lt 0.5">
+                  <set_value name="$Pr.$rb2" exact="$Pr.$rb2 + 1"/>
+                  <set_value name="$Pr.$tg.{'$' + $pkF.id}" exact="(if $Pr.$tg.{'$' + $pkF.id}? then $Pr.$tg.{'$' + $pkF.id} else 0) + 1"/>
+                </do_if>
+                <do_if value="$Lv? and $Lv.$piracy == 1">
+                  <set_value name="$Fl.$pir" exact="$Fl.$pir + 1"/>
+                  <find_station name="$pvSt" space="$pv.sector" owner="$pvF" multiple="false"/>
+                  <run_actions ref="md.ai_influence_galaxynews.Harm_emit">
+                    <param name="k" value="'piracy_kill'"/>
+                    <param name="by" value="$pkF.id"/>
+                    <param name="on" value="$pvF.id"/>
+                    <param name="val" value="if @$pv.value then ($pv.value / 1Cr)i else 0"/>
+                    <param name="b" value="if $pv.isclass.station or $pv.isclass.ship_l or $pv.isclass.ship_xl then 1 else 0"/>
+                    <param name="r" value="$pvF.relationto.{$pkF}"/>
+                    <param name="wm" value="if @$pv.sector then $pv.sector.macro.id else ''"/>
+                    <param name="wn" value="if @$pv.sector then $pv.sector.knownname else ''"/>
+                    <param name="dk" value="(if @$pv.idcode then $pv.idcode else 'x') + ':x'"/>
+                    <param name="vs" value="if $pvSt then 1 else 0"/>
+                    <param name="km" value="$pkm"/>
+                    <param name="src" value="'md:pirate'"/>
+                    <param name="xn" value="if @$pv.knownname then $pv.knownname else ''"/>
+                  </run_actions>
+                </do_if>
+              </do_else>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- LEVER C: the sector 'police' signal (param2 the offender, param3 the police ship) is raised for EVERY attack reason and
+             re-raised by the police that hear it - only an offender carrying cargo illegal to the police's TRUE owner is a smuggler
+             caught, once per offender and police realm per 10 min; a player-owned offender is aic_inspect's (and the
+             notifications.xml variant with the victim in param3 starts with the player) -->
+        <cue name="Harm_police" instantiate="true">
+          <conditions>
+            <event_object_signalled group="$HS" param="'police'"/>
+            <check_value value="not $Lv? or not $Lv.$on? or $Lv.$on == 1"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <set_value name="$Pr.$pc" exact="$Pr.$pc + 1"/>
+            <set_value name="$Fl.$polraw" exact="$Fl.$polraw + 1"/>
+            <set_value name="$po" exact="event.param2"/>
+            <set_value name="$pp" exact="event.param3"/>
+            <do_if value="@$po.exists and @$pp.exists and @$po.trueowner and @$pp.trueowner and $po.trueowner != faction.player and $po.trueowner != $pp.trueowner and @$pp.isclass.ship and (@$po.isclass.ship and not @$po.isunit)">
+              <do_if value="@$po.cargo.illegalto.{$pp.trueowner}">
+                <set_value name="$pkey" exact="'$' + $po.idcode + '_' + $pp.trueowner.id"/>
+                <do_if value="not $PolSeen.{$pkey}? or player.age - $PolSeen.{$pkey} ge 10min">
+                  <set_value name="$PolSeen.{$pkey}" exact="player.age"/>
+                  <set_value name="$Pr.$pc2" exact="$Pr.$pc2 + 1"/>
+                  <set_value name="$Pr.$tg.{'$' + $po.trueowner.id}" exact="(if $Pr.$tg.{'$' + $po.trueowner.id}? then $Pr.$tg.{'$' + $po.trueowner.id} else 0) + 1"/>
+                  <do_if value="$Lv? and $Lv.$police == 1">
+                    <set_value name="$Fl.$pol" exact="$Fl.$pol + 1"/>
+                    <add_to_group groupname="$HO" object="$po"/>
+                    <set_value name="$PolBy.{'$' + $po.idcode}" exact="table[$f = $pp.trueowner, $t = player.age, $o = $po]"/>
+                    <run_actions ref="md.ai_influence_galaxynews.Harm_emit">
+                      <param name="k" value="'smuggling'"/>
+                      <param name="by" value="$po.trueowner.id"/>
+                      <param name="on" value="$pp.trueowner.id"/>
+                      <param name="r" value="$pp.trueowner.relationto.{$po.trueowner}"/>
+                      <param name="wm" value="if @$po.sector then $po.sector.macro.id else ''"/>
+                      <param name="wn" value="if @$po.sector then $po.sector.knownname else ''"/>
+                      <param name="dk" value="'pol:' + $po.idcode + ':' + $pp.trueowner.id + ':' + (player.age / 600s)i"/>
+                      <param name="vs" value="1"/>
+                      <param name="src" value="'md:police'"/>
+                      <param name="xn" value="if @$po.knownname then $po.knownname else ''"/>
+                    </run_actions>
+                  </do_if>
+                </do_if>
+              </do_if>
+              <do_else>
+                <set_value name="global.$AIC_Harm.$sk.$pol" exact="global.$AIC_Harm.$sk.$pol + 1"/>
+              </do_else>
+            </do_if>
+          </actions>
+        </cue>
+        <!-- Q2: the confirmed offender destroyed by that police realm within 10 min (lawful: grounds only with BOTH WAYS) -->
+        <cue name="Harm_policekill" instantiate="true">
+          <conditions>
+            <event_object_destroyed group="$HO"/>
+            <check_value value="not $Lv? or not $Lv.$on? or $Lv.$on == 1"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <set_value name="$qv" exact="event.object"/>
+            <set_value name="$qk" exact="'$' + (if @$qv.idcode then $qv.idcode else 'x')"/>
+            <do_if value="$PolBy.{$qk}? and event.param and @event.param.trueowner and event.param.trueowner == $PolBy.{$qk}.$f and player.age - $PolBy.{$qk}.$t le 10min and @$qv.trueowner">
+              <run_actions ref="md.ai_influence_galaxynews.Harm_km" result="$qkm">
+                <param name="m" value="event.param2"/>
+              </run_actions>
+              <do_if value="$qkm == 'bullet' or $qkm == 'missile' or $qkm == 'bomb' or $qkm == 'mine' or $qkm == 'area' or $qkm == 'oos'">
+                <run_actions ref="md.ai_influence_galaxynews.Harm_emit">
+                  <param name="k" value="'police_kill'"/>
+                  <param name="by" value="event.param.trueowner.id"/>
+                  <param name="on" value="$qv.trueowner.id"/>
+                  <param name="val" value="if @$qv.value then ($qv.value / 1Cr)i else 0"/>
+                  <param name="b" value="if $qv.isclass.ship_l or $qv.isclass.ship_xl then 1 else 0"/>
+                  <param name="wm" value="if @$qv.sector then $qv.sector.macro.id else ''"/>
+                  <param name="wn" value="if @$qv.sector then $qv.sector.knownname else ''"/>
+                  <param name="dk" value="(if @$qv.idcode then $qv.idcode else 'x') + ':x'"/>
+                  <param name="km" value="$qkm"/>
+                  <param name="src" value="'md:policekill'"/>
+                  <param name="xn" value="if @$qv.knownname then $qv.knownname else ''"/>
+                </run_actions>
+              </do_if>
+            </do_if>
+            <remove_value name="$PolBy.{$qk}"/>
+          </actions>
+        </cue>
+        <!-- LEVER D: a sector of ours newly contested (and, in the 30-min refresh, a second realm joining a contest) -->
+        <cue name="Harm_contest" instantiate="true">
+          <conditions>
+            <event_object_changed_contested_state group="$HS" contested="true"/>
+            <check_value value="not $Lv? or not $Lv.$on? or $Lv.$on == 1"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <set_value name="$cs" exact="event.object"/>
+            <include_actions ref="Harm_contest_diff"/>
+          </actions>
+        </cue>
+        <!-- C4b (S4): any council station destroyed or captured - the same filters as SS_lost -->
+        <cue name="Harm_stations" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_object_destroyed group="$HST"/>
+              <event_object_changed_owner group="$HST"/>
+            </check_any>
+            <check_value value="$Lv? and (not $Lv.$on? or $Lv.$on == 1) and $Lv.$stations == 1"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <set_value name="$so" exact="event.object"/>
+            <set_value name="$sCap" exact="event.name == 'event_object_changed_owner'"/>
+            <do_if value="$sCap and event.param == faction.ownerless">
+              <do_if value="@$so.sector">
+                <set_value name="global.$AIC_Harm.$rec.{'$' + $so.sector.macro.id}" exact="player.age"/>
+              </do_if>
+              <set_value name="global.$AIC_Harm.$sk.$rec" exact="global.$AIC_Harm.$sk.$rec + 1"/>
+              <debug_text text="'AIC HARM SKIP ' + (if @$so.knownname then $so.knownname else '?') + ' method=ownerless (its holder retired it)'" filter="general"/>
+            </do_if>
+            <do_else>
+              <set_value name="$sBy" exact="if $sCap then event.param else (if event.param and @event.param.trueowner then event.param.trueowner else null)"/>
+              <set_value name="$skm" exact="'owner'"/>
+              <do_if value="not $sCap">
+                <run_actions ref="md.ai_influence_galaxynews.Harm_km" result="$skm">
+                  <param name="m" value="event.param2"/>
+                </run_actions>
+              </do_if>
+              <do_if value="$sCap or $skm == 'bullet' or $skm == 'missile' or $skm == 'bomb' or $skm == 'mine' or $skm == 'area' or $skm == 'oos'">
+                <set_value name="$Fl.$sta" exact="$Fl.$sta + 1"/>
+                <run_actions ref="md.ai_influence_galaxynews.Harm_emit">
+                  <param name="k" value="'station_lost'"/>
+                  <param name="by" value="if $sBy then $sBy.id else ''"/>
+                  <param name="on" value="if $sCap then (if event.param2 then event.param2.id else '') else (if @$so.trueowner then $so.trueowner.id else '')"/>
+                  <param name="cap" value="if $sCap then 1 else 0"/>
+                  <param name="val" value="if @$so.value then ($so.value / 1Cr)i else 0"/>
+                  <param name="wm" value="if @$so.sector then $so.sector.macro.id else ''"/>
+                  <param name="wn" value="if @$so.sector then $so.sector.knownname else ''"/>
+                  <param name="dk" value="(if @$so.idcode then $so.idcode else 'x') + (if $sCap then ':o' else ':x')"/>
+                  <param name="vs" value="1"/>
+                  <param name="km" value="$skm"/>
+                  <param name="src" value="'md:stations'"/>
+                  <param name="xn" value="if @$so.knownname then $so.knownname else ''"/>
+                </run_actions>
+              </do_if>
+              <do_else>
+                <set_value name="global.$AIC_Harm.$sk.$km" exact="global.$AIC_Harm.$sk.$km + 1"/>
+                <debug_text text="'AIC HARM SKIP ' + (if @$so.idcode then $so.idcode else '?') + ' method=' + $skm" filter="general"/>
+              </do_else>
+            </do_else>
+          </actions>
+        </cue>
+        <!-- rule 4.9: an owner change to 'ownerless' anywhere is vanilla retiring a station before recycling it; the sector is
+             marked so a flip that follows within 6 h is no loss (On_sector_flip reads the mark) -->
+        <cue name="Harm_recycle" instantiate="true">
+          <conditions>
+            <event_contained_object_changed_true_owner space="player.galaxy" owner="faction.ownerless"/>
+            <check_value value="event.param and @event.param.isclass.station and @event.param.sector"/>
+            <check_value value="not (@md.ai_influence_chat.Chat_boot.$perfGroups.$fronts == 1 and md.ai_influence_chat.Chat_boot.$perfGroupUntil? and player.age lt md.ai_influence_chat.Chat_boot.$perfGroupUntil)"/>
+          </conditions>
+          <actions>
+            <do_if value="not global.$AIC_Harm?">
+              <set_value name="global.$AIC_Harm" exact="table[$seq = 0, $lo = 1, $f0 = 0, $t0 = player.age, $out = table[], $sent = 0, $unres = 0, $rec = table[], $sk = table[$rec = 0, $km = 0, $pol = 0]]"/>
+            </do_if>
+            <set_value name="global.$AIC_Harm.$rec.{'$' + event.param.sector.macro.id}" exact="player.age"/>
+            <set_value name="global.$AIC_Harm.$sk.$rec" exact="global.$AIC_Harm.$sk.$rec + 1"/>
+            <debug_text text="'AIC HARM SKIP ' + (if @event.param.knownname then event.param.knownname else '?') + ' in ' + event.param.sector.knownname + ': set ownerless (its holder retired it) - no harm, no sector loss for 6 h'" filter="general"/>
+          </actions>
+        </cue>
+        <!-- S0: every 30 min, also at zero, what the levers counted - the numbers that decide S2/S3 and the defaults -->
+        <cue name="Harm_probe" instantiate="true" checkinterval="30min" checktime="player.age + 30min">
+          <conditions>
+            <check_value value="not $Lv? or not $Lv.$on? or $Lv.$on == 1"/>
+          </conditions>
+          <actions>
+            <set_value name="$pkl" exact="''"/>
+            <do_for_each name="$pkk" valuename="$pkv" in="$Pr.$km">
+              <set_value name="$pkl" exact="$pkl + (if $pkl != '' then ',' else '') + $pkk + ':' + $pkv"/>
+            </do_for_each>
+            <set_value name="$ptl" exact="''"/>
+            <do_if value="$Pr.$tg?">
+              <do_for_each name="$ptk" valuename="$ptv" in="$Pr.$tg">
+                <set_value name="$ptl" exact="$ptl + (if $ptl != '' then ',' else '') + $ptk + ':' + $ptv"/>
+              </do_for_each>
+            </do_if>
+            <!-- #898 fix pass (engine #7): an offender seen more than 10 min ago is forgotten, and the confirmed-offender group keeps
+                 only the ones still inside their 10 min -->
+            <do_for_each name="$psk" in="$PolSeen.keys.list">
+              <do_if value="player.age - $PolSeen.{$psk} gt 10min">
+                <remove_value name="$PolSeen.{$psk}"/>
+              </do_if>
+            </do_for_each>
+            <clear_group group="$HO"/>
+            <do_for_each name="$pbk" in="$PolBy.keys.list">
+              <do_if value="player.age - $PolBy.{$pbk}.$t gt 10min or not @$PolBy.{$pbk}.$o.exists">
+                <remove_value name="$PolBy.{$pbk}"/>
+              </do_if>
+              <do_else>
+                <add_to_group groupname="$HO" object="$PolBy.{$pbk}.$o"/>
+              </do_else>
+            </do_for_each>
+            <debug_text text="'AIC HARMS PROBE 30 min: yard ' + $Pr.$ya + ' (' + $Pr.$ya2 + ' for an enemy of a council realm, ' + $Pr.$ya3 + ' on open pairs), raids ' + $Pr.$rb + ' (' + $Pr.$rb2 + ' on open pairs), police raw ' + $Pr.$pc + ' confirmed ' + $Pr.$pc2 + ', contest ' + $Pr.$cd + '; value readable ' + $Pr.$ve + '/' + $Pr.$vf + '; methods ' + (if $pkl != '' then $pkl else 'none') + '; targets ' + (if $ptl != '' then $ptl else 'none') + '; watching ' + $HY.count + ' yards, ' + ($HP.count + $HPW.count) + ' raiders, ' + $HS.count + ' sectors'" filter="general"/>
+            <set_value name="$Pr" exact="table[$ya = 0, $ya2 = 0, $ya3 = 0, $rb = 0, $rb2 = 0, $pc = 0, $pc2 = 0, $cd = 0, $ve = 0, $vf = 0, $km = table[], $tg = table[]]"/>
+          </actions>
+        </cue>
+        <cue name="Harms_listeners_bisect" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_perf_listeners'"/>
+          </conditions>
+          <actions>
+            <do_if value="event.param2 == 'detach'">
+              <do_if value="not $HYStash?"><create_group groupname="$HYStash"/></do_if>
+              <do_if value="$HY? and $HY.count gt 0"><add_to_group groupname="$HYStash" group="$HY"/><clear_group group="$HY"/></do_if>
+              <do_if value="not $HPStash?"><create_group groupname="$HPStash"/></do_if>
+              <do_if value="$HP? and $HP.count gt 0"><add_to_group groupname="$HPStash" group="$HP"/><clear_group group="$HP"/></do_if>
+              <do_if value="not $HPWStash?"><create_group groupname="$HPWStash"/></do_if>
+              <do_if value="$HPW? and $HPW.count gt 0"><add_to_group groupname="$HPWStash" group="$HPW"/><clear_group group="$HPW"/></do_if>
+              <do_if value="not $HSStash?"><create_group groupname="$HSStash"/></do_if>
+              <do_if value="$HS? and $HS.count gt 0"><add_to_group groupname="$HSStash" group="$HS"/><clear_group group="$HS"/></do_if>
+              <do_if value="not $HOStash?"><create_group groupname="$HOStash"/></do_if>
+              <do_if value="$HO? and $HO.count gt 0"><add_to_group groupname="$HOStash" group="$HO"/><clear_group group="$HO"/></do_if>
+              <do_if value="not $HSTStash?"><create_group groupname="$HSTStash"/></do_if>
+              <do_if value="$HST? and $HST.count gt 0"><add_to_group groupname="$HSTStash" group="$HST"/><clear_group group="$HST"/></do_if>
+              <do_if value="Harm_jobship.state != cuestate.cancelled and Harm_jobship.state != cuestate.disabled"><cancel_cue cue="Harm_jobship"/></do_if>
+              <do_if value="Harm_yard.state != cuestate.cancelled and Harm_yard.state != cuestate.disabled"><cancel_cue cue="Harm_yard"/></do_if>
+              <do_if value="Harm_pirate.state != cuestate.cancelled and Harm_pirate.state != cuestate.disabled"><cancel_cue cue="Harm_pirate"/></do_if>
+              <do_if value="Harm_police.state != cuestate.cancelled and Harm_police.state != cuestate.disabled"><cancel_cue cue="Harm_police"/></do_if>
+              <do_if value="Harm_policekill.state != cuestate.cancelled and Harm_policekill.state != cuestate.disabled"><cancel_cue cue="Harm_policekill"/></do_if>
+              <do_if value="Harm_contest.state != cuestate.cancelled and Harm_contest.state != cuestate.disabled"><cancel_cue cue="Harm_contest"/></do_if>
+              <do_if value="Harm_stations.state != cuestate.cancelled and Harm_stations.state != cuestate.disabled"><cancel_cue cue="Harm_stations"/></do_if>
+              <do_if value="Harm_recycle.state != cuestate.cancelled and Harm_recycle.state != cuestate.disabled"><cancel_cue cue="Harm_recycle"/></do_if>
+            </do_if>
+            <do_elseif value="event.param2 == 'restore'">
+              <do_if value="$HYStash? and $HYStash.count gt 0"><do_if value="not $HY?"><create_group groupname="$HY"/></do_if><add_to_group groupname="$HY" group="$HYStash"/><clear_group group="$HYStash"/></do_if>
+              <do_if value="$HPStash? and $HPStash.count gt 0"><do_if value="not $HP?"><create_group groupname="$HP"/></do_if><add_to_group groupname="$HP" group="$HPStash"/><clear_group group="$HPStash"/></do_if>
+              <do_if value="$HPWStash? and $HPWStash.count gt 0"><do_if value="not $HPW?"><create_group groupname="$HPW"/></do_if><add_to_group groupname="$HPW" group="$HPWStash"/><clear_group group="$HPWStash"/></do_if>
+              <do_if value="$HSStash? and $HSStash.count gt 0"><do_if value="not $HS?"><create_group groupname="$HS"/></do_if><add_to_group groupname="$HS" group="$HSStash"/><clear_group group="$HSStash"/></do_if>
+              <do_if value="$HOStash? and $HOStash.count gt 0"><do_if value="not $HO?"><create_group groupname="$HO"/></do_if><add_to_group groupname="$HO" group="$HOStash"/><clear_group group="$HOStash"/></do_if>
+              <do_if value="$HSTStash? and $HSTStash.count gt 0"><do_if value="not $HST?"><create_group groupname="$HST"/></do_if><add_to_group groupname="$HST" group="$HSTStash"/><clear_group group="$HSTStash"/></do_if>
+              <do_if value="Harm_jobship.state == cuestate.cancelled"><reset_cue cue="Harm_jobship"/></do_if>
+              <do_if value="Harm_yard.state == cuestate.cancelled"><reset_cue cue="Harm_yard"/></do_if>
+              <do_if value="Harm_pirate.state == cuestate.cancelled"><reset_cue cue="Harm_pirate"/></do_if>
+              <do_if value="Harm_police.state == cuestate.cancelled"><reset_cue cue="Harm_police"/></do_if>
+              <do_if value="Harm_policekill.state == cuestate.cancelled"><reset_cue cue="Harm_policekill"/></do_if>
+              <do_if value="Harm_contest.state == cuestate.cancelled"><reset_cue cue="Harm_contest"/></do_if>
+              <do_if value="Harm_stations.state == cuestate.cancelled"><reset_cue cue="Harm_stations"/></do_if>
+              <do_if value="Harm_recycle.state == cuestate.cancelled"><reset_cue cue="Harm_recycle"/></do_if>
+            </do_elseif>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+    <!-- the contesting realms of sector $cs against what was last seen: each NEW one is a dated change (probe count; a record when
+         the lever records); the owner never contests its own sector -->
+    <library name="Harm_contest_diff">
+      <actions>
+        <set_value name="$cdk" exact="'$' + $cs.macro.id"/>
+        <set_value name="$cdPrev" exact="if $Ct.{$cdk}? then $Ct.{$cdk} else []"/>
+        <set_value name="$cdNow" exact="if $cs.iscontested then $cs.contestingfactions else []"/>
+        <do_for_each name="$cdf" in="$cdNow">
+          <do_if value="$cdf and $cdf != $cs.owner and $cdPrev.indexof.{$cdf} == 0">
+            <set_value name="$Pr.$cd" exact="$Pr.$cd + 1"/>
+            <set_value name="$Pr.$tg.{'$' + $cdf.id}" exact="(if $Pr.$tg.{'$' + $cdf.id}? then $Pr.$tg.{'$' + $cdf.id} else 0) + 1"/>
+            <do_if value="$Lv? and $Lv.$contest == 1 and $cs.owner">
+              <set_value name="$Fl.$con" exact="$Fl.$con + 1"/>
+              <run_actions ref="md.ai_influence_galaxynews.Harm_emit">
+                <param name="k" value="'sector_contested'"/>
+                <param name="by" value="$cdf.id"/>
+                <param name="on" value="$cs.owner.id"/>
+                <param name="r" value="$cs.owner.relationto.{$cdf}"/>
+                <param name="wm" value="$cs.macro.id"/>
+                <param name="wn" value="$cs.knownname"/>
+                <param name="dk" value="'con:' + $cs.macro.id + ':' + $cdf.id + ':' + (player.age / 1h)i"/>
+                <param name="vs" value="1"/>
+                <param name="src" value="'md:contest'"/>
+                <param name="xn" value="''"/>
+              </run_actions>
+            </do_if>
+          </do_if>
+        </do_for_each>
+        <do_if value="$cdNow.count gt 0">
+          <set_value name="$Ct.{$cdk}" exact="$cdNow"/>
+        </do_if>
+        <do_else>
+          <remove_value name="$Ct.{$cdk}"/>
+        </do_else>
+      </actions>
+    </library>
+  </cues>
+</mdscript>

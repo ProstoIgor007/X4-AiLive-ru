@@ -1,0 +1,400 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_safepass" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- SPEC-SAFE-PASSAGE-PACTS-1 Slice S1 (#192): maintains global.$aicSafePass O(1) lookup table from Lua safepass_sync,
+       prunes expired entries every 60s, detects player hostile-fire and caught-contraband breaches, and forwards
+       faction relation changes back to aic_safepass.lua. Pure ASCII, zero forbidden mutations. -->
+  <cues>
+    <cue name="SafePass" namespace="this">
+      <actions>
+        <set_value name="$Mode" exact="2"/>
+        <set_value name="$BreachSeen" exact="table[]"/>
+        <set_value name="$PlayerAuth" exact="table[]"/>
+        <set_value name="$Paid" exact="table[]"/>
+        <do_if value="not global.$aicSafePass?">
+          <set_value name="global.$aicSafePass" exact="table[]"/>
+        </do_if>
+        <debug_text text="'AIC SAFEPASS ready mode=' + $Mode" filter="general"/>
+      </actions>
+      <cues>
+        <cue name="Ready" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_game_started/>
+              <event_game_loaded/>
+            </check_any>
+          </conditions>
+          <actions>
+            <do_if value="not md.aic_safepass.SafePass.$Mode?">
+              <set_value name="md.aic_safepass.SafePass.$Mode" exact="2"/>
+            </do_if>
+            <do_if value="not md.aic_safepass.SafePass.$BreachSeen?">
+              <set_value name="md.aic_safepass.SafePass.$BreachSeen" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_safepass.SafePass.$PlayerAuth?">
+              <set_value name="md.aic_safepass.SafePass.$PlayerAuth" exact="table[]"/>
+            </do_if>
+            <do_if value="not md.aic_safepass.SafePass.$Paid?">
+              <set_value name="md.aic_safepass.SafePass.$Paid" exact="table[]"/>
+            </do_if>
+            <do_if value="not global.$aicSafePass?">
+              <set_value name="global.$aicSafePass" exact="table[]"/>
+            </do_if>
+            <raise_lua_event name="'AIChat.safepass_md_ready'" param="'now=' + (player.age)i"/>
+          </actions>
+        </cue>
+
+        <cue name="Sync" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'safepass_sync'"/>
+          </conditions>
+          <actions>
+            <set_value name="$sMode" exact="if event.param3? and event.param3.$mode? then (event.param3.$mode)i else 2"/>
+            <set_value name="md.aic_safepass.SafePass.$Mode" exact="$sMode"/>
+            <set_value name="$sClear" exact="if event.param3? and event.param3.$clear? then (event.param3.$clear)i else 0"/>
+            <set_value name="$sN" exact="if event.param3? and event.param3.$n? then (event.param3.$n)i else 0"/>
+            <set_value name="$next" exact="table[]"/>
+            <set_value name="$pauth" exact="table[]"/>
+            <do_if value="$sClear == 0 and $sMode gt 0 and $sN gt 0">
+              <do_all exact="$sN" counter="$spI">
+                <set_value name="$sa" exact="if event.param3.{'$a' + $spI}? then '' + event.param3.{'$a' + $spI} else ''"/>
+                <set_value name="$sk" exact="if event.param3.{'$k' + $spI}? then '' + event.param3.{'$k' + $spI} else ''"/>
+                <set_value name="$se" exact="if event.param3.{'$e' + $spI}? then (event.param3.{'$e' + $spI})i else 0"/>
+                <do_if value="$sa != '' and $sk != '' and $se gt 0">
+                  <set_value name="$sExp" exact="$se * 1s"/>
+                  <set_value name="$sak" exact="'$' + $sa"/>
+                  <do_if value="$sk == '$p_player'">
+                    <set_value name="$pauth.{$sak}" exact="$sExp"/>
+                  </do_if>
+                  <do_else>
+                    <do_if value="not $next.{$sak}?">
+                      <set_value name="$next.{$sak}" exact="table[]"/>
+                    </do_if>
+                    <set_value name="$next.{$sak}.{$sk}" exact="$sExp"/>
+                  </do_else>
+                </do_if>
+              </do_all>
+            </do_if>
+            <set_value name="global.$aicSafePass" exact="$next"/>
+            <set_value name="md.aic_safepass.SafePass.$PlayerAuth" exact="$pauth"/>
+            <debug_text text="'AIC SAFEPASS synced mode=' + $sMode + ' clear=' + $sClear + ' auths=' + $next.keys.count + ' entries=' + $sN" filter="general"/>
+          </actions>
+        </cue>
+
+        <cue name="Tick" instantiate="true" checkinterval="60s">
+          <conditions>
+            <check_value value="(global.$aicSafePass? and global.$aicSafePass.keys.count gt 0) or (md.aic_safepass.SafePass.$PlayerAuth? and md.aic_safepass.SafePass.$PlayerAuth.keys.count gt 0) or (md.aic_safepass.SafePass.$Paid? and md.aic_safepass.SafePass.$Paid.keys.count gt 0)"/>
+          </conditions>
+          <actions>
+            <set_value name="$tPruned" exact="0"/>
+            <do_if value="global.$aicSafePass?">
+              <do_for_each name="$ak" in="global.$aicSafePass.keys.list">
+                <set_value name="$sub" exact="global.$aicSafePass.{$ak}"/>
+                <do_if value="typeof $sub == datatype.table">
+                  <do_for_each name="$sk" in="$sub.keys.list">
+                    <do_if value="player.age ge $sub.{$sk}">
+                      <remove_value name="$sub.{$sk}"/>
+                      <set_value name="$tPruned" operation="add"/>
+                    </do_if>
+                  </do_for_each>
+                  <do_if value="$sub.keys.count le 0">
+                    <remove_value name="global.$aicSafePass.{$ak}"/>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+            </do_if>
+            <do_if value="md.aic_safepass.SafePass.$PlayerAuth?">
+              <do_for_each name="$pk" in="md.aic_safepass.SafePass.$PlayerAuth.keys.list">
+                <do_if value="player.age ge md.aic_safepass.SafePass.$PlayerAuth.{$pk}">
+                  <remove_value name="md.aic_safepass.SafePass.$PlayerAuth.{$pk}"/>
+                </do_if>
+              </do_for_each>
+            </do_if>
+            <do_if value="md.aic_safepass.SafePass.$Paid? and md.aic_safepass.SafePass.$Paid.keys.count gt 0">
+              <do_for_each name="$pkPaid" in="md.aic_safepass.SafePass.$Paid.keys.list">
+                <set_value name="$prRec" exact="md.aic_safepass.SafePass.$Paid.{$pkPaid}"/>
+                <do_if value="typeof $prRec == datatype.table and $prRec.$refunding? and $prRec.$refunding and not ($prRec.$settled? and $prRec.$settled) and $prRec.$amt? and ($prRec.$amt)i gt 0">
+                  <set_value name="$prAuth" exact="if $prRec.$auth? then '' + $prRec.$auth else ''"/>
+                  <do_if value="$prAuth == '' or not faction.{$prAuth}? or (not faction.{$prAuth}.hasownaccount) or faction.{$prAuth}.money ge 1Cr">
+                    <set_value name="$prId" exact="if $prRec.$id? then '' + $prRec.$id else ''"/>
+                    <set_value name="$prWhy" exact="if $prRec.$why? then '' + $prRec.$why else ''"/>
+                    <do_if value="$prId != ''">
+                      <signal_cue_instantly cue="Settle" param="table[$id=$prId, $ok=0, $why=$prWhy]"/>
+                    </do_if>
+                  </do_if>
+                </do_if>
+              </do_for_each>
+            </do_if>
+            <do_if value="$tPruned gt 0">
+              <raise_lua_event name="'AIChat.safepass_prune'" param="'now=' + (player.age)i"/>
+              <debug_text text="'AIC SAFEPASS tick pruned ' + $tPruned" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Breach_attack" instantiate="true">
+          <conditions>
+            <event_object_attacked_object group="global.$PlayerShipsGroup"/>
+            <check_value value="global.$aicSafePass? and md.aic_safepass.SafePass.$PlayerAuth? and event.param and @event.param.exists and @event.param.trueowner and event.param.trueowner != faction.player and md.aic_safepass.SafePass.$PlayerAuth.{'$' + event.param.trueowner.id}?"/>
+          </conditions>
+          <actions>
+            <do_if value="@md.ai_influence_chat.Chat_boot.$perfCountOn == 1 and md.ai_influence_chat.Chat_boot.$perfListenCounts?">
+              <set_value name="md.ai_influence_chat.Chat_boot.$perfListenCounts.$Breach_attack" exact="(if md.ai_influence_chat.Chat_boot.$perfListenCounts.$Breach_attack? then md.ai_influence_chat.Chat_boot.$perfListenCounts.$Breach_attack else 0) + 1"/>
+            </do_if>
+            <set_value name="$baFac" exact="event.param.trueowner"/>
+            <set_value name="$baAk" exact="'$' + $baFac.id"/>
+            <do_if value="player.age lt md.aic_safepass.SafePass.$PlayerAuth.{$baAk} and (not md.aic_safepass.SafePass.$BreachSeen.{$baAk}? or (player.age - md.aic_safepass.SafePass.$BreachSeen.{$baAk}) ge 10s)">
+              <set_value name="md.aic_safepass.SafePass.$BreachSeen.{$baAk}" exact="player.age"/>
+              <remove_value name="md.aic_safepass.SafePass.$PlayerAuth.{$baAk}"/>
+              <do_if value="not global.$aicSafePass.{$baAk}?">
+                <set_value name="global.$aicSafePass.{$baAk}" exact="table[]"/>
+              </do_if>
+              <set_value name="global.$aicSafePass.{$baAk}.$b_player" exact="player.age + 6h"/>
+              <set_value name="$baSec" exact="if event.object and @event.object.exists and event.object.sector and @event.object.sector.exists then event.object.sector.knownname else ''"/>
+              <set_value name="$baShip" exact="if event.object and @event.object.exists then '' + event.object.idcode else ''"/>
+              <raise_lua_event name="'AIChat.safepass_breach'" param="'auth=' + $baFac.id + '|holder=player|reason=hostile_fire|ship=' + $baShip + '|sector=' + $baSec + '|now=' + (player.age)i"/>
+              <debug_text text="'AIC SAFEPASS breach attack auth=' + $baFac.id + ' ship=' + $baShip" filter="general"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Breach_contraband" instantiate="true">
+          <conditions>
+            <event_object_signalled group="global.$PlayerShipsGroup" param="'police_illegalfound_player'"/>
+            <check_value value="global.$aicSafePass? and md.aic_safepass.SafePass.$PlayerAuth? and event.param2 and @event.param2.exists"/>
+          </conditions>
+          <actions>
+            <set_value name="$bcPf" exact="if @event.param2.zone.policefaction then event.param2.zone.policefaction else @event.param2.trueowner"/>
+            <do_if value="$bcPf and $bcPf != faction.player and md.aic_safepass.SafePass.$PlayerAuth.{'$' + $bcPf.id}?">
+              <set_value name="$bcAk" exact="'$' + $bcPf.id"/>
+              <do_if value="player.age lt md.aic_safepass.SafePass.$PlayerAuth.{$bcAk} and (not md.aic_safepass.SafePass.$BreachSeen.{$bcAk}? or (player.age - md.aic_safepass.SafePass.$BreachSeen.{$bcAk}) ge 10s)">
+                <set_value name="md.aic_safepass.SafePass.$BreachSeen.{$bcAk}" exact="player.age"/>
+                <remove_value name="md.aic_safepass.SafePass.$PlayerAuth.{$bcAk}"/>
+                <do_if value="not global.$aicSafePass.{$bcAk}?">
+                  <set_value name="global.$aicSafePass.{$bcAk}" exact="table[]"/>
+                </do_if>
+                <set_value name="global.$aicSafePass.{$bcAk}.$b_player" exact="player.age + 6h"/>
+                <set_value name="$bcSec" exact="if event.object and @event.object.exists and event.object.sector and @event.object.sector.exists then event.object.sector.knownname else ''"/>
+                <set_value name="$bcShip" exact="if event.object and @event.object.exists then '' + event.object.idcode else ''"/>
+                <raise_lua_event name="'AIChat.safepass_breach'" param="'auth=' + $bcPf.id + '|holder=player|reason=contraband_smuggling|ship=' + $bcShip + '|sector=' + $bcSec + '|now=' + (player.age)i"/>
+                <debug_text text="'AIC SAFEPASS breach contraband auth=' + $bcPf.id + ' ship=' + $bcShip" filter="general"/>
+              </do_if>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="SafePass_listeners_bisect" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_perf_listeners'"/>
+          </conditions>
+          <actions>
+            <do_if value="event.param2 == 'detach'">
+              <do_if value="Breach_attack.state != cuestate.cancelled and Breach_attack.state != cuestate.disabled">
+                <cancel_cue cue="Breach_attack"/>
+              </do_if>
+              <do_if value="Breach_contraband.state != cuestate.cancelled and Breach_contraband.state != cuestate.disabled">
+                <cancel_cue cue="Breach_contraband"/>
+              </do_if>
+            </do_if>
+            <do_elseif value="event.param2 == 'restore'">
+              <do_if value="Breach_attack.state == cuestate.cancelled">
+                <reset_cue cue="Breach_attack"/>
+              </do_if>
+              <do_if value="Breach_contraband.state == cuestate.cancelled">
+                <reset_cue cue="Breach_contraband"/>
+              </do_if>
+            </do_elseif>
+          </actions>
+        </cue>
+
+        <cue name="Relation_watch" instantiate="true">
+          <conditions>
+            <event_faction_relation_changed/>
+            <check_value value="global.$aicSafePass? and event.param and event.param2 and (global.$aicSafePass.{'$' + event.param.id}? or global.$aicSafePass.{'$' + event.param2.id}?)"/>
+          </conditions>
+          <actions>
+            <set_value name="$rwRel" exact="if event.param3? and @event.param3.count gt 0 then event.param3.{1} else event.param.relationto.{event.param2}"/>
+            <raise_lua_event name="'AIChat.safepass_rel'" param="'a=' + event.param.id + '|b=' + event.param2.id + '|rel=' + $rwRel + '|now=' + (player.age)i"/>
+          </actions>
+        </cue>
+
+        <cue name="Purchase" instantiate="true">
+          <conditions>
+            <event_object_signalled object="player.entity" param="'aic_rt'" param2="'safepass_buy'"/>
+          </conditions>
+          <actions>
+            <set_value name="$spId" exact="if event.param3? and event.param3.$id? then '' + event.param3.$id else ''"/>
+            <set_value name="$spKind" exact="if event.param3? and event.param3.$kind? then '' + event.param3.$kind else 'customs_pass'"/>
+            <set_value name="$spAuth" exact="if event.param3? and event.param3.$auth? then '' + event.param3.$auth else ''"/>
+            <set_value name="$spScope" exact="if event.param3? and event.param3.$scope? then '' + event.param3.$scope else 'fleet'"/>
+            <set_value name="$spShip" exact="if event.param3? and event.param3.$ship? then '' + event.param3.$ship else ''"/>
+            <set_value name="$spFee" exact="if event.param3? and event.param3.$fee? then (event.param3.$fee)i else 0"/>
+            <set_value name="$spFail" exact="''"/>
+            <set_value name="$spCurMode" exact="if md.aic_safepass.SafePass.$Mode? then md.aic_safepass.SafePass.$Mode else 2"/>
+            <do_if value="$spCurMode le 0">
+              <set_value name="$spFail" exact="'mode_off'"/>
+            </do_if>
+            <do_elseif value="$spKind == 'pirate_truce' and $spCurMode lt 2">
+              <set_value name="$spFail" exact="'realms_only'"/>
+            </do_elseif>
+            <do_elseif value="$spKind != 'customs_pass' and $spKind != 'pirate_truce' and $spKind != 'blockade_pass'">
+              <set_value name="$spFail" exact="'invalid_kind'"/>
+            </do_elseif>
+            <do_elseif value="$spAuth == '' or $spAuth == 'player' or $spAuth == 'xenon' or $spAuth == 'khaak' or not faction.{$spAuth}?">
+              <set_value name="$spFail" exact="'invalid_authority'"/>
+            </do_elseif>
+            <do_elseif value="$spScope != 'fleet' and not ($spScope == 'ship' and $spShip != '')">
+              <set_value name="$spFail" exact="'missing_ship_id'"/>
+            </do_elseif>
+            <do_elseif value="$spFee le 0">
+              <set_value name="$spFail" exact="'invalid_fee'"/>
+            </do_elseif>
+            <do_elseif value="global.$aicSafePass? and global.$aicSafePass.{'$' + $spAuth}? and global.$aicSafePass.{'$' + $spAuth}.$b_player? and player.age lt global.$aicSafePass.{'$' + $spAuth}.$b_player">
+              <set_value name="$spFail" exact="'breach_cooldown'"/>
+            </do_elseif>
+            <do_elseif value="faction.{$spAuth}.relationto.{faction.player} lt (if $spKind == 'pirate_truce' then -0.25 else -0.05)">
+              <set_value name="$spFail" exact="'hostile_relation'"/>
+            </do_elseif>
+            <do_elseif value="player.money lt ($spFee * 1Cr)">
+              <set_value name="$spFail" exact="'insufficient_credits'"/>
+            </do_elseif>
+            <do_if value="$spFail == ''">
+              <set_value name="$spPid" exact="'sp_' + $spId"/>
+              <run_actions ref="md.ai_influence_chat.Pay_once" result="$spPoOk">
+                <param name="pid" value="$spPid"/>
+              </run_actions>
+              <do_if value="not $spPoOk">
+                <set_value name="$spFail" exact="'duplicate_payment_id'"/>
+              </do_if>
+              <do_else>
+                <set_value name="$mlB" exact="player.money"/>
+                <transfer_money from="faction.player" to="faction.{$spAuth}" amount="$spFee * 1Cr"/>
+                <run_actions ref="md.ai_influence_chat.Money_log">
+                  <param name="why" value="'safe passage ' + $spKind"/>
+                  <param name="who" value="faction.{$spAuth}.knownname"/>
+                  <param name="before" value="$mlB"/>
+                </run_actions>
+                <set_value name="$spPaidCr" exact="($mlB - player.money) / 1Cr"/>
+                <do_if value="$spPaidCr gt 0">
+                  <do_if value="not md.aic_safepass.SafePass.$Paid?">
+                    <set_value name="md.aic_safepass.SafePass.$Paid" exact="table[]"/>
+                  </do_if>
+                  <set_value name="md.aic_safepass.SafePass.$Paid.{'$' + $spId}" exact="table[$id=$spId, $pid=$spPid, $auth=$spAuth, $kind=$spKind, $amt=($spPaidCr)i, $orig=($spPaidCr)i, $seq=0, $refunding=false, $settled=false, $why='']"/>
+                  <run_actions ref="md.ai_influence_chat.Pay_credit">
+                    <param name="pid" value="$spPid"/>
+                    <param name="fac" value="$spAuth"/>
+                    <param name="before" value="$mlB"/>
+                    <param name="why" value="'safe passage ' + $spKind"/>
+                    <param name="refundable" value="1"/>
+                  </run_actions>
+                  <debug_text text="'AIC SAFEPASS PAID ' + $spId + ' kind=' + $spKind + ' cr=' + ($spPaidCr)i + ' to=' + $spAuth" filter="general"/>
+                  <raise_lua_event name="'AIChat.safepass_paid'" param="'id=' + $spId + '|ok=1|pid=' + $spPid + '|fee=' + ($spPaidCr)i + '|auth=' + $spAuth + '|kind=' + $spKind + '|now=' + (player.age)i"/>
+                </do_if>
+                <do_else>
+                  <set_value name="$spFail" exact="'payment_failed'"/>
+                </do_else>
+              </do_else>
+            </do_if>
+            <do_if value="$spFail != ''">
+              <debug_text text="'AIC SAFEPASS BUY REFUSED ' + $spId + ' why=' + $spFail" filter="general"/>
+              <raise_lua_event name="'AIChat.safepass_paid'" param="'id=' + $spId + '|ok=0|why=' + $spFail + '|auth=' + $spAuth + '|kind=' + $spKind + '|now=' + (player.age)i"/>
+            </do_if>
+          </actions>
+        </cue>
+
+        <cue name="Settle" instantiate="true">
+          <conditions>
+            <check_any>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'safepass_settle'"/>
+              <event_cue_signalled/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$stSrc" exact="if event.param3? and typeof event.param3 == datatype.table then event.param3 else (if event.param? and typeof event.param == datatype.table then event.param else table[])"/>
+            <set_value name="$stId" exact="if $stSrc.$id? then '' + $stSrc.$id else ''"/>
+            <set_value name="$stOk" exact="if $stSrc.$ok? then ($stSrc.$ok)i else 0"/>
+            <set_value name="$stWhy" exact="if $stSrc.$why? then '' + $stSrc.$why else ''"/>
+            <set_value name="$stKey" exact="'$' + $stId"/>
+            <do_if value="$stId != '' and md.aic_safepass.SafePass.$Paid? and md.aic_safepass.SafePass.$Paid.{$stKey}? and not md.aic_safepass.SafePass.$Paid.{$stKey}.$settled">
+              <set_value name="$stRec" exact="md.aic_safepass.SafePass.$Paid.{$stKey}"/>
+              <set_value name="$stPid" exact="$stRec.$pid"/>
+              <set_value name="$stAuth" exact="$stRec.$auth"/>
+              <set_value name="$stKind" exact="$stRec.$kind"/>
+              <set_value name="$stAmt" exact="($stRec.$amt)i"/>
+              <set_value name="$stOrig" exact="if $stRec.$orig? then ($stRec.$orig)i else $stAmt"/>
+              <set_value name="$stSeq" exact="if $stRec.$seq? then ($stRec.$seq)i else 0"/>
+              <set_value name="$stRefunding" exact="if $stRec.$refunding? and $stRec.$refunding then true else false"/>
+              <do_if value="$stOk == 1 and not $stRefunding">
+                <set_value name="$stRec.$settled" exact="true"/>
+                <remove_value name="md.aic_safepass.SafePass.$Paid.{$stKey}"/>
+                <raise_lua_event name="'AIChat.pay_close'" param="'pid=' + $stPid"/>
+                <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                  <param name="title" value="'Safe-Passage Pact'"/>
+                  <param name="body" value="faction.{$stAuth}.knownname + ' granted a safe-passage agreement (' + ($stAmt)i + ' Cr).'"/>
+                  <param name="cat" value="'general'"/><param name="tab" value="'econ'"/><param name="fac" value="faction.{$stAuth}"/>
+                </run_actions>
+                <debug_text text="'AIC SAFEPASS SETTLED ' + $stId + ' ok=1 cr=' + ($stAmt)i + ' auth=' + $stAuth" filter="general"/>
+              </do_if>
+              <do_elseif value="$stOk != 1">
+                <set_value name="$stRec.$id" exact="$stId"/>
+                <set_value name="$stRec.$refunding" exact="true"/>
+                <do_if value="$stWhy != ''">
+                  <set_value name="$stRec.$why" exact="$stWhy"/>
+                </do_if>
+                <do_elseif value="$stRec.$why?">
+                  <set_value name="$stWhy" exact="'' + $stRec.$why"/>
+                </do_elseif>
+                <set_value name="$spRefDue" exact="[$stAmt, 0].max"/>
+                <set_value name="$spAcct" exact="0"/>
+                <set_value name="$spGot" exact="0"/>
+                <set_value name="$spHasFac" exact="if $stAuth != '' and faction.{$stAuth}? then 1 else 0"/>
+                <do_if value="$spHasFac == 1">
+                  <do_if value="faction.{$stAuth}.hasownaccount">
+                    <set_value name="$spAcct" exact="1"/>
+                    <do_if value="faction.{$stAuth}.money lt $spRefDue * 1Cr">
+                      <set_value name="$spRefDue" exact="(faction.{$stAuth}.money / 1Cr)i"/>
+                    </do_if>
+                  </do_if>
+                  <do_if value="$spRefDue gt 0">
+                    <set_value name="$mlB" exact="player.money"/>
+                    <transfer_money from="faction.{$stAuth}" to="faction.player" amount="$spRefDue * 1Cr"/>
+                    <run_actions ref="md.ai_influence_chat.Money_log">
+                      <param name="why" value="'safe passage refund ' + $stKind"/>
+                      <param name="who" value="faction.{$stAuth}.knownname"/>
+                      <param name="before" value="$mlB"/>
+                    </run_actions>
+                    <set_value name="$spGot" exact="((player.money - $mlB) / 1Cr)i"/>
+                  </do_if>
+                </do_if>
+                <set_value name="$spLeft" exact="[$stAmt - $spGot, 0].max"/>
+                <set_value name="$spFinal" exact="if $spLeft le 0 or $spHasFac == 0 then 1 else 0"/>
+                <set_value name="$stRec.$amt" exact="$spLeft"/>
+                <do_if value="$spGot gt 0">
+                  <set_value name="$stNextSeq" exact="$stSeq + 1"/>
+                  <set_value name="$stRec.$seq" exact="$stNextSeq"/>
+                  <run_actions ref="md.ai_influence_chat.Pay_reverse">
+                    <param name="pid" value="'spref_' + $stId + '_r' + $stNextSeq"/>
+                    <param name="original" value="$stPid"/>
+                    <param name="fac" value="$stAuth"/>
+                    <param name="before" value="$mlB"/>
+                    <param name="why" value="'safe passage refund ' + $stKind"/>
+                    <param name="final" value="$spFinal"/>
+                  </run_actions>
+                </do_if>
+                <do_elseif value="$spFinal == 1">
+                  <raise_lua_event name="'AIChat.pay_close'" param="'pid=' + $stPid"/>
+                </do_elseif>
+                <do_if value="$spFinal == 1">
+                  <set_value name="$stRec.$amt" exact="0"/>
+                  <set_value name="$stRec.$settled" exact="true"/>
+                  <remove_value name="md.aic_safepass.SafePass.$Paid.{$stKey}"/>
+                </do_if>
+                <debug_text text="'AIC SAFEPASS REFUND ' + $stId + ' cr=' + ($spGot)i + ' due=' + ($stAmt)i + ' left=' + ($spLeft)i + ' final=' + $spFinal + ' from=' + $stAuth + ' why=' + $stWhy + ' acct=' + $spAcct" filter="general"/>
+                <raise_lua_event name="'AIChat.safepass_refunded'" param="'id=' + $stId + '|ok=1|refund=' + ($spGot)i + '|due=' + ($stAmt)i + '|left=' + ($spLeft)i + '|orig=' + ($stOrig)i + '|final=' + $spFinal + '|auth=' + $stAuth + '|why=' + $stWhy + '|acct=' + $spAcct + '|now=' + (player.age)i"/>
+              </do_elseif>
+            </do_if>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>

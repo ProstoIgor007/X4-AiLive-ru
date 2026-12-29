@@ -1,0 +1,398 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mdscript name="aic_loans" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">
+  <!-- AiLive #892 SPEC-892 LOANS AND DEBT (N4). The money and the ships move HERE, never in Lua; Lua (aic_loans.lua) holds the
+       books and the lender's decision. No NPC faction has a real account in 9.00, so a dummy-account lender is capped at its
+       SPEC-618 treasury reserve (cap; -1 = treasuries OFF = no loan at all: law "a loan is paid from the lender's treasury"), a
+       real-account lender at its own money. Every credit is read back on the player's balance and written to the #784 ledger
+       (Money_log: "loan received", "loan repayment", "loan returned"). PAY-ONCE: a loan ref is paid once ($Paid), a collection
+       seq is taken once ($Coll) - a repeat is answered from the record. A seizure (the pledge, or a ship he agreed to hand over)
+       goes through vanilla LIB_Generic.TransferShipOwnership, the owner READ BACK, and is announced with the captain, crew and
+       cargo that went with her; the debtor mark never pushes him below docking or to war, and its exact amount is restored on
+       repayment. Every cue is instantiated on event_ui_triggered. NEW FILE: the first deploy needs a save-reload (slot 8). -->
+  <cues>
+    <cue name="Loans" namespace="this">
+      <actions>
+        <set_value name="$Paid" exact="table[]"/>
+        <set_value name="$Coll" exact="table[]"/>
+        <set_value name="$Seized" exact="table[]"/>
+        <set_value name="$Marked" exact="table[]"/>
+        <debug_text text="'AIC LOAN books open'" filter="general"/>
+      </actions>
+      <cues>
+        <!-- the commander signed: the lender pays the principal (capped by its reserve / real money), once per ref -->
+        <cue name="Loan_pay" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'loan_pay'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'loan_pay'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$lpF" exact="if event.param3.$fac? then event.param3.$fac else ''"/>
+            <set_value name="$lpA" exact="if event.param3.$amt? then event.param3.$amt else 0"/>
+            <set_value name="$lpCap" exact="if event.param3.$cap? then event.param3.$cap else -1"/>
+            <set_value name="$lpRef" exact="if event.param3.$ref? then event.param3.$ref else ''"/>
+            <set_value name="$lpAsk" exact="$lpA"/>
+            <set_value name="$lpPaid" exact="0"/>
+            <set_value name="$lpWhy" exact="''"/>
+            <set_value name="$lpAcct" exact="0"/>
+            <do_if value="not md.aic_loans.Loans.$Paid?">
+              <set_value name="md.aic_loans.Loans.$Paid" exact="table[]"/>
+            </do_if>
+            <do_if value="$lpRef == '' or md.aic_loans.Loans.$Paid.{'$' + $lpRef}?">
+              <set_value name="$lpWhy" exact="'dup'"/>
+              <do_if value="$lpRef != '' and md.aic_loans.Loans.$Paid.{'$' + $lpRef}?">
+                <set_value name="$lpPaid" exact="md.aic_loans.Loans.$Paid.{'$' + $lpRef}"/>
+                <set_value name="$lpAcct" exact="if md.aic_loans.Loans.$PaidAcct? and md.aic_loans.Loans.$PaidAcct.{'$' + $lpRef}? then md.aic_loans.Loans.$PaidAcct.{'$' + $lpRef} else 0"/>
+                <do_if value="not (md.aic_loans.Loans.$PaidAcct? and md.aic_loans.Loans.$PaidAcct.{'$' + $lpRef}?) and $lpF != '' and faction.{$lpF}? and faction.{$lpF}.hasownaccount">
+                  <set_value name="$lpAcct" exact="1"/>
+                </do_if>
+              </do_if>
+            </do_if>
+            <do_elseif value="$lpF == '' or $lpF == 'player' or not faction.{$lpF}?">
+              <set_value name="$lpWhy" exact="'fac'"/>
+            </do_elseif>
+            <!-- law: no treasury, no loan - the treasuries switched off after the offer (Toggles.$treas 0) pay nothing, whatever cap it carries -->
+            <do_elseif value="$lpCap lt 0 or $lpA le 0 or $lpA gt 50000000 or (md.ai_influence_backend.Toggles.$treas? and md.ai_influence_backend.Toggles.$treas == 0)">
+              <set_value name="$lpWhy" exact="'cap'"/>
+            </do_elseif>
+            <do_else>
+              <set_value name="md.aic_loans.Loans.$Paid.{'$' + $lpRef}" exact="0"/>
+              <do_if value="faction.{$lpF}.hasownaccount">
+                <set_value name="$lpAcct" exact="1"/>
+                <do_if value="faction.{$lpF}.money lt $lpA * 1Cr">
+                  <set_value name="$lpA" exact="(faction.{$lpF}.money / 1Cr)i"/>
+                </do_if>
+              </do_if>
+              <!-- CODEX LOAN-CAP: an engine account must also honor the shared admitted allocation. -->
+              <do_if value="$lpCap lt $lpA">
+                <set_value name="$lpA" exact="$lpCap"/>
+              </do_if>
+              <do_if value="$lpA gt 0">
+                <set_value name="$mlB" exact="player.money"/>
+                <transfer_money from="faction.{$lpF}" to="faction.player" amount="$lpA * 1Cr"/>
+                <run_actions ref="md.ai_influence_chat.Money_log">
+                  <param name="why" value="'loan received'"/>
+                  <param name="who" value="faction.{$lpF}.knownname"/>
+                  <param name="before" value="$mlB"/>
+                </run_actions>
+                <set_value name="$lpPaid" exact="(player.money - $mlB) / 1Cr"/>
+                <set_value name="md.aic_loans.Loans.$Paid.{'$' + $lpRef}" exact="$lpPaid"/>
+              </do_if>
+              <do_else>
+                <set_value name="$lpWhy" exact="'cap'"/>
+              </do_else>
+            </do_else>
+            <!-- CODEX LOAN-CAP: terminal refusal and original account readback survive late retries. -->
+            <do_if value="$lpRef != '' and $lpWhy != 'dup'">
+              <set_value name="md.aic_loans.Loans.$Paid.{'$' + $lpRef}" exact="$lpPaid"/>
+              <do_if value="not md.aic_loans.Loans.$PaidAcct?">
+                <set_value name="md.aic_loans.Loans.$PaidAcct" exact="table[]"/>
+              </do_if>
+              <set_value name="md.aic_loans.Loans.$PaidAcct.{'$' + $lpRef}" exact="$lpAcct"/>
+            </do_if>
+            <debug_text text="'AIC LOAN pay ' + $lpRef + ' from ' + $lpF + ': asked ' + $lpAsk + ', paid ' + $lpPaid + ' Cr (cap ' + $lpCap + ') ' + $lpWhy" filter="general"/>
+            <raise_lua_event name="'AIChat.loan_paid'" param="'ref=' + $lpRef + '|fac=' + $lpF + '|paid=' + $lpPaid + '|asked=' + $lpAsk + '|why=' + $lpWhy + '|acct=' + $lpAcct"/>
+          </actions>
+        </cue>
+        <!-- an installment (k=inst), a repayment he confirmed (k=pay) or money returned (k=back): all or nothing, once per seq.
+             The pledge (pc) is read back from the engine with each installment: its value now, or -1 = not his any more. -->
+        <cue name="Loan_collect" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'loan_collect'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'loan_collect'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$lcF" exact="if event.param3.$fac? then event.param3.$fac else ''"/>
+            <set_value name="$lcA" exact="if event.param3.$amt? then event.param3.$amt else 0"/>
+            <set_value name="$lcRef" exact="if event.param3.$ref? then event.param3.$ref else ''"/>
+            <set_value name="$lcSeq" exact="if event.param3.$seq? then event.param3.$seq else ''"/>
+            <set_value name="$lcK" exact="if event.param3.$k? then event.param3.$k else 'inst'"/>
+            <set_value name="$lcPc" exact="if event.param3.$pc? then event.param3.$pc else ''"/>
+            <set_value name="$lcPaid" exact="0"/>
+            <set_value name="$lcGone" exact="0"/>
+            <set_value name="$lcPv" exact="-2"/>
+            <set_value name="$lcAgain" exact="0"/>
+            <set_value name="$lcNo" exact="''"/>
+            <set_value name="$lcAcct" exact="0"/>
+            <do_if value="not md.aic_loans.Loans.$Coll?">
+              <set_value name="md.aic_loans.Loans.$Coll" exact="table[]"/>
+            </do_if>
+            <do_if value="$lcSeq != '' and md.aic_loans.Loans.$Coll.{'$' + $lcSeq}?">
+              <set_value name="$lcPaid" exact="md.aic_loans.Loans.$Coll.{'$' + $lcSeq}"/>
+              <set_value name="$lcAgain" exact="1"/>
+            </do_if>
+            <do_elseif value="$lcF == '' or $lcF == 'player' or not faction.{$lcF}?">
+              <set_value name="$lcGone" exact="1"/>
+            </do_elseif>
+            <do_elseif value="$lcSeq != '' and $lcA gt 0 and $lcA le 100000000">
+              <do_if value="$lcPc != ''">
+                <set_value name="$lcPv" exact="-1"/>
+                <find_ship name="$lcOwn" space="player.galaxy" owner="faction.player" multiple="true" recursive="true"/>
+                <do_for_each name="$lco" in="$lcOwn">
+                  <do_if value="$lcPv lt 0 and $lco.idcode? and $lco.idcode == $lcPc">
+                    <set_value name="$lcPv" exact="($lco.value / 1Cr)i"/>
+                  </do_if>
+                </do_for_each>
+              </do_if>
+              <do_if value="player.money ge $lcA * 1Cr">
+                <set_value name="$lcAcct" exact="if faction.{$lcF}.hasownaccount then 1 else 0"/>
+                <set_value name="$lcWhy" exact="if $lcK == 'back' then 'loan returned' else 'loan repayment'"/>
+                <set_value name="$mlB" exact="player.money"/>
+                <transfer_money from="faction.player" to="faction.{$lcF}" amount="$lcA * 1Cr"/>
+                <run_actions ref="md.ai_influence_chat.Money_log">
+                  <param name="why" value="$lcWhy"/>
+                  <param name="who" value="faction.{$lcF}.knownname"/>
+                  <param name="before" value="$mlB"/>
+                </run_actions>
+                <set_value name="$lcPaid" exact="($mlB - player.money) / 1Cr"/>
+              </do_if>
+              <set_value name="md.aic_loans.Loans.$Coll.{'$' + $lcSeq}" exact="$lcPaid"/>
+            </do_elseif>
+            <!-- over what one payment may carry (or no seq): nothing moves, and Lua is told so - never read as a missed installment -->
+            <do_else>
+              <set_value name="$lcNo" exact="'limit'"/>
+            </do_else>
+            <debug_text text="'AIC LOAN collect ' + $lcRef + ' seq ' + $lcSeq + ' (' + $lcK + ') to ' + $lcF + ': asked ' + $lcA + ', paid ' + $lcPaid + ' Cr, pledge ' + $lcPv + (if $lcAgain == 1 then ' (repeat - from the record)' else '') + (if $lcGone == 1 then ' LENDER GONE' else '') + (if $lcNo != '' then ' REFUSED ' + $lcNo else '')" filter="general"/>
+            <raise_lua_event name="'AIChat.loan_collected'" param="'ref=' + $lcRef + '|seq=' + $lcSeq + '|k=' + $lcK + '|paid=' + $lcPaid + '|asked=' + $lcA + '|pv=' + $lcPv + '|gone=' + $lcGone + '|again=' + $lcAgain + '|why=' + $lcNo + '|acct=' + $lcAcct"/>
+          </actions>
+        </cue>
+        <!-- he signed his lender's new terms: no money moves; Lua applies the schedule it holds -->
+        <cue name="Loan_sign" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'loan_sign'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'loan_sign'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$lgRef" exact="if event.param3.$ref? then event.param3.$ref else ''"/>
+            <debug_text text="'AIC LOAN signed new terms ' + $lgRef" filter="general"/>
+            <raise_lua_event name="'AIChat.loan_signed'" param="'ref=' + $lgRef"/>
+          </actions>
+        </cue>
+        <!-- the pledge called in (consent 0), or a ship he agreed to hand over (consent 1): never while he is aboard her -->
+        <cue name="Loan_seize" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'loan_seize'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'loan_seize'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$lsF" exact="if event.param3.$fac? then event.param3.$fac else ''"/>
+            <set_value name="$lsRef" exact="if event.param3.$ref? then event.param3.$ref else ''"/>
+            <set_value name="$lsCode" exact="if event.param3.$code? then event.param3.$code else ''"/>
+            <set_value name="$lsCons" exact="if event.param3.$consent? then event.param3.$consent else 0"/>
+            <set_value name="$lsOk" exact="0"/>
+            <set_value name="$lsWhy" exact="''"/>
+            <set_value name="$lsName" exact="''"/>
+            <set_value name="$lsCap" exact="''"/>
+            <set_value name="$lsSeed" exact="''"/>
+            <set_value name="$lsCrew" exact="0"/>
+            <set_value name="$lsCargo" exact="0"/>
+            <do_if value="not md.aic_loans.Loans.$Seized?">
+              <set_value name="md.aic_loans.Loans.$Seized" exact="table[]"/>
+            </do_if>
+            <do_if value="$lsRef != '' and md.aic_loans.Loans.$Seized.{'$' + $lsRef}?">
+              <set_value name="$lsRec" exact="md.aic_loans.Loans.$Seized.{'$' + $lsRef}"/>
+              <set_value name="$lsOk" exact="1"/>
+              <set_value name="$lsWhy" exact="'repeat'"/>
+              <set_value name="$lsName" exact="$lsRec.$name"/>
+              <set_value name="$lsCap" exact="$lsRec.$cap"/>
+              <set_value name="$lsCrew" exact="$lsRec.$crew"/>
+              <set_value name="$lsCargo" exact="$lsRec.$cargo"/>
+              <set_value name="$lsSeed" exact="$lsRec.$seed"/>
+            </do_if>
+            <do_elseif value="$lsF == '' or $lsF == 'player' or not faction.{$lsF}? or $lsCode == ''">
+              <set_value name="$lsWhy" exact="'nolender'"/>
+            </do_elseif>
+            <do_else>
+              <set_value name="$lsShip" exact="null"/>
+              <find_ship name="$lsOwn" space="player.galaxy" owner="faction.player" multiple="true" recursive="true"/>
+              <do_for_each name="$lso" in="$lsOwn">
+                <do_if value="$lsShip == null and $lso.idcode? and $lso.idcode == $lsCode">
+                  <set_value name="$lsShip" exact="$lso"/>
+                </do_if>
+              </do_for_each>
+              <do_if value="$lsShip == null">
+                <set_value name="$lsWhy" exact="'gone'"/>
+              </do_if>
+              <!-- aboard: at her helm, walking her decks, or in a ship docked inside her (hascontext, as vanilla conversations.xml reads it) -->
+              <do_elseif value="(player.occupiedship? and $lsShip == player.occupiedship) or (player.entity? and player.entity.container? and player.entity.container == $lsShip) or (player.entity? and player.entity.hascontext.{$lsShip})">
+                <set_value name="$lsWhy" exact="'aboard'"/>
+                <set_value name="$lsName" exact="$lsShip.knownname"/>
+              </do_elseif>
+              <do_else>
+                <set_value name="$lsName" exact="$lsShip.knownname"/>
+                <set_value name="$lsCap" exact="if $lsShip.pilot? and $lsShip.pilot.knownname? then $lsShip.pilot.knownname else ''"/>
+                <set_value name="$lsSeed" exact="if $lsShip.pilot? and $lsShip.pilot.seed? then '' + $lsShip.pilot.seed else ''"/>
+                <set_value name="$lsCrew" exact="if $lsShip.people.count? then $lsShip.people.count else 0"/>
+                <do_for_each name="$lsw" in="$lsShip.cargo.list">
+                  <set_value name="$lsCargo" exact="$lsCargo + $lsShip.cargo.{$lsw}.count"/>
+                </do_for_each>
+                <run_actions ref="md.LIB_Generic.TransferShipOwnership">
+                  <param name="Ship" value="$lsShip"/>
+                  <param name="Faction" value="faction.{$lsF}"/>
+                </run_actions>
+                <do_if value="$lsShip.owner == faction.{$lsF}">
+                  <set_value name="$lsOk" exact="1"/>
+                  <set_value name="md.aic_loans.Loans.$Seized.{'$' + $lsRef}" exact="table[$name = $lsName, $cap = $lsCap, $crew = $lsCrew, $cargo = $lsCargo, $seed = $lsSeed]"/>
+                  <show_notification text="(if $lsCons == 1 then 'Handed over to ' else 'Seized by ') + faction.{$lsF}.knownname + ': ' + $lsName + ' (' + $lsCode + ')'"/>
+                  <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                    <param name="title" value="if $lsCons == 1 then 'Ship Handed Over for Debt' else 'Ship Seized for Debt'"/>
+                    <param name="body" value="faction.{$lsF}.knownname + (if $lsCons == 1 then ' took the ' else ' seized the ') + $lsName + ' (' + $lsCode + ')' + (if $lsCons == 1 then ', which you agreed to hand over to settle your debt.' else ', pledged against your loan, after you defaulted on it.') + (if $lsCap != '' then ' Her captain ' + $lsCap + ', ' else ' ') + $lsCrew + ' crew and her cargo (' + $lsCargo + ' units) went with her.'"/>
+                    <param name="cat" value="'general'"/><param name="tab" value="'econ'"/><param name="fac" value="faction.{$lsF}"/>
+                  </run_actions>
+                </do_if>
+                <do_else>
+                  <set_value name="$lsWhy" exact="'refused'"/>
+                </do_else>
+              </do_else>
+            </do_else>
+            <debug_text text="'AIC LOAN seize ' + $lsRef + ' ' + $lsCode + ' (' + $lsName + ') to ' + $lsF + ': ok=' + $lsOk + ' ' + $lsWhy + ' consent=' + $lsCons + ' captain=' + $lsCap + ' crew=' + $lsCrew + ' cargo=' + $lsCargo" filter="general"/>
+            <!-- free text LAST (the ship name, her captain name): Lua keeps the first value of a key, so a name can never stand in for ok/why -->
+            <raise_lua_event name="'AIChat.loan_seized'" param="'ref=' + $lsRef + '|ok=' + $lsOk + '|why=' + $lsWhy + '|consent=' + $lsCons + '|code=' + $lsCode + '|crew=' + $lsCrew + '|cargo=' + $lsCargo + '|seed=' + $lsSeed + '|name=' + $lsName + '|cap=' + $lsCap"/>
+          </actions>
+        </cue>
+        <!-- the debtor mark: a fall scaled by the debt (Lua: 0.01-0.05), never below docking if he could dock, never to war, never
+             on locked relations; unmark restores exactly what was taken, capped at the standing it took it from. Once per ref. -->
+        <cue name="Loan_mark" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'loan_mark'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'loan_mark'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$lmF" exact="if event.param3.$fac? then event.param3.$fac else ''"/>
+            <set_value name="$lmRef" exact="if event.param3.$ref? then event.param3.$ref else ''"/>
+            <set_value name="$lmMode" exact="if event.param3.$mode? and event.param3.$mode == 'unmark' then 'unmark' else 'mark'"/>
+            <set_value name="$lmD" exact="if event.param3.$d? then event.param3.$d else 0"/>
+            <set_value name="$lmApp" exact="if event.param3.$applied? then event.param3.$applied else 0"/>
+            <set_value name="$lmCap" exact="if event.param3.$captured? then event.param3.$captured else 0"/>
+            <set_value name="$lmOk" exact="0"/>
+            <set_value name="$lmWhy" exact="''"/>
+            <set_value name="$lmApplied" exact="0"/>
+            <set_value name="$lmCaptured" exact="0"/>
+            <do_if value="not md.aic_loans.Loans.$Marked?">
+              <set_value name="md.aic_loans.Loans.$Marked" exact="table[]"/>
+            </do_if>
+            <set_value name="$lmKey" exact="'$' + $lmMode + $lmRef"/>
+            <do_if value="$lmRef != '' and md.aic_loans.Loans.$Marked.{$lmKey}?">
+              <set_value name="$lmOk" exact="1"/>
+              <set_value name="$lmWhy" exact="'repeat'"/>
+              <set_value name="$lmApplied" exact="md.aic_loans.Loans.$Marked.{$lmKey}.$a"/>
+              <set_value name="$lmCaptured" exact="md.aic_loans.Loans.$Marked.{$lmKey}.$c"/>
+            </do_if>
+            <do_elseif value="$lmRef == '' or $lmF == '' or $lmF == 'player' or not faction.{$lmF}?">
+              <set_value name="$lmWhy" exact="'fac'"/>
+            </do_elseif>
+            <do_elseif value="faction.{$lmF}.isrelationlocked">
+              <set_value name="$lmWhy" exact="'locked'"/>
+            </do_elseif>
+            <do_elseif value="faction.{$lmF}.isdiplomacyexcluded.{faction.player} or faction.player.isdiplomacyexcluded.{faction.{$lmF}}">
+              <set_value name="$lmWhy" exact="'excluded'"/>
+            </do_elseif>
+            <do_else>
+              <set_value name="$lmCur" exact="faction.{$lmF}.relationto.{faction.player}"/>
+              <do_if value="$lmMode == 'unmark'">
+                <set_value name="$lmNew" exact="[$lmCur + $lmApp, $lmCap].min"/>
+                <do_if value="$lmApp gt 0 and $lmNew gt $lmCur">
+                  <do_if value="not faction.{$lmF}.isdiplomacyexcluded.{faction.player} and not faction.player.isdiplomacyexcluded.{faction.{$lmF}}">
+                    <set_faction_relation faction="faction.{$lmF}" otherfaction="faction.player" value="$lmNew"/>
+                  </do_if>
+                  <do_else><debug_text text="'AIC STORY-PAIR relation change held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+                  <set_value name="$lmApplied" exact="$lmNew - $lmCur"/>
+                  <show_notification text="'Debt cleared with ' + faction.{$lmF}.knownname + ': your standing is restored'"/>
+                </do_if>
+                <set_value name="$lmOk" exact="1"/>
+              </do_if>
+              <do_else>
+                <set_value name="$lmFloor" exact="[$lmCur, faction.{$lmF}.relation.dock.min + 0.001].min"/>
+                <set_value name="$lmNew" exact="[$lmCur - $lmD, $lmFloor, -0.099].max"/>
+                <do_if value="$lmD gt 0 and $lmD le 0.05 and $lmNew lt $lmCur">
+                  <do_if value="not faction.{$lmF}.isdiplomacyexcluded.{faction.player} and not faction.player.isdiplomacyexcluded.{faction.{$lmF}}">
+                    <set_faction_relation faction="faction.{$lmF}" otherfaction="faction.player" value="$lmNew"/>
+                  </do_if>
+                  <do_else><debug_text text="'AIC STORY-PAIR relation change held: diplomacy is currently excluded for this pair by the game'" filter="general"/></do_else>
+                  <set_value name="$lmApplied" exact="$lmCur - $lmNew"/>
+                  <set_value name="$lmCaptured" exact="$lmCur"/>
+                  <set_value name="$lmOk" exact="1"/>
+                  <show_notification text="'Posted as a debtor by ' + faction.{$lmF}.knownname"/>
+                  <run_actions ref="md.ai_influence_galaxynews.Log_write">
+                    <param name="title" value="'Posted as a Debtor'"/>
+                    <param name="body" value="faction.{$lmF}.knownname + ' has posted you as a debtor for the loan you defaulted on. Your standing with them has fallen; it is restored when you repay.'"/>
+                    <param name="cat" value="'general'"/><param name="tab" value="'econ'"/><param name="fac" value="faction.{$lmF}"/>
+                  </run_actions>
+                </do_if>
+                <do_else>
+                  <set_value name="$lmWhy" exact="'floor'"/>
+                </do_else>
+              </do_else>
+              <do_if value="$lmOk == 1">
+                <set_value name="md.aic_loans.Loans.$Marked.{$lmKey}" exact="table[$a = $lmApplied, $c = $lmCaptured]"/>
+              </do_if>
+            </do_else>
+            <debug_text text="'AIC LOAN ' + $lmMode + ' ' + $lmRef + ' (' + $lmF + '): ok=' + $lmOk + ' applied=' + $lmApplied + ' captured=' + $lmCaptured + ' ' + $lmWhy" filter="general"/>
+            <raise_lua_event name="'AIChat.loan_marked'" param="'ref=' + $lmRef + '|mode=' + $lmMode + '|ok=' + $lmOk + '|applied=' + $lmApplied + '|captured=' + $lmCaptured + '|why=' + $lmWhy"/>
+          </actions>
+        </cue>
+        <!-- the ships he could pledge (or, for a decision, his ships now): M/L/XL, operational, not the one he is in; top 12 by
+             fitted value. fr = the loan a lender is deciding on. -->
+        <cue name="Loan_here" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'loan_here'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'loan_here'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$lhFor" exact="if event.param3.$fr? then event.param3.$fr else ''"/>
+            <find_ship name="$lhAll" space="player.galaxy" owner="faction.player" class="[class.ship_m, class.ship_l, class.ship_xl]" checkoperational="true" multiple="true" recursive="true"/>
+            <sort_list list="$lhAll" sortbyvalue="loop.element.value" sortdescending="true"/>
+            <set_value name="$lhW" exact="''"/>
+            <set_value name="$lhN" exact="0"/>
+            <do_for_each name="$lhs" in="$lhAll">
+              <do_if value="$lhN lt 12 and $lhs.idcode? and not (player.occupiedship? and $lhs == player.occupiedship) and not (player.entity? and player.entity.hascontext.{$lhs})">
+                <set_value name="$lhW" exact="$lhW + (if $lhW != '' then '^' else '') + $lhs.idcode + '~' + $lhs.knownname + '~' + ($lhs.value / 1Cr)i"/>
+                <set_value name="$lhN" operation="add"/>
+              </do_if>
+            </do_for_each>
+            <debug_text text="'AIC LOAN ships at hand: ' + $lhN + (if $lhFor != '' then ' (for the decision on ' + $lhFor + ')' else '')" filter="general"/>
+            <raise_lua_event name="'AIChat.loan_here'" param="'fr=' + $lhFor + '|ships=' + $lhW"/>
+          </actions>
+        </cue>
+        <!-- READ ONLY: what the pay-once record says was paid on a ref (-1 = never). Lua asks for every offer on its books when it
+             reads them, so a save that fell between this file paying and Lua writing its books still gets the loan booked. -->
+        <cue name="Loan_check" instantiate="true" namespace="this">
+          <conditions>
+            <check_any>
+              <event_ui_triggered screen="'ai_influence'" control="'loan_check'"/>
+              <event_object_signalled object="player.entity" param="'aic_rt'" param2="'loan_check'"/>
+            </check_any>
+          </conditions>
+          <actions>
+            <set_value name="$lkRef" exact="if event.param3.$ref? then event.param3.$ref else ''"/>
+            <set_value name="$lkF" exact="if event.param3.$fac? then event.param3.$fac else ''"/>
+            <set_value name="$lkWas" exact="-1"/>
+            <set_value name="$lkAcct" exact="0"/>
+            <do_if value="$lkRef != '' and md.aic_loans.Loans.$Paid? and md.aic_loans.Loans.$Paid.{'$' + $lkRef}?">
+              <set_value name="$lkWas" exact="md.aic_loans.Loans.$Paid.{'$' + $lkRef}"/>
+            </do_if>
+            <do_if value="$lkF != '' and $lkF != 'player' and faction.{$lkF}? and faction.{$lkF}.hasownaccount">
+              <set_value name="$lkAcct" exact="1"/>
+            </do_if>
+            <do_if value="md.aic_loans.Loans.$PaidAcct? and md.aic_loans.Loans.$PaidAcct.{'$' + $lkRef}?">
+              <set_value name="$lkAcct" exact="md.aic_loans.Loans.$PaidAcct.{'$' + $lkRef}"/>
+            </do_if>
+            <debug_text text="'AIC LOAN check ' + $lkRef + ' (' + $lkF + '): paid on record ' + $lkWas" filter="general"/>
+            <raise_lua_event name="'AIChat.loan_checked'" param="'ref=' + $lkRef + '|was=' + $lkWas + '|acct=' + $lkAcct"/>
+          </actions>
+        </cue>
+      </cues>
+    </cue>
+  </cues>
+</mdscript>
