@@ -1,7 +1,7 @@
 x4 AiLive - install
 ===================
 
-1. Install and start Player2 (https://player2.game). The mod talks to it on http://127.0.0.1:4315.
+1. Install and launch Nirosystem (https://nirosystem.site/download). The mod can interact with Nirosystem.
 2. Copy the x4_ai_influence folder from this zip into:
        <Steam>/steamapps/common/X4 Foundations/extensions/
    Keep the folder name exactly x4_ai_influence - it is the extension ID.
@@ -12,3 +12,22 @@ No other mod is needed.
 The three library files in the lua3p folder are explained here, with their source and checksums:
     https://github.com/KennyG1990/AiLive/blob/main/docs/ABOUT-THE-DLLS.md
 Releases, guide and issues: https://github.com/KennyG1990/AiLive
+
+Russian localization
+====================
+
+This copy of the mod already has the Russian interface installed. To apply the translation to
+another (for example newer) copy of the original mod, use the installer:
+
+1. Copy the contents of the "Script for adding Russian localization" folder into the mod folder
+   (next to content.xml and ui.xml).
+2. Run apply_ru.bat (double click), or from a command line:
+       py -X utf8 apply_ru.py --root "<X4 folder>\extensions\x4_ai_influence"
+   Python 3 is required; no third-party packages are needed.
+
+The script checks every anchor before writing anything, keeps a backup in ru_patch\backup\ and
+rolls everything back if the result fails verification. See README.md and
+"Script for adding Russian localization"\COMPATIBILITY.md for details.
+
+Russian translation: the work of the Nirosystem team.
+Original mod: Moshine - https://github.com/KennyG1990/AiLive
