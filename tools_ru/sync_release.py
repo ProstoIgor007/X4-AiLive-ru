@@ -23,7 +23,7 @@ PATCH = os.path.join(HERE, 'ru_patch')
 INSTALLERS = (('installer.py', 'apply_ru.py'), ('installer.bat', 'apply_ru.bat'))
 RELEASE = os.path.join(ROOT, 'Script for adding Russian localization')
 
-CARRIERS = ('aic_ru.lua', 'aic_ru_dict.lua', 'aic_langprompt.lua')
+CARRIERS = ('aic_ru.lua', 'aic_ru_dict.lua', 'aic_langprompt.lua', 'aic_ru_words.lua')
 
 
 def copy_tree(src, dst, skip=()):

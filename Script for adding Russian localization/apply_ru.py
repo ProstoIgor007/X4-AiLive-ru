@@ -6,7 +6,7 @@ AiLive — установщик русской локализации (RU).
 Скрипт кладётся в корень мода AiLive (рядом с content.xml и ui.xml) вместе с папкой ru_patch.
 Он добавляет в мод перевод интерфейса и несколько дополнительных правок:
 
-  * три файла-носителя: aic_ru_dict.lua, aic_ru.lua, aic_langprompt.lua;
+  * четыре файла-носителя: aic_ru_dict.lua, aic_ru.lua, aic_langprompt.lua, aic_ru_words.lua;
   * подключение в ui.xml;
   * вкладку PROMPTS в SETTINGS > OTHER и настройку языка ответов нейросети;
   * фикс окна первичного чата (необязательный патч).
@@ -49,7 +49,7 @@ REQUIRED_ROOT = ("content.xml", "ui.xml", "ui/addons/ai_influence_chat")
 CYR = re.compile(r"[\u0400-\u04FF]")
 # Patches that on purpose add Russian words to the mod code (the governor reader hears Russian
 # orders). Their Cyrillic is subtracted from the "no Russian text in the mod sources" check.
-CYR_OK_PATCHES = {"uix_gov_ru", "uix_gov_ru_update"}
+CYR_OK_PATCHES = {"uix_gov_ru", "uix_gov_ru_update", "market_ru_words", "uix_ru_orders"}
 
 _log_lines: list[str] = []
 

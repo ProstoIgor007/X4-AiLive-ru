@@ -56,6 +56,9 @@ end
 local WORDS = { " buy ", " buying ", " buys ", " purchase ", " sell ", " selling ", " sells ", " sale ", " price ", " prices ", " priced ",
     " cost ", " costs ", " cheap ", " cheapest ", " market ", " markets ", " goods ", " wares ", " ware ", " cargo ", " trade ", " trading ",
     " stock ", " offer ", " offers ", " profit ", " demand " }
+-- RU: the same test for Russian trade words (MarketAsks lowercases the text and pads it with spaces)
+for _, w in ipairs({ " куп", " покуп", " прода", " цен", " стоим", " дешев", " дёшев", " рын", " товар", " груз", " торг",
+    " запас", " предлож", " прибыл", " спрос", " ассортимент", " скол" }) do WORDS[#WORDS + 1] = w end
 function A.MarketAsks(text)
     local q = " " .. s(text):lower():gsub("[%p]", " ") .. " "
     for _, w in ipairs(WORDS) do if q:find(w, 1, true) then return true end end

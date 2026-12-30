@@ -303,5 +303,7 @@
     <!-- RU localization: dictionary first, then the widget hook that shows its Russian text -->
     <file name="ui/addons/ai_influence_chat/aic_ru_dict.lua" />
     <file name="ui/addons/ai_influence_chat/aic_ru.lua" />
+    <!-- RU localization: Russian words for the deterministic text readers (loaded last) -->
+    <file name="ui/addons/ai_influence_chat/aic_ru_words.lua" />
   </environment>
 </addon>

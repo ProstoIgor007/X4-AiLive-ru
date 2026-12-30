@@ -8386,6 +8386,53 @@ function AI_Influence.CommandsFromPlayerText(text, olist, reply, ctx)
     for _, o in ipairs(olist or {}) do
         if type(o) == "table" then have[tostring(o.verb):lower() .. "|" .. tostring(o.ship or o.who or "")] = true end
     end
+
+    -- RU: Russian orders. The words the player types in Russian (the same recovery as the English lines below).
+    do
+        local function ruLow(s)
+            s = tostring(s or "")
+            s = s:gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end)
+            s = s:gsub("\208([\144-\159])", function(c) return "\208" .. string.char(c:byte() + 32) end)
+            s = s:gsub("\208([\160-\175])", function(c) return "\209" .. string.char(c:byte() - 32) end)
+            s = s:gsub("\208\129", "\209\145")
+            return s
+        end
+        local ru = ruLow(text)
+        local function ruHas(...)
+            for _, w in ipairs({ ... }) do if ru:find(w, 1, true) then return true end end
+            return false
+        end
+        -- take <ID> under your command / into your squadron
+        if ruHas("под своё команд", "под свое команд", "под твоё команд", "под твое команд", "под твоим команд",
+                 "в свою эскадриль", "в свою эскадр", "в свой флот", "в твою эскадриль")
+            and ruHas("возьм", "бер", "прими", "принять", "включ") then
+            for id in string.gmatch(text, "%f[%w](%u%u%u%-%d%d%d)%f[%W]") do
+                if not have["form_up|" .. id] then out[#out + 1] = { verb = "form_up", ship = id, count = 1 } end
+            end
+        end
+        -- formation: клин / линия / колонна / круг / крест
+        if ruHas("формаци", "строй", "перестро", "клин", "в линию", "колонн", "кильватер", "в круг", "круго", "крест") and not have["formation|"] then
+            local shape
+            if ruHas("клин", "клином", "углом", "клинья") then shape = "v"
+            elseif ruHas("лини", "в линию") then shape = "line"
+            elseif ruHas("колонн", "кильватер") then shape = "column"
+            elseif ruHas("в круг", "круго", "по кругу") then shape = "circle"
+            elseif ruHas("крест", "крестом") then shape = "cross" end
+            if shape then out[#out + 1] = { verb = "formation", shape = shape } end
+        end
+        -- you are relieved / stand down from the mission
+        if ruHas("снять с команд", "снимаю тебя с", "снимаю с должност", "снять с должност", "освобождаю от должност",
+                 "освободить от команд", "отстраняю тебя", "отстраняю от команд", "больше не командуешь")
+            and not have["relieve|"] then
+            out[#out + 1] = { verb = "relieve" }
+        end
+        -- hold position (never on a question)
+        if not text:find("?", 1, true) and not have["hold|"]
+            and ruHas("держи позиц", "держите позиц", "стой на месте", "оставайся на месте", "оставайся здесь",
+                      "оставайтесь здесь", "не двигайся", "не двигайтесь", "жди здесь", "стой здесь") then
+            out[#out + 1] = { verb = "hold" }
+        end
+    end
     -- take / place <ID> under your command | into your squadron
     if (low:find("under your command", 1, true) or low:find("into your squadron", 1, true) or low:find("into your fleet", 1, true))
         and (low:find("take", 1, true) or low:find("plac", 1, true) or low:find("assign", 1, true)) then

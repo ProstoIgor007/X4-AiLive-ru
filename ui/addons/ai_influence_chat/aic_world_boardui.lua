@@ -139,6 +139,11 @@ local function draw(frame, x, y, w, h)
         gg[1]:createButton({ active = true, bgColor = C.head, highlightColor = C.sel }):setText("GETTING STARTED", { halign = "center", fontsize = K.font(7) })
         gg[1].handlers.onClick = act(function() hub.tab = "GUIDE" end)
     end
+    if hub.extraTabs and hub.extraTabs.GUIDE then   -- RU: the handbook of the mod itself, under the buttons above
+        local mg = nt:addRow(true, { bgColor = C.clear })
+        mg[1]:createButton({ active = true, bgColor = C.head, highlightColor = C.sel }):setText("MOD GUIDE", { halign = "center", fontsize = K.font(7) })
+        mg[1].handlers.onClick = act(function() if A._guideUI then A._guideUI.view = "GUIDE" end; hub.tab = "GUIDE" end)
+    end
 
     -- ================================================================ #265 slice 2b: YOUR PEOPLE (its own branch, drawn by aic_past.lua)
     if ui.page == "YOUR PEOPLE" then

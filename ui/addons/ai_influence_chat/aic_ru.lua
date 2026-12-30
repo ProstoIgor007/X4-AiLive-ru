@@ -154,6 +154,48 @@ end
 
 ruTemplate = function(s)
 
+    -- ==== COMM RAIL: left and right columns of the comm window (aic_comm.lua, aic_uix.lua) ====
+    do
+        local c1, c2
+        -- "She has not recorded anything about you yet."
+        if s == "She has not recorded anything about you yet." then return "Она пока ничего о вас не записала." end
+        if s == "He has not recorded anything about you yet." then return "Он пока ничего о вас не записал." end
+        -- "Nothing on record to cite yet. Leverage is built from what she has actually seen you do."
+        if s == "Nothing on record to cite yet. Leverage is built from what she has actually seen you do." then
+            return "Пока нечего цитировать. Рычаг строится из того, что она действительно видела своими глазами."
+        end
+        if s == "Nothing on record to cite yet. Leverage is built from what he has actually seen you do." then
+            return "Пока нечего цитировать. Рычаг строится из того, что он действительно видел своими глазами."
+        end
+        -- "ALLIED  28" (relation word and its number)
+        c1, c2 = s:match("^([A-Z]+)  (%-?%d+)$")
+        if c1 then
+            local t = A.RuTranslate(c1)
+            if t ~= c1 then return t .. "  " .. c2 end
+        end
+        -- "encrypted - <sector>"
+        c1 = s:match("^encrypted %- (.+)$")
+        if c1 then return "шифровано - " .. c1 end
+        -- "Authority Tier 3"
+        c1 = s:match("^Authority Tier (%d+)$")
+        if c1 then return "Уровень полномочий " .. c1 end
+        -- "Authority - <scope>"
+        c1 = s:match("^Authority %- (.+)$")
+        if c1 then return "Полномочия - " .. c1 end
+        -- "NEUTRAL - 2 detected lies"
+        c1, c2 = s:match("^(.-) %- (%d+) detected lies?$")
+        if c1 then
+            local t = A.RuTranslate(c1)
+            return t .. " - замечено " .. c2 .. " " .. ruPlural(c2, "ложь", "лжи", "лжей")
+        end
+        -- "ON THE TABLE - <kind>"
+        c1 = s:match("^ON THE TABLE %- (.+)$")
+        if c1 then
+            local t = A.RuTranslate(c1)
+            return "НА СТОЛЕ - " .. t
+        end
+    end
+
     -- ==== CORPS BOARD: the ladder, the Orders of the Day and the Corps Log (aic_corps_board.lua, aic_corps_boardui.lua, aic_corps.lua) ====
     do
     local c1, c2, c3, c4, c5, c6
@@ -969,6 +1011,66 @@ ruTemplate = function(s)
             if t ~= sro then return sfa .. " " .. t end
         end
     end
+    -- ==== GUIDE (aic_guide_ui.lua) and YOUR PEOPLE (aic_past.lua): the strip, the list headings and the buttons ====
+    do
+        local c1, c2, c3, c4
+        -- "YOUR FIRST DAYS  3 / 9"
+        c1, c2 = s:match("^YOUR FIRST DAYS  (%d+) / (%d+)$")
+        if c1 then return "ВАШИ ПЕРВЫЕ ДНИ  " .. c1 .. " / " .. c2 end
+        -- "3 of 9 done"
+        c1, c2 = s:match("^(%d+) of (%d+) done$")
+        if c1 then return c1 .. " из " .. c2 .. " готово" end
+        -- "15 pages" / "28 words"
+        c1 = s:match("^(%d+) pages$")
+        if c1 then return c1 .. " " .. ruPlural(c1, "страница", "страницы", "страниц") end
+        c1 = s:match("^(%d+) words$")
+        if c1 then return c1 .. " " .. ruPlural(c1, "слово", "слова", "слов") end
+        -- "Getting started: FIRST DAYS   SETTINGS > OTHER > INTERFACE"
+        c1, c2 = s:match("^Getting started: (.-)   SETTINGS > OTHER > INTERFACE$")
+        if c1 then
+            local m = A.RuTranslate(c1)
+            local sp = A.RuTranslate("SETTINGS > OTHER > INTERFACE")
+            return "Начало работы: " .. m .. "   " .. sp
+        end
+        -- "SHOW ME - CORPS" / "OPEN CORPS"
+        c1 = s:match("^SHOW ME %- ([%u]+)$")
+        if c1 then
+            local t = A.RuTranslate(c1)
+            if t ~= c1 then return "ПОКАЗАТЬ - " .. t end
+        end
+        c1 = s:match("^OPEN ([%u]+)$")
+        if c1 then
+            local t = A.RuTranslate(c1)
+            if t ~= c1 then return "ОТКРЫТЬ " .. t end
+        end
+        -- "FOUND - 12" / "FOUND - 12, THE FIRST 8 SHOWN"
+        c1, c2 = s:match("^FOUND %- (%d+), THE FIRST (%d+) SHOWN$")
+        if c1 then return "НАЙДЕНО - " .. c1 .. ", ПОКАЗАНЫ ПЕРВЫЕ " .. c2 end
+        c1 = s:match("^FOUND %- (%d+)$")
+        if c1 then return "НАЙДЕНО - " .. c1 end
+        -- "20105 people serve you. Find one by name above - or speak with them and press THEIR FILE on the channel."
+        c1 = s:match("^(%d+) people serve you%. Find one by name above %- or speak with them and press THEIR FILE on the channel%.$")
+        if c1 then return c1 .. " чел. на службе. Найдите по имени выше — или поговорите с ними и нажмите ИХ ДЕЛО в канале." end
+        -- "COMPANIONS - 0 OF 6"
+        c1, c2 = s:match("^COMPANIONS %- (%d+) OF (%d+)$")
+        if c1 then return "СПУТНИКИ - " .. c1 .. " ИЗ " .. c2 end
+        -- "All 6 companion slots are taken"
+        c1 = s:match("^All (%d+) companion slots are taken$")
+        if c1 then return "Все " .. c1 .. " " .. ruPlural(c1, "место спутника занято", "места спутников заняты", "мест спутников заняты") end
+        -- "Not used: this line binds them to you instead of telling their past."
+        c1 = s:match("^Not used: this line (.-)%.$")
+        if c1 then return "Не используется: эта строка " .. A.RuTranslate(c1) .. "." end
+        -- "Your first days 3 of 9: read the news. Next: check your account." (A.GuideNotice, a notification)
+        c1, c2, c3, c4 = s:match("^Your first days (%d+) of (%d+): (.-)%. Next: (.+)%.$")
+        if c1 then
+            return "Ваши первые дни " .. c1 .. " из " .. c2 .. ": " .. A.RuTranslate(string.upper(c3)) .. ". Далее: " .. A.RuTranslate(string.upper(c4)) .. "."
+        end
+        c1, c2, c3 = s:match("^Your first days (%d+) of (%d+): (.-)%.$")
+        if c1 then return "Ваши первые дни " .. c1 .. " из " .. c2 .. ": " .. A.RuTranslate(string.upper(c3)) .. "." end
+        c1 = s:match("^Your first days: all (%d+) done%. The guide stays in the hub under THE WORLD%.$")
+        if c1 then return "Ваши первые дни: готово всё (" .. c1 .. "). Руководство остаётся в окне, в разделе МИР." end
+    end
+
     -- "WORD   WORD   +12" / "   s.2   Definitions" (parts joined by three spaces: a rail label, a contents row)
     if s:find("   ", 1, true) then
         local parts, changed, rest = {}, false, s
@@ -1388,17 +1490,35 @@ local function hookFrame(frame)
 end
 
 -- ---- install: wrap Helper.createFrameHandle once ----------------------------------------------------------
+-- RU: the mod shows its notifications through AddUITriggeredEvent - the message is translated, nothing else.
+-- It is wrapped here, after the widget hooks, and guarded: a missing or changed engine function must never
+-- stop the interface translation from installing.
+local function hookNotifications()
+    local H = rawget(_G, "Helper")
+    local oEvent = rawget(_G, "AddUITriggeredEvent")
+    if type(oEvent) ~= "function" or H._aicRuEvent then return end
+    H._aicRuEvent = true
+    _G.AddUITriggeredEvent = function(ns, ev, data, ...)
+        if type(data) == "table" and data.type == "show_notification" and type(data.message) == "string" then
+            local t = ruTranslateAll(data.message)
+            if t ~= data.message then data.message = t end
+        end
+        return oEvent(ns, ev, data, ...)
+    end
+end
+
 local function install()
     local H = rawget(_G, "Helper")
     if type(H) ~= "table" or type(H.createFrameHandle) ~= "function" then return false end
     if H._aicRuHooked then return true end
-    H._aicRuHooked = true
     local oCreate = H.createFrameHandle
     H.createFrameHandle = function(menu, properties)
         local f = oCreate(menu, properties)
         if f then hookFrame(f) end
         return f
     end
+    H._aicRuHooked = true
+    pcall(hookNotifications)
     log("hooks installed (" .. tostring(next(DICT) ~= nil and "dictionary loaded" or "empty dictionary") .. ")")
     return true
 end

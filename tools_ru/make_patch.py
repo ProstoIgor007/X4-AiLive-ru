@@ -357,7 +357,8 @@ end
 """
 
 
-ORIG_UIX_GOV_PREV = r"""-- RU: the same appointment / dismissal read from Russian words ("назначаю тебя губернатором Бездны",
+ORIG_UIX_GOV_PREV = r"""do
+-- RU: the same appointment / dismissal read from Russian words ("назначаю тебя губернатором Бездны",
 -- "увольняю с должности губернатора"). The model never appoints anyone - this deterministic reader is the
 -- only path - so it has to hear Russian as well as English. A case form of a sector name ("Бездны") is
 -- matched to the real sector name the game shows ("Бездна").
@@ -368,6 +369,17 @@ local function ruLowerGov(s)
     s = s:gsub("\208([\160-\175])", function(c) return "\209" .. string.char(c:byte() - 32) end)   -- R-YA
     s = s:gsub("\208\129", "\209\145")   -- YO
     return s
+end
+-- first n characters of a UTF-8 string, never cut in half ("Бездна" -> "Безд"): a case form of a sector name
+-- ("Бездны") shares the stem, so the real name the game shows is found
+local function ruStem(s, n)
+    local out, k = {}, 0
+    for ch in tostring(s or ""):gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+        k = k + 1
+        if k > n then break end
+        out[k] = ch
+    end
+    return table.concat(out)
 end
 local function ruGovSector(name)
     local low = ruLowerGov(name)
@@ -381,7 +393,7 @@ local function ruGovSector(name)
                 if nm and nm ~= "" then
                     local nlow = ruLowerGov(nm)
                     if low:find(nlow, 1, true) then return nm end
-                    local stem = (AI_Influence.UClip and AI_Influence.UClip(nlow, 5)) or nlow
+                    local stem = ruStem(nlow, 4)
                     if #stem >= 8 and low:find(stem, 1, true) then best = best or nm end
                 end
             end
@@ -394,15 +406,37 @@ local function ruGovernorCommand(t)
     local low = ruLowerGov(t)
     if not low:find("убернатор", 1, true) then return nil end   -- "губернатор" / "Губернатор" and every case form
     for _, k in ipairs({ "увольня", "уволить", "снимаю", "снять с должности", "освобожда", "освободить",
-                         "отстраня", "отстранить", "отзываю", "отозвать", "больше не губернатор", "не будешь губернатор",
+                         "отстраня", "отстранить", "отзываю", "отозвать", "больше не губернатор", "не будешь губернатор", "не губернатор", "не губернатором",
                          "разжаловать", "лишаю должности", "сложи полномочия", "сдай полномочия" }) do
         if low:find(k, 1, true) then return { kind = "dismiss" } end
     end
+    -- A question or a talk ABOUT governors is not an order: "Кого назначить губернатором?", "Может, назначить...?",
+    -- "Я хочу назначить тебя губернатором", "Ты будешь губернатором?", "Обсудим, кто станет губернатором".
+    if t:find("?", 1, true) then return nil end
+    local words = " " .. low:gsub("[^A-Za-z\128-\255]+", " ") .. " "
+    for _, k in ipairs({ "как насчет", "как насчёт", "что если", "а что если", "стоит ли", "может быть",
+                         "назначить ли", "кого назначить", "кто будет", "кто станет", "хотелось бы", "хотел бы",
+                         "хотела бы", "можно ли", "нужно ли", "надо ли", "пора назначить", "предлагаю назначить",
+                         "давай назначим", "давайте назначим" }) do
+        if low:find(k, 1, true) then return nil end
+    end
+    for _, k in ipairs({ "может", "возможно", "наверное", "пожалуй", "хочу", "хочется", "хочешь", "хотите",
+                         "желаешь", "желаете", "хотел", "хотела", "хотелось", "стоит", "следует", "нужно", "надо",
+                         "кого", "кто", "кому", "кем", "обсудим", "обсудить", "поговорим", "поговорить", "подумаем",
+                         "подумать", "рассмотрим", "предлагаю", "предложить", "если", "станет", "стал", "стала",
+                         "будет", "сможешь", "можете", "мог", "могла", "можно", "ли", "бы", "давай", "давайте",
+                         "вопрос", "вопросы" }) do
+        if words:find(" " .. k .. " ", 1, true) then return nil end
+    end
     local appoint = false
-    for _, k in ipairs({ "назнача", "назначь", "назначить", "назначу", "назначил", "назначила",
-                         "делаю тебя", "объявляю тебя", "ставлю тебя", "нарекаю тебя", "будешь губернатор",
-                         "прими должность", "принимай должность", "примешь должность", "принять должность",
-                         "принять данную должность", "принять эту должность" }) do
+    for _, k in ipairs({ "назначаю", "назначь", "назначил", "назначила", "назначу", "назначим",
+                         "делаю тебя", "делаю вас", "объявляю тебя", "объявляю вас", "ставлю тебя", "ставлю вас",
+                         "нарекаю тебя", "нарекаю вас", "будешь губернатор", "станешь губернатор",
+                         "прими должность", "принимай должность", "прими назначение", "принимай назначение",
+                         "примешь должность", "принять должность", "примешь назначение", "принять назначение",
+                         "назначени", "на роль губернатора", "на должность губернатора",
+                         "теперь губернатор", "теперь ты губернатор", "ты губернатор", "вы губернатор",
+                         "назначен", "назначена", "назначены", "назначено", "назначьте" }) do
         if low:find(k, 1, true) then appoint = true break end
     end
     if not appoint then return nil end
@@ -419,12 +453,14 @@ local function ruGovernorCommand(t)
     end
     return { kind = "appoint", sectors = sectors, text = t:sub(1, 600) }
 end
+    AI_Influence._RuGovernorCommand = ruGovernorCommand
+end
 
 function AI_Influence.GovernorCommand(text)
     local t = tostring(text or "")
     local low = t:lower()
     if not low:find("governor", 1, true) then
-        local okR, ru = pcall(ruGovernorCommand, t)
+        local okR, ru = pcall(AI_Influence._RuGovernorCommand, t)
         if okR and ru then return ru end
         return nil
     end
@@ -443,7 +479,8 @@ function AI_Influence.GovernorCommand(text)
         if part ~= "" and #sectors < math.max(1, math.min(3, tonumber(AI_Influence.GOV_SECTORS) or 2)) then sectors[#sectors + 1] = part end   -- SETTINGS: sectors per governor
     end
     return { kind = "appoint", sectors = sectors, text = t:sub(1, 600) }
-end"""
+end
+"""
 
 ORIG_UIX_DIAG_IO = r"""-- RU: a small file log for the Russian patches (the game's debug.log is not always written).
 -- The X4 sandbox exposes no C library through ffi (only the game's own exports), so the log goes
@@ -936,6 +973,22 @@ function menu.onCloseElement(dueToClose)
 end
 """
 
+
+ORIG_MARKET_WORDS = r"""local WORDS = { " buy ", " buying ", " buys ", " purchase ", " sell ", " selling ", " sells ", " sale ", " price ", " prices ", " priced ",
+    " cost ", " costs ", " cheap ", " cheapest ", " market ", " markets ", " goods ", " wares ", " ware ", " cargo ", " trade ", " trading ",
+    " stock ", " offer ", " offers ", " profit ", " demand " }"""
+
+NEW_MARKET_WORDS = ORIG_MARKET_WORDS + r"""
+-- RU: the same test for Russian trade words (MarketAsks lowercases the text and pads it with spaces)
+for _, w in ipairs({ " куп", " покуп", " прода", " цен", " стоим", " дешев", " дёшев", " рын", " товар", " груз", " торг",
+    " запас", " предлож", " прибыл", " спрос", " ассортимент", " скол" }) do WORDS[#WORDS + 1] = w end"""
+
+
+
+ORIG_UIX_ORDERS = "    -- take / place <ID> under your command | into your squadron" + chr(10)
+
+NEW_UIX_ORDERS = '\n    -- RU: Russian orders. The words the player types in Russian (the same recovery as the English lines below).\n    do\n        local function ruLow(s)\n            s = tostring(s or "")\n            s = s:gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end)\n            s = s:gsub("\\208([\\144-\\159])", function(c) return "\\208" .. string.char(c:byte() + 32) end)\n            s = s:gsub("\\208([\\160-\\175])", function(c) return "\\209" .. string.char(c:byte() - 32) end)\n            s = s:gsub("\\208\\129", "\\209\\145")\n            return s\n        end\n        local ru = ruLow(text)\n        local function ruHas(...)\n            for _, w in ipairs({ ... }) do if ru:find(w, 1, true) then return true end end\n            return false\n        end\n        -- take <ID> under your command / into your squadron\n        if ruHas("под своё команд", "под свое команд", "под твоё команд", "под твое команд", "под твоим команд",\n                 "в свою эскадриль", "в свою эскадр", "в свой флот", "в твою эскадриль")\n            and ruHas("возьм", "бер", "прими", "принять", "включ") then\n            for id in string.gmatch(text, "%f[%w](%u%u%u%-%d%d%d)%f[%W]") do\n                if not have["form_up|" .. id] then out[#out + 1] = { verb = "form_up", ship = id, count = 1 } end\n            end\n        end\n        -- formation: клин / линия / колонна / круг / крест\n        if ruHas("формаци", "строй", "перестро", "клин", "в линию", "колонн", "кильватер", "в круг", "круго", "крест") and not have["formation|"] then\n            local shape\n            if ruHas("клин", "клином", "углом", "клинья") then shape = "v"\n            elseif ruHas("лини", "в линию") then shape = "line"\n            elseif ruHas("колонн", "кильватер") then shape = "column"\n            elseif ruHas("в круг", "круго", "по кругу") then shape = "circle"\n            elseif ruHas("крест", "крестом") then shape = "cross" end\n            if shape then out[#out + 1] = { verb = "formation", shape = shape } end\n        end\n        -- you are relieved / stand down from the mission\n        if ruHas("снять с команд", "снимаю тебя с", "снимаю с должност", "снять с должност", "освобождаю от должност",\n                 "освободить от команд", "отстраняю тебя", "отстраняю от команд", "больше не командуешь")\n            and not have["relieve|"] then\n            out[#out + 1] = { verb = "relieve" }\n        end\n        -- hold position (never on a question)\n        if not text:find("?", 1, true) and not have["hold|"]\n            and ruHas("держи позиц", "держите позиц", "стой на месте", "оставайся на месте", "оставайся здесь",\n                      "оставайтесь здесь", "не двигайся", "не двигайтесь", "жди здесь", "стой здесь") then\n            out[#out + 1] = { verb = "hold" }\n        end\n    end\n' + ORIG_UIX_ORDERS
+
 DATA = {
     "schema": 1,
     "name": "AiLive Russian localization (RU)",
@@ -950,6 +1003,9 @@ DATA = {
         {"id": "langprompt", "src": "files/aic_langprompt.lua",
          "dst": "ui/addons/ai_influence_chat/aic_langprompt.lua",
          "description": "Language prompt for the neural network (SETTINGS > OTHER > PROMPTS)"},
+        {"id": "ru_words", "src": "files/aic_ru_words.lua",
+         "dst": "ui/addons/ai_influence_chat/aic_ru_words.lua",
+         "description": "Russian words for the deterministic text readers (market, attempts, orders, governor)"},
     ],
     "patches": [
         {
@@ -974,6 +1030,17 @@ DATA = {
             "marker": "aic_ru_dict.lua",
             "required": True,
             "description": "ui.xml: load the dictionary, then the widget hook",
+        },
+        {
+            "id": "ui_xml_ru_words",
+            "file": "ui.xml",
+            "kind": "insert_before",
+            "anchor": "  </environment>",
+            "content": '    <!-- RU localization: Russian words for the deterministic text readers (loaded last) -->\n'
+                       '    <file name="ui/addons/ai_influence_chat/aic_ru_words.lua" />\n',
+            "marker": "aic_ru_words.lua",
+            "required": False,
+            "description": "ui.xml: load the Russian readers after every mod module",
         },
         {
             "id": "hub_other_tab",
@@ -1081,9 +1148,29 @@ DATA = {
             "kind": "replace",
             "anchor": ORIG_UIX_GOV_PREV,
             "content": NEW_UIX_GOV,
-            "marker": "A question or a talk ABOUT governors is not an order",
+            "marker": "AI_Influence.UClip(nlow, 5)",
             "required": False,
             "description": "aic_uix.lua: updates an earlier Russian governor reader (before the question/discussion guard)",
+        },
+        {
+            "id": "market_ru_words",
+            "file": "ui/addons/ai_influence_chat/aic_market.lua",
+            "kind": "replace",
+            "anchor": ORIG_MARKET_WORDS,
+            "content": NEW_MARKET_WORDS,
+            "marker": "Russian trade words",
+            "required": False,
+            "description": "aic_market.lua: a Russian question about prices or goods is read as a market question",
+        },
+        {
+            "id": "uix_ru_orders",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_ORDERS,
+            "content": NEW_UIX_ORDERS,
+            "marker": "RU: Russian orders.",
+            "required": False,
+            "description": "aic_uix.lua: Russian fleet orders (form up, formation, relieve, hold position) are read from the player's words",
         },
         {
             "id": "uix_ru_diag",
@@ -1381,6 +1468,16 @@ DATA = {
             "marker": "RU_chat_open_exp",
             "required": False,
             "description": "md: stamp the moment the chat was asked to open over the expanded channel",
+        },
+        {
+            "id": "world_mod_guide",
+            "file": "ui/addons/ai_influence_chat/aic_world_boardui.lua",
+            "kind": "insert_after",
+            "anchor": '        gg[1].handlers.onClick = act(function() hub.tab = "GUIDE" end)\n    end',
+            "content": '\n    if hub.extraTabs and hub.extraTabs.GUIDE then   -- RU: the handbook of the mod itself, under the buttons above\n        local mg = nt:addRow(true, { bgColor = C.clear })\n        mg[1]:createButton({ active = true, bgColor = C.head, highlightColor = C.sel }):setText("MOD GUIDE", { halign = "center", fontsize = K.font(7) })\n        mg[1].handlers.onClick = act(function() if A._guideUI then A._guideUI.view = "GUIDE" end; hub.tab = "GUIDE" end)\n    end',
+            "marker": "MOD GUIDE",
+            "required": False,
+            "description": "aic_world_boardui.lua: the MOD GUIDE button under the GETTING STARTED button (opens the GUIDE tab on THE GUIDE view)",
         },
     ],
 }
