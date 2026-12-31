@@ -794,6 +794,7 @@ R["output.json"] = function(T)
         .. ' "reply":"<what you SAY OUT LOUD, in character, between ' .. ((AI_Influence.ReplyRange and select(1, AI_Influence.ReplyRange())) or 200)
         .. ' and ' .. ((AI_Influence.ReplyRange and select(2, AI_Influence.ReplyRange())) or 450) .. ' characters. This is'
         .. ' the ONLY thing the player hears. It is never a status line, a confirmation or a receipt.'
+        .. ' It carries NO JSON, field names or brackets: an order goes in the "orders" field, never in reply.'
         .. ' Even when you are also taking an action, SPEAK first - react to it, have an opinion,'
         .. ' sound like someone with a stake in what is happening>",'
         .. ' "internal_thoughts":"<one sentence the player NEVER sees - your private read of the'
@@ -1025,6 +1026,7 @@ R["contract.captain"] = function(T)
     local sys = ctx.situation_ship ~= "" and (' You captain the player!s ship ' .. tostring(ship) .. '.') or ""
     sys = sys .. ' If the player has'
         .. ' CLEARLY given you one of these orders in this exchange, also include'
+        .. ' "orders" as a field of its OWN at the top level of the same JSON, beside "reply" -'
         .. ' "orders":[{"verb":"adjust|withdraw|recon|search|message|promote|sell_best|mine_best|autotrade|automine|form_up|wing|recall|goto_sector|patrol|return|hold|attack|follow|deploy|explore|trade|mine|dock|launch|disband|buy|salvage|escort|resupply|move_to|formation|engage|board|follow|weapons_free|police|autosalvage|middleman|mine_here|dock_trade|autobuild|delegate|relieve|rename|callsign'
         .. '|collect|deploy_sat|deploy_beacon|deploy_probe|rescue|trade_update",'
         .. '"sector":"<EXACT sector name, or omit for the current sector>",'

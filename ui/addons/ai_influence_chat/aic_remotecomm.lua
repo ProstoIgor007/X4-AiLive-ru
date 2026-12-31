@@ -18,6 +18,17 @@ local C = ffi.C
 
 AI_Influence = AI_Influence or {}
 
+-- RU: the interact menu is vanilla's own menu, so the widget hooks of aic_ru.lua never see the lines we insert
+-- into it - translate them here through the same dictionary (aic_ru_dict.lua, loaded after this file).
+local function tr(s)
+    local f = AI_Influence and AI_Influence.RuTranslate
+    if type(f) == "function" then
+        local ok, r = pcall(f, s)
+        if ok and type(r) == "string" and r ~= "" then return r end
+    end
+    return s
+end
+
 local function log(msg)
     if DebugError then DebugError("[AICHAT][RCOMM] " .. tostring(msg)) end
     -- RU: the same line goes to the Russian diagnostic file (aic_ru_diag.txt), see AI_Influence.RuDiag
@@ -164,8 +175,8 @@ local function patch(menu)
                 return (e.script ~= nil and e.script == menu.buttonComm) or (commMOT ~= nil and e.mouseOverText == commMOT)
             end
             if AI_Influence.RemoteCommOffer(isobj, isplayer, hasnpc, menu.actions, vanillaComm) then
-                menu.insertInteractionContent("main", { type = "comm", text = "Comm-link (AiLive)", script = function() return remoteComm(menu) end,
-                    mouseOverText = "Open a channel to whoever is in command aboard - then choose Speak to AI" })
+                menu.insertInteractionContent("main", { type = "comm", text = tr("Comm-link (AiLive)"), script = function() return remoteComm(menu) end,
+                    mouseOverText = tr("Open a channel to whoever is in command aboard - then choose Speak to AI") })
                 inserted = true
             end
             -- #853 "Hail <name>" (Ken 2026-10-26 renamed it from Talk to <name>): straight into the chat, beside vanilla Comm
@@ -174,18 +185,18 @@ local function patch(menu)
                 local actor = ents and ents[1]
                 local okN, name = pcall(GetComponentData, actor, "name")
                 name = (okN and name and name ~= "") and tostring(name) or nil
-                menu.insertInteractionContent("main", { type = "aic_talk", text = name and ("Hail " .. name) or "Hail whoever is in command",
+                menu.insertInteractionContent("main", { type = "aic_talk", text = name and (tr("Hail: ") .. name) or tr("Hail whoever is in command"),
                     script = function() return talk(menu, actor, name) end,
-                    mouseOverText = "Open a channel" .. (name and (" to " .. name) or "") })
+                    mouseOverText = name and (tr("Open a channel to ") .. name) or tr("Open a channel") })
                 inserted = true
             end
             -- #556 the battle tracker, on the player's own ships
             local isship = C.IsComponentClass(comp, "ship")
             local owned = isship and GetComponentData(ConvertStringTo64Bit(tostring(comp)), "isplayerowned") or false
             if AI_Influence.TrackerOffer(isship, owned) then
-                menu.insertInteractionContent("main", { type = "aic_tracker", text = "Battle Tracker (AiLive)",
+                menu.insertInteractionContent("main", { type = "aic_tracker", text = tr("Battle Tracker (AiLive)"),
                     script = function() return openTracker(menu) end,
-                    mouseOverText = "Your chain of command, its orders and the enemy picture as you know it" })
+                    mouseOverText = tr("Your chain of command, its orders and the enemy picture as you know it") })
                 inserted = true
             end
         end)

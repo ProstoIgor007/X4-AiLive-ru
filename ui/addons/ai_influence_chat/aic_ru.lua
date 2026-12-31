@@ -1278,6 +1278,487 @@ ruTemplate = function(s)
         if changed and #parts >= 2 then return table.concat(parts, " ") end
     end
     end
+    -- ==== RU: screens 2026-12-30 (officer file, corps, government, councils, inbox, orders) ====
+    do
+        local c1, c2, c3, c4
+        -- "HOLDING - <owner> space" / "<owner> space" (government file)
+        c1 = s:match("^HOLDING %- (.+) space$")
+        if c1 then return "ВЛАДЕНИЕ - пространство " .. c1 end
+        c1 = s:match("^(.+) space$")
+        if c1 then return "пространство " .. c1 end
+        -- "<name> - SECTOR GOVERNMENT"
+        c1 = s:match("^(.+) %- SECTOR GOVERNMENT$")
+        if c1 then return c1 .. " - ПРАВИТЕЛЬСТВО СЕКТОРА" end
+        -- "HOLDING - <NAME>"
+        c1 = s:match("^HOLDING %- (.+)$")
+        if c1 then return "ВЛАДЕНИЕ - " .. c1 end
+        -- "Holding - <sector>" / "Holding" (where the officer's ship stands)
+        c1 = s:match("^Holding %- (.+)$")
+        if c1 then return "Держит - " .. c1 end
+        if s == "Holding" then return "Держит" end
+        -- "In post for N days" / "Acting for N days"
+        c1 = s:match("^In post for (%d+) days?$")
+        if c1 then return "В должности " .. c1 .. " " .. ruPlural(c1, "день", "дня", "дней") end
+        c1 = s:match("^Acting for (%d+) days?$")
+        if c1 then return "И.о. " .. c1 .. " " .. ruPlural(c1, "день", "дня", "дней") end
+        -- "N battles, M kills"
+        c1, c2 = s:match("^(%d+) battles, (%d+) kills$")
+        if c1 then return c1 .. " " .. ruPlural(c1, "бой", "боя", "боёв") .. ", уничтожено " .. c2 end
+        -- "ADMIRAL - THE FLEET" / "Admiral - the Fleet"
+        c1 = s:match("^(.+) %- THE FLEET$")
+        if c1 then
+            local t = A.RuTranslate(c1)
+            if t == c1 then t = A.RuTranslate(c1:lower():gsub("(%a)(%w*)", function(a, w) return a:upper() .. w end)) end
+            return ruUpper(t) .. " - ФЛОТ"
+        end
+        c1 = s:match("^(.+) %- the Fleet$")
+        if c1 then
+            local t = A.RuTranslate(c1)
+            return t .. " - Флот"
+        end
+        -- "46 - steady (recommends one, asks your leave)" (Confidence line in the officer file)
+        c1, c2, c3 = s:match("^(%d+) %- (unsure) %((.-)%)$")
+        if not c1 then c1, c2, c3 = s:match("^(%d+) %- (steady) %((.-)%)$") end
+        if not c1 then c1, c2, c3 = s:match("^(%d+) %- (bold) %((.-)%)$") end
+        if c1 then
+            local band = ({ unsure = "не уверен", steady = "уверен", bold = "решителен" })[c2]
+            local adv = ({ ["offers choices, asks you to decide"] = "предлагает варианты, просит решить вас",
+                           ["acts on own judgement, tells you"] = "действует по своему разумению, сообщает вам",
+                           ["recommends one, asks your leave"] = "рекомендует вариант, просит разрешения" })[c3]
+            if band and adv then return c1 .. " - " .. band .. " (" .. adv .. ")" end
+        end
+        -- "15 places under direct rule: A, B and 11 more."
+        c1, c2 = s:match("^(%d+) places under direct rule: (.*)$")
+        if c1 then
+            local names, n = c2:match("^(.*) and (%d+) more%.?$")
+            if names then c2 = names .. " и ещё " .. n end
+            return c1 .. " " .. ruPlural(c1, "место", "места", "мест") .. " под прямым управлением: " .. c2
+        end
+        -- standing orders line: "HUNT - ENGAGE ON SIGHT - UP TO ONE JUMP"
+        c1, c2, c3 = s:match("^(%u[%u ]+) %- (%u[%u ]+) %- (%u[%u ]+)$")
+        if c1 then
+            local a, b, c = A.RuTranslate(c1), A.RuTranslate(c2), A.RuTranslate(c3)
+            if a ~= c1 and b ~= c2 and c ~= c3 then return a .. " - " .. b .. " - " .. c end
+        end
+        -- "N UNREAD"
+        c1 = s:match("^(%d+) UNREAD$")
+        if c1 then return c1 .. " " .. ruPlural(c1, "непрочитанное", "непрочитанных", "непрочитанных") end
+        -- inbox titles
+        for _, p in ipairs({ { "^CONTACT UPDATE %- (.+)$", "ОБНОВЛЕНИЕ КОНТАКТА - " },
+                             { "^CONTACT ENDED %- (.+)$", "КОНТАКТ ЗАВЕРШЁН - " },
+                             { "^AFTER ACTION %- (.+)$", "ПОСЛЕ БОЯ - " },
+                             { "^URGENT STATION %- (.+)$", "СРОЧНО НА СТАНЦИИ - " },
+                             { "^URGENT CONTACT %- (.+)$", "СРОЧНО: КОНТАКТ - " } }) do
+            c1 = s:match(p[1])
+            if c1 then return p[2] .. c1 end
+        end
+        c1 = s:match("^URGENT (.+)$")
+        if c1 then return "СРОЧНО: " .. c1 end
+        -- "GNN WIRE - 8 items (part 1)"
+        c1, c2 = s:match("^GNN WIRE %- (%d+) items %(part (%d+)%)$")
+        if c1 then return "ЛЕНТА GNN - " .. c1 .. " " .. ruPlural(c1, "материал", "материала", "материалов") .. " (часть " .. c2 .. ")" end
+        -- "Your first days 7 of 9"
+        c1, c2 = s:match("^Your first days (%d+) of (%d+)$")
+        if c1 then return "Ваши первые дни " .. c1 .. " из " .. c2 end
+        -- "RECORDS 1 MIN AGO"
+        c1, c2 = s:match("^([A-Z]+) (%d+) MIN AGO$")
+        if c1 then
+            local t = A.RuTranslate(c1)
+            return (t ~= c1 and t or c1) .. " " .. c2 .. " " .. ruPlural(c2, "минуту", "минуты", "минут") .. " назад"
+        end
+        -- "HAIL <NAME>" / "HAIL THE MANAGER - <station>"
+        c1 = s:match("^HAIL THE MANAGER %- (.+)$")
+        if c1 then return "ВЫЗВАТЬ МЕНЕДЖЕРА - " .. c1 end
+        c1 = s:match("^HAIL (.+)$")
+        if c1 then return "ВЫЗОВ: " .. c1 end
+        -- "Fleet Career Manager since service day N: ..."
+        c1, c2 = s:match("^Fleet Career Manager since service day (%d+): (.*)$")
+        if c1 then return "Менеджер карьеры флота с " .. c1 .. "-го служебного дня: " .. c2 end
+        -- discipline orders
+        c1 = s:match("^REDUCE TO LIEUTENANT, TAKE THE SHIP, OUT OF THE CHAIN %(BAR (%d+)%)$")
+        if c1 then return "СНИЗИТЬ ДО ЛЕЙТЕНАНТА, ЗАБРАТЬ КОРАБЛЬ, ВНЕ ЦЕПОЧКИ (ПЛАНКА " .. c1 .. ")" end
+        c1 = s:match("^TAKE THE SHIP: (YES)$")
+        if not c1 then c1 = s:match("^TAKE THE SHIP: (NO)$") end
+        if c1 then return "ЗАБРАТЬ КОРАБЛЬ: " .. (c1 == "YES" and "ДА" or "НЕТ") end
+        c1, c2 = s:match("^RELIEVE OF POST: YES %(THE (BAR) TAKES IT%)$")
+        if not c1 then c1, c2 = s:match("^RELIEVE OF POST: YES %(THE (REDUCTION) TAKES IT%)$") end
+        if c1 then return "СНЯТЬ С ДОЛЖНОСТИ: ДА (" .. (c1 == "BAR" and "ПЛАНКА" or "ПОНИЖЕНИЕ") .. " ЭТО СДЕЛАЕТ)" end
+        c1 = s:match("^RELIEVE OF POST: (YES)$")
+        if not c1 then c1 = s:match("^RELIEVE OF POST: (NO)$") end
+        if c1 then return "СНЯТЬ С ДОЛЖНОСТИ: " .. (c1 == "YES" and "ДА" or "НЕТ") end
+        -- councils / strategy (aic_strategy.lua)
+        c1 = s:match("^relations with (.+) are hostile %(enemies, not yet at war%)$")
+        if c1 then return "отношения с " .. c1 .. ": враждебные (враги, ещё не война)" end
+        c1, c2 = s:match("^historic rivalry with (.+): (.*)$")
+        if c1 then return "историческое соперничество с " .. c1 .. ": " .. c2 end
+        c1, c2, c3, c4 = s:match("^(.+) is weak %((%d+) warships to our (%d+)%) and already at war with (.+)$")
+        if c1 then return c1 .. " слаб (" .. c2 .. " военных кораблей против наших " .. c3 .. ") и уже воюет с " .. c4 end
+        c1, c2 = s:match("^(.+) has (%d+) stations inside our sectors$")
+        if c1 then return c1 .. ": " .. c2 .. " " .. ruPlural(c2, "станция", "станции", "станций") .. " в наших секторах" end
+        c1, c2 = s:match("^at war with (.+)%. War%-weariness: (.*)$")
+        if c1 then
+            local w = c2
+            local a, b = c2:match("^unwearied %- at war for (%d+) h%.$")
+            if a then w = "не устали - воюют " .. a .. " ч." end
+            local r, l = c2:match("^unwearied %- at war with (%d+) realms, the longest (%d+) h%.$")
+            if r then w = "не устали - воюют с " .. r .. " " .. ruPlural(r, "государством", "государствами", "государствами") .. ", дольше всего " .. l .. " ч." end
+            return "воюет с " .. c1 .. ". Военная усталость: " .. w
+        end
+        c1 = s:match("^founded on: (.*)$")
+        if c1 then return "основано на: " .. c1 end
+        c1 = s:match("^(%d+) more of our stations ran out of energy cells$")
+        if c1 then return "ещё " .. c1 .. " " .. ruPlural(c1, "наша станция осталась", "наши станции остались", "наших станций остались") .. " без энергоячеек" end
+        c1 = s:match("^TO BECOME A DOMINION: own 5 sectors %(you: (%d+)%)$")
+        if c1 then return "ЧТОБЫ СТАТЬ ДОМИНИОНОМ: владеть 5 секторами (у вас: " .. c1 .. ")" end
+        -- workforce / steward (government file)
+        c1, c2 = s:match("^Policy: (.*)$")
+        if c1 then
+            local p = ({ ["Generous rations and open docks"] = "щедрый паёк и открытые доки",
+                         ["Welcoming quarters and steady rations"] = "уютные казармы и стабильный паёк",
+                         ["Balanced rations and dues"] = "сбалансированный паёк и взносы",
+                         ["Strict levies and tight rations"] = "строгие сборы и урезанный паёк",
+                         ["Harsh dues and ration cuts"] = "жёсткие сборы и урезание пайка" })[c1]
+            if p then return "Политика: " .. p end
+        end
+        c1, c2, c3 = s:match("^WORKERS %- (%a+) %(appeal (%d+) of 100%)$")
+        if c1 then
+            local b = ({ thriving = "ПРОЦВЕТАЮТ", steady = "СТАБИЛЬНО", strained = "НАПРЯЖЁННО", bleeding = "ТЕРЯЮТ ЛЮДЕЙ" })[c1:lower()] or c1
+            return "РАБОЧИЕ - " .. b .. " (привлекательность " .. c2 .. " из 100)"
+        end
+        c1, c2, c3 = s:match("^This month: (%d+) workers? arrived, (%d+) left$")
+        if c1 then return "В этом месяце: прибыло " .. c1 .. ", ушло " .. c2 end
+        c1 = s:match("^Driving them away: (.*)$")
+        if c1 then
+            local t = c1
+            t = t:gsub("war", "война"):gsub("plague", "эпидемия")
+            t = t:gsub("(%d+) hostile ship", "%1 враждебный корабль"):gsub("(%d+) hostile ships", "%1 враждебных кораблей")
+            return "Отталкивает их: " .. t
+        end
+        c1 = s:match("^Room for (%d+) more in the sector's habitats$")
+        if c1 then return "Есть место ещё для " .. c1 .. " в жилых отсеках сектора" end
+        -- "X has run out - production is waiting for it (N in store)"
+        c1, c2 = s:match("^(.+) has run out %- production is waiting for it %(([%d,]+) in store%)$")
+        if c1 then return c1 .. " закончился — производство ждёт его (на складе " .. c2 .. ")" end
+        -- "no cargo drones aboard (room for N drones)"
+        c1 = s:match("^no cargo drones aboard %(room for (%d+) drones%)$")
+        if c1 then return "на борту нет грузовых дронов (место для " .. c1 .. " дронов)" end
+        if s == "nobody lives aboard (it has no housing)" then return "на борту никто не живёт (нет жилья)" end
+        -- "X already engaging under standing combat orders."
+        c1 = s:match("^(.+) already engaging under standing combat orders%.$")
+        if c1 then return c1 .. " уже вступает в бой по постоянным боевым приказам." end
+        -- "Workforce shift (war): +1 arrived in X from Y."
+        c1, c2, c3, c4 = s:match("^Workforce shift %((.-)%)%: %+?(%d+) arrived in (.+) from (.+)$")
+        if c1 then
+            local cause = ({ war = "война", plague = "эпидемия", opportunity = "возможность" })[c1] or c1
+            return "Смена рабочей силы (" .. cause .. "): прибыло " .. c2 .. " в " .. c3 .. " из " .. c4
+        end
+        -- RU: the rest of the screen lines seen live 2026-12-30 (honours, councils, trade answers, inbox, log)
+        c1, c2 = s:match("^(%d+) more of our stations ran out of energy cells%: (.+)$")
+        if c1 then
+            local d = ruTemplate(c2) or c2
+            return "Ещё у " .. c1 .. " наших станций закончились энергоячейки: " .. d
+        end
+        c1, c2, c3 = s:match("^(.+) destroyed our (.+) around (.+)$")
+        if c1 then return c1 .. " уничтожил нашу " .. c2 .. " в секторе " .. c3 end
+        c1 = s:match("^the council was called into session%: (.+)$")
+        if c1 then return "совет был созван: " .. (ruTemplate(c1) or c1) end
+        c1 = s:match("^this hour (.+)$")
+        if c1 then return "в этот час: " .. (ruTemplate(c1) or c1) end
+        c1 = s:match("^HONOURS %- (%d+) awards?$")
+        if c1 then return "НАГРАДЫ - " .. c1 end
+        c1 = s:match("^HONOURS %- (.+)$")
+        if c1 then return "НАГРАДЫ - " .. c1 end
+        c1 = s:match("^no council called %- next sitting (.+)$")
+        if c1 then return "совет не созван — следующее заседание через " .. c1 end
+        if s == "no council called" then return "совет не созван" end
+        if s == "the councils are not sitting (SETTINGS)" then return "советы не заседают (НАСТРОЙКИ)" end
+        c1, c2 = s:match("^(%d+) realms? called %- next sitting (.+)$")
+        if c1 then return "созвано государств: " .. c1 .. " — следующее заседание через " .. c2 end
+        c1 = s:match("^(%d+) realms? called$")
+        if c1 then return "созвано государств: " .. c1 end
+        c1 = s:match("^only sittings that involve (.+)$")
+        if c1 then return "только заседания с участием: " .. c1 end
+        c1, c2 = s:match("^(.-) %- accepted by (.+) %- the war is over$")
+        if c1 then return (A.RuTranslate(c1)) .. " — принято: " .. c2 .. " — война окончена" end
+        c1, c2 = s:match("^(.-) %- accepted by (.+)$")
+        if c1 then return (A.RuTranslate(c1)) .. " — принято: " .. c2 end
+        c1, c2 = s:match("^(.-) %- refused by (.+)$")
+        if c1 then return (A.RuTranslate(c1)) .. " — отклонено: " .. c2 end
+        c1, c2 = s:match("^(.-) %- countered by (.+)$")
+        if c1 then return (A.RuTranslate(c1)) .. " — встречное предложение от: " .. c2 end
+        c1 = s:match("^Urgent supply request from (.+)$")
+        if c1 then return "Срочный запрос на поставку от " .. c1 end
+        c1 = s:match("^EXAM RESULT %- (.+)$")
+        if c1 then return "РЕЗУЛЬТАТ ЭКЗАМЕНА - " .. c1 end
+        c1 = s:match("^signed %- (.+)$")
+        if c1 then return "подписано — " .. c1 end
+        -- RU: FLEET > OPERATIONS ROOM header, the officer menu and the dice read line (live 2026-12-30)
+        c1 = s:match("^CAMPAIGNS (%d+)$")
+        if c1 then return "КАМПАНИИ " .. c1 end
+        c1, c2, c3 = s:match("^campaigns: (%d+) known %- (%d+) under way %- (%d+) closed$")
+        if c1 then return "кампании: известно " .. c1 .. " — в работе " .. c2 .. " — закрыто " .. c3 end
+        c1 = s:match("^AI realms' campaigns: (.+)$")
+        if c1 then return "кампании ИИ-государств: " .. (A.RuTranslate(c1)) end
+        c1 = s:match("^agents may report: (.+)$")
+        if c1 then return "агенты могут сообщать: " .. (A.RuTranslate(c1)) end
+        c1 = s:match("^Read:%s*(.+)$")
+        if c1 then
+            local idw = ({ persuade = "убедить", bribe = "подкупить", threaten = "угрожать", deceive = "обмануть", poach = "переманить" })
+            local bw = ({ ["near-certain"] = "почти наверняка", likely = "вероятно", even = "поровну", risky = "рискованно",
+                          ["long shot"] = "почти безнадёжно", ["refused for now"] = "пока отказ" })
+            local parts, any = {}, false
+            for p in (c1 .. "  |  "):gmatch("(.-)%s*|%s*") do
+                local id, band = p:match("^(%a+):%s*(.+)$")
+                if id and idw[id] then any = true; parts[#parts + 1] = idw[id] .. ": " .. (bw[band] or band) end
+            end
+            if c1:find("he may be bluffing", 1, true) then any = true; parts[#parts + 1] = "возможно, он блефует" end
+            if any then return "Шансы:  " .. table.concat(parts, "  |  ") end
+        end
+        -- RU: FLEET > OPERATIONS ROOM - the board count, the state chips, the officer cards, the order flow
+        local c3, c4, c5, c6, c7, c8
+        c1, c2 = s:match("^(%d+) (OFFICERS?) ON THE BOARD$")
+        if c1 then return c1 .. " " .. ruPlural(c1, "ОФИЦЕР", "ОФИЦЕРА", "ОФИЦЕРОВ") .. " НА ДОСКЕ" end
+        c1, c2 = s:match("^(%d+) (LEADERS?) ON THE BOARD$")
+        if c1 then return c1 .. " " .. ruPlural(c1, "ЛИДЕР", "ЛИДЕРА", "ЛИДЕРОВ") .. " НА ДОСКЕ" end
+        local chipW = { ["UNDER WAY"] = "В ХОДУ", WAITING = "ЖДУТ", FAILED = "ОШИБКА", STANDING = "НЕСУТ СЛУЖБУ",
+                        IDLE = "БЕЗ ЗАДАЧ", ALL = "ВСЕ" }
+        c1, c2 = s:match("^([%u ]+) (%d+)$")
+        if c1 and chipW[c1] then return chipW[c1] .. " " .. c2 end
+        -- "no mission  |  now: trade run in Neptune  |  own ship only (3 idle)"
+        c1, c2, c3 = s:match("^(.-)  %|  now: (.-)  %|  (.-)$")
+        if c1 then
+            local ow = ({ ["trade run"] = "торговый рейс", ["auto-trade"] = "автоторговля", ["purchase run"] = "рейс закупки",
+                ["sales run"] = "рейс продажи", trade = "торговля", ["auto-mine"] = "автодобыча", mining = "добыча",
+                hold = "удержание позиции", patrol = "патруль", ["police patrol"] = "полицейский патруль", raid = "рейд",
+                attack = "атака", escort = "эскорт", guard = "охрана", dock = "док", move = "переход", retreat = "отход",
+                boarding = "абордаж", scouting = "разведка", prospecting = "поиск ресурсов", repair = "ремонт",
+                resupply = "пополнение запасов", decommission = "утилизация", salvage = "спасение обломков",
+                ["collection run"] = "рейс сбора", rescue = "спасение", undock = "отстыковка", ["deposit run"] = "рейс сдачи",
+                ["replacement ship order"] = "заказ корабля замены", ["fleet supply"] = "снабжение флота",
+                ["no orders"] = "без приказов" })
+            local op = c1
+            if op == "no mission" then op = "нет задания" elseif op == "their mission" then op = "своя операция" end
+            local now = ow[c2] or c2
+            local w0, sec0 = c2:match("^(.-) in (.+)$")
+            if w0 then now = (ow[w0] or w0) .. " в " .. sec0 end
+            local ships = c3
+            local idle = ships:match("^(.-) %((%d+) idle%)$")
+            if idle then ships = idle end
+            local idleN = c3:match("%((%d+) idle%)$")
+            if ships == "own ship only" then ships = "только свой корабль"
+            else
+                local n2, w2 = ships:match("^(%d+) ships? under them$")
+                if n2 then ships = n2 .. " " .. ruPlural(n2, "корабль", "корабля", "кораблей") .. " в подчинении" end
+            end
+            if idleN then ships = ships .. " (" .. idleN .. " без задач)" end
+            return op .. "  |  сейчас: " .. now .. "  |  " .. ships
+        end
+        c1 = s:match("^You %-> (.+)$")
+        if c1 then return "Вы → " .. c1 end
+        if s == "on record" then return "в записи" end
+        -- ORDER FLOW outcome + reason ("UNDER WAY - their ship is on it now")
+        local flowWhy = { ["their ship is on it now"] = "их корабль уже выполняет это", ["ran to its end"] = "выполнен до конца",
+            ["cancelled before it finished"] = "отменён до завершения", ["replaced by a newer order"] = "заменён новым приказом",
+            ["could no longer be carried out"] = "больше не может быть выполнен", ["the end was not seen"] = "конец не зафиксирован" }
+        c1, c2 = s:match("^([%u ]+) %- (.+)$")
+        if c1 and flowWhy[c2] then return (A.RuTranslate(c1)) .. " — " .. flowWhy[c2] end
+        -- "N hostile (S S / M M / L L) - nearest NAME, KM km - seen by WHO"
+        c1, c2, c3, c4, c5, c6, c7, c8 = s:match("^(%d+) hostile %((%d+) S / (%d+) M / (%d+) L%) %- nearest (.-), ([%d,%.]+) km %- seen by (.+)$")
+        if c1 then
+            return "врагов: " .. c1 .. " (" .. c2 .. " S / " .. c3 .. " M / " .. c4 .. " L) — ближайший: " .. c5 .. ", " .. c6
+                .. " км — видит: " .. c7
+        end
+        -- "Sector - Station - K kills / L lost"
+        c1, c2, c3, c4 = s:match("^(.-) %- (.+) %- (%d+) kills / (%d+) lost$")
+        if c1 then return c1 .. " — " .. c2 .. " — убито: " .. c3 .. " / потеряно: " .. c4 end
+        -- RU: the officer file (A.CareerPathLines, A.AppointEvidence, the bonds line, the clearance and the chart button)
+        c1, c2 = s:match("^Next: (.+) %- only time stands between them and it: (%d+) days?%.$")
+        if c1 then return "Следующее: " .. (A.RuTranslate(c1)) .. " — осталось только время: " .. c2 .. " " .. ruPlural(c2, "день", "дня", "дней") .. "." end
+        c1 = s:match("^Next: (.+)%.$")
+        if c1 then return "Следующее: " .. (A.RuTranslate(c1)) .. "." end
+        c1 = s:match("^Ready for (.+) %- promotion is given in person%.$")
+        if c1 then return "Готов к званию " .. (A.RuTranslate(c1)) .. " — повышение даётся лично." end
+        c1 = s:match("^Their record meets (.+); there is no place available in that grade%.$")
+        if c1 then return "Их послужной список соответствует званию " .. (A.RuTranslate(c1)) .. "; свободной должности в этом звании нет." end
+        if s == "The highest rank of the corps." then return "Высшее звание корпуса." end
+        -- "[OPERATIONS] the Order of Merit, ... - tour 1/5, operations 0/3"
+        c1, c2, c3 = s:match("^%[([%u ]+)%] (.-) %- (.+)$")
+        if c1 and c1 ~= "" and (c1 == "OPERATIONS" or c1 == "IN ACTION" or c1 == "BY ORDERS" or c1 == "A POSTING"
+                or c1 == "TIME" or c1 == "THE FLEET" or c1 == "IN PERSON") then
+            local lev = ({ OPERATIONS = "ОПЕРАЦИИ", ["IN ACTION"] = "В БОЮ", ["BY ORDERS"] = "ПО ПРИКАЗАМ",
+                           ["A POSTING"] = "НАЗНАЧЕНИЕ", TIME = "ВРЕМЯ", ["THE FLEET"] = "ФЛОТ", ["IN PERSON"] = "ЛИЧНО" })[c1]
+            local what = c2
+            local req = ({ ["the Order of Merit, a Silver Nova or a second Bronze Comet"] = "орден Заслуг, Серебряная Нова или второй Бронзовый Комета",
+                ["a Fleet Commendation, Bronze Comet or Meritorious Service Medal"] = "благодарность Флота, Бронзовая Комета или медаль За образцовую службу",
+                ["the Order of Merit or a Silver Nova"] = "орден Заслуг или Серебряная Нова",
+                ["the Distinguished Command Medal or the Fleet Cross"] = "медаль Отличного командования или Крест Флота",
+                ["a command of their own (the Command in Space insignia)"] = "собственное командование (знак «Командование в космосе»)",
+                ["a flag command (the Flag Command star)"] = "флагманское командование (звезда «Флагманское командование»)",
+                ["a flag command held"] = "занимает флагманское командование",
+                ["service in at least one campaign"] = "служба хотя бы в одной кампании",
+                ["service in at least two campaigns"] = "служба хотя бы в двух кампаниях",
+                ["campaign service and two battle stars"] = "служба в кампаниях и две боевые звезды",
+                ["a warfare qualification (Void Warfare pin, Strike Wings, Deep Recon badge or Logistics device)"] = "боевая квалификация (знак «Война в пустоте», Ударные крылья, знак Глубокой разведки или знак Логистики)",
+                ["personal decoration"] = "личная награда" })
+            what = req[what] or what
+            what = what:gsub("^(%d+) personal decorations?$", function(n) return n .. " " .. ruPlural(n, "личная награда", "личные награды", "личных наград") end)
+            local prog = c3
+            prog = prog:gsub("tour (%d+)/(%d+)", "выслуга %1/%2")
+            prog = prog:gsub("operations (%d+)/(%d+)", "операции %1/%2")
+            prog = prog:gsub("campaigns (%d+)/(%d+)", "кампании %1/%2")
+            prog = prog:gsub("battle stars (%d+)/(%d+)", "боевые звёзды %1/%2")
+            prog = prog:gsub("decorations (%d+)/(%d+)", "награды %1/%2")
+            prog = prog:gsub("recon (%d+)/(%d+)", "разведка %1/%2")
+            prog = prog:gsub("logistics (%d+)/(%d+)", "логистика %1/%2")
+            prog = prog:gsub("(%d+) more days?", "%1 " .. "дн.")
+            prog = prog:gsub("(%d+) open seats? he could take", function(n) return "свободных должностей: " .. n end)
+            prog = prog:gsub("no open seat he could take", "свободных должностей нет")
+            prog = prog:gsub("^needs a (.+)'s seat$", "нужна должность %1")
+            return "[" .. lev .. "] " .. what .. " — " .. prog
+        end
+        c1, c2 = s:match("^%[THE FLEET%] (.+) %- one rank below %- acting appointment only$")
+        if c1 then return "[ФЛОТ] " .. c1 .. " — на ступень ниже — только временное назначение" end
+        c1 = s:match("^%[THE FLEET%] (.+)$")
+        if c1 then return "[ФЛОТ] " .. (A.RuTranslate(c1)) end
+        c1, c2, c3, c4 = s:match("^(.-), (%d+) decorations?%(s%), (%d+) ships?%(s%) under him, now holds (.+)$")
+        if c1 then
+            return c1 .. ", наград: " .. c2 .. ", кораблей под началом: " .. c3 .. ", сейчас занимает " .. ruScope(c4)
+        end
+        c1, c2, c3 = s:match("^(%d+) decorations?%(s%), (%d+) ships?%(s%) under him$")
+        if c1 then return "наград: " .. c1 .. ", кораблей под началом: " .. c2 end
+        c1, c2, c3, c4 = s:match("^(.-), (%d+) decorations?, (%d+) ships? under him, now holds (.+)$")
+        if c1 then
+            return c1 .. ", наград: " .. c2 .. ", кораблей под началом: " .. c3 .. ", сейчас занимает " .. ruScope(c4)
+        end
+        c1, c2 = s:match("^(%d+) decorations?, (%d+) ships? under him$")
+        if c1 then return "наград: " .. c1 .. ", кораблей под началом: " .. c2 end
+        c1 = s:match("^(%d+) decoration%(s%)$")
+        if c1 then return "наград: " .. c1 end
+        c1 = s:match("^(%d+) ship%(s%) under him$")
+        if c1 then return "кораблей под началом: " .. c1 end
+        if s == "protege of" then return "протеже" end
+        c1 = s:match("^protege of (.+)$")
+        if c1 then return "протеже " .. c1 end
+        c1 = s:match("^now holds (.+)$")
+        if c1 then return "сейчас занимает " .. ruScope(c1) end
+        c1 = s:match("^(.-) %- one rank below %- acting appointment only$")
+        if c1 then return c1 .. " — на ступень ниже — только временное назначение" end
+        c1 = s:match("^(.-) %- one rank below %- acting appointment only %- promote him first %(a separate decision; a field promotion makes him acting in the rank%)$")
+        if c1 then return c1 .. " — на ступень ниже — только временное назначение — сначала повысьте (отдельное решение; полевое повышение делает его и.о. в этом звании)" end
+        -- RU: bonds ("Rival of X - took Y's command", "disputed the board's ...")
+        local bondWhy = function(w)
+            local a = w:match("^took (.-)'s command$")
+            if a then return "занял командование: " .. a end
+            a = w:match("^disputed the board's (.+)$")
+            if a then
+                local f = ({ reprimand = "выговор", concern = "замечание", relief = "отстранение" })[a] or a
+                return "оспорил решение комиссии: " .. f
+            end
+            return A.RuTranslate(w)
+        end
+        c1, c2 = s:match("^Rival of (.-) %- (.+)$")
+        if c1 then return "Соперник " .. c1 .. " — " .. bondWhy(c2) end
+        c1 = s:match("^Rival of (.+)$")
+        if c1 then return "Соперник " .. c1 end
+        c1 = s:match("^Protege of (.+)$")
+        if c1 then return "Протеже " .. c1 end
+        c1 = s:match("^Mentor to (.+)$")
+        if c1 then return "Наставник " .. c1 end
+        c1 = s:match("^Served with (.+)$")
+        if c1 then return "Служил с " .. c1 end
+        -- lower-case bonds on the officers' cards ("rival of X", "served with X", "fought beside X")
+        c1, c2 = s:match("^rival of (.-) %- (.+)$")
+        if c1 then return "соперник: " .. c1 .. " — " .. bondWhy(c2) end
+        c1 = s:match("^rival of (.+)$")
+        if c1 then return "соперник: " .. c1 end
+        c1 = s:match("^protege of (.+)$")
+        if c1 then return "протеже: " .. c1 end
+        c1 = s:match("^mentor to (.+)$")
+        if c1 then return "наставник: " .. c1 end
+        c1 = s:match("^served with (.+)$")
+        if c1 then return "служил с: " .. c1 end
+        c1 = s:match("^fought beside (.+)$")
+        if c1 then return "сражался вместе: " .. c1 end
+        if s == "since your records began" then return "с начала ваших записей" end
+        c1 = s:match("^SHOW (.-) ON THE CHART$")
+        if c1 then return "ПОКАЗАТЬ " .. string.upper(ruScope(c1)) .. " НА КАРТЕ" end
+        if s == "SHOW ON THE CHART" then return "ПОКАЗАТЬ НА КАРТЕ" end
+        -- "Катерина Джеймс advises waiting: <reason>" / " advises waiting on <scope>: <reason>"
+        c1, c2, c3 = s:match("^(.+) advises waiting on (.+): (.+)$")
+        if c1 then return c1 .. " советует подождать с " .. ruScope(c2) .. ": " .. c3 end
+        c1, c2 = s:match("^(.+) advises waiting: (.+)$")
+        if c1 then return c1 .. " советует подождать: " .. c2 end
+        c1, c2, c3 = s:match("^(.+) recommends (.+): (.+)$")
+        if c1 then return c1 .. " рекомендует " .. c2 .. ": " .. c3 end
+        -- RU: DOCTRINE - the standing break-off lines and their states
+        c1, c2 = s:match("^Break off at hull: (%d+)%% hull$")
+        if c1 then return "Отход при корпусе: " .. c1 .. "% корпуса" end
+        c1, c2 = s:match("^Break off at shield: (%d+)%% shields$")
+        if c1 then return "Отход при щитах: " .. c1 .. "% щитов" end
+        c1 = s:match("^Obeyed exactly: every captain breaks off at (%d+)%%%.$")
+        if c1 then return "Исполняется точно: каждый капитан отходит при " .. c1 .. "%." end
+        if s == "BUILT LINE" then return "ТИПОВАЯ НОРМА" end
+        if s == "YOUR ORDER" then return "ВАШ ПРИКАЗ" end
+        if s == "OFF" then return "ВЫКЛ" end
+        if s == "Each crew moves it with its piloting and morale: a veteran crew stays in longer." then
+            return "Каждый экипаж сдвигает его своим пилотированием и боевым духом: опытный экипаж держится дольше."
+        end
+        if s == "Shields never send a captain out of the fight." then return "Щиты никогда не уводят капитана из боя." end
+        if s == "Withdraw when badly hurt is OFF: under fire, your captains do not withdraw on these lines." then
+            return "Отход при тяжёлых повреждениях ВЫКЛ: под огнём ваши капитаны не отходят по этим нормам."
+        end
+        -- RU: FLEET > OPERATION - the title, the phase tabs, the task cards, the relay
+        c1 = s:match("^OPERATION (.+)$")
+        if c1 then return "ОПЕРАЦИЯ " .. string.upper(c1) end
+        c1 = s:match("^(.-)'s operation$")
+        if c1 then return "операция: " .. c1 end
+        c1, c2 = s:match("^PHASE (%d+) OF (%d+)$")
+        if c1 then return "ЭТАП " .. c1 .. " ИЗ " .. c2 end
+        c1, c2 = s:match("^PHASE (%d+) %- (.+)$")
+        if c1 then return "ЭТАП " .. c1 .. " — " .. (A.RuTranslate(c2)) end
+        if s == "This officer has no operation on file." then return "У этого офицера нет операции." end
+        c1 = s:match("^(.-) has no operation on file%.$")
+        if c1 then return c1 .. " — операции нет." end
+        c1, c2 = s:match("^Waits for Phase (%d+): it begins only when every task there has really ended%. Until then its orders are held, never sent early%.$")
+        if c1 then return "Ждёт этап " .. c1 .. ": он начинается, только когда все задачи там действительно завершены. До этого его приказы держатся и никогда не отправляются раньше." end
+        c1 = s:match("^Began when every task of Phase (%d+) had really ended%.$")
+        if c1 then return "Начат, когда все задачи этапа " .. c1 .. " действительно завершились." end
+        c1 = s:match("^(.+) Ended: the end of each task was seen%.$")
+        if c1 then
+            local base = ruTemplate(c1) or c1
+            return base .. " Закончено: конец каждой задачи был виден."
+        end
+        c1 = s:match("^(.+) It has passed, but its end was not seen on record%.$")
+        if c1 then
+            local base = ruTemplate(c1) or c1
+            return base .. " Он прошёл, но его конец не зафиксирован."
+        end
+        c1, c2 = s:match("^Target: (.+) %- for (%d+) min$")
+        if c1 then return "Цель: " .. c1 .. " — на " .. c2 .. " мин" end
+        c1, c2 = s:match("^Target: (.+) %- for (%d+) s$")
+        if c1 then return "Цель: " .. c1 .. " — на " .. c2 .. " с" end
+        c1 = s:match("^Target: (.+)$")
+        if c1 then return "Цель: " .. c1 end
+        c1 = s:match("^No target named%. %- for (%d+) min$")
+        if c1 then return "Цель не названа — на " .. c1 .. " мин" end
+        c1 = s:match("^No target named%. %- for (%d+) s$")
+        if c1 then return "Цель не названа — на " .. c1 .. " с" end
+        c1 = s:match("^Done when: (.+)$")
+        if c1 then return "Готово когда: " .. (ruTemplate(c1) or A.RuTranslate(c1)) end
+        c1 = s:match("^held for Phase (%d+)$")
+        if c1 then return "держится до этапа " .. c1 end
+        c1 = s:match("^Phase (%d+) done$")
+        if c1 then return "этап " .. c1 .. " завершён" end
+        c1, c2, c3, c4 = s:match("^Phase (%d+): orders from (.-) to (.-) by courier ?(.*)%.$")
+        if c1 then
+            return "Этап " .. c1 .. ": приказы от " .. c2 .. " к " .. c3
+                .. ((c4 ~= "" and c4 ~= nil) and (" — курьером " .. c4) or " — курьером") .. "."
+        end
+        c1, c2, c3 = s:match("^Phase (%d+): orders from (.-) to (.-) by comms%.$")
+        if c1 then return "Этап " .. c1 .. ": приказы от " .. c2 .. " к " .. c3 .. " — по связи." end
+        c1, c2, c3 = s:match("^Phase (%d+): orders from (.-) to (.-)%.$")
+        if c1 then return "Этап " .. c1 .. ": приказы от " .. c2 .. " к " .. c3 .. "." end
+    end
     return nil
 end
 
@@ -1286,6 +1767,10 @@ function ruTranslateAll(s)
     if t ~= s then return t end
     local lead, body, tail = s:match("^(%s*)(.-)(%s*)$")
     if body and body ~= "" and body ~= s then
+        -- RU: a screen draws many labels with a leading "  " ("  ORDER FLOW", "  YOUR ORDER", "  REPORTED").
+        -- The dictionary is keyed on the bare text, so look the trimmed body up before the templates.
+        local tb = A.RuTranslate(body)
+        if tb ~= body then return lead .. tb .. tail end
         t = ruTemplate(body)
         if t then return lead .. t .. tail end
     else
@@ -1506,6 +1991,184 @@ local function hookNotifications()
         return oEvent(ns, ev, data, ...)
     end
 end
+
+
+-- ---- RU: memories (HE REMEMBERS / the Dossier) ------------------------------------------------
+-- The stored record is the model's wire text: English templates written by the mod's systems, with
+-- markers ([episode], [tag], "the player") that the memory code reads. Nothing stored changes here.
+-- What the player READS goes through FactForDisplay -> MemProse -> MemTidy (HubMemories calls it),
+-- so this layer rebuilds that reading in Russian: HubMemories is wrapped, the record stays as filed.
+-- A memory written by the model in Russian, or an English one whose shape is not known here, is
+-- returned word for word.
+local RU_MEM_ATTEMPT = {
+    ["the commander tried to talk me round and I was not moved"] = "командир пытался меня переубедить, но не преуспел",
+    ["the commander tried to talk me round and half convinced me"] = "командир пытался меня переубедить и наполовину убедил",
+    ["the commander tried to talk me round and won me over"] = "командир пытался меня переубедить и убедил меня",
+    ["the commander tried to talk me round and won me over completely"] = "командир пытался меня переубедить и полностью убедил меня",
+    ["the commander offered me a bribe and I turned it down"] = "командир предложил мне взятку, но я отказался",
+    ["the commander offered me a bribe and I was tempted"] = "командир предложил мне взятку, и я заколебался",
+    ["the commander offered me a bribe and I took it"] = "командир предложил мне взятку, и я её взял",
+    ["the commander offered me a bribe and I took it gladly"] = "командир предложил мне взятку, и я с радостью её взял",
+    ["the commander threatened me and it did not frighten me"] = "командир мне угрожал, но меня это не испугало",
+    ["the commander threatened me and it shook me"] = "командир мне угрожал, и я дрогнул",
+    ["the commander threatened me and it worked"] = "командир мне угрожал, и это сработало",
+    ["the commander threatened me and it frightened me badly"] = "командир мне угрожал, и я сильно испугался",
+    ["the commander tried to deceive me and I saw through it"] = "командир пытался меня обмануть, но я это раскусил",
+    ["the commander tried to deceive me and I was not sure what to believe"] = "командир пытался меня обмануть, и я не знал, чему верить",
+    ["the commander tried to hire me away and I said no"] = "командир пытался меня переманить, но я отказался",
+    ["the commander tried to hire me away and I thought about it"] = "командир пытался меня переманить, и я задумался",
+    ["the commander tried to hire me away and I agreed"] = "командир пытался меня переманить, и я согласился",
+    ["the commander tried to hire me away and I agreed at once"] = "командир пытался меня переманить, и я сразу согласился",
+}
+local RU_MEM_GEN = {
+    ["and it did not work"] = "и это не сработало",
+    ["and it half worked"] = "и это сработало наполовину",
+    ["and it worked"] = "и это сработало",
+    ["and it worked well"] = "и это сработало как надо",
+}
+local RU_MEM_NUM = { none = "ни одного", one = "один", two = "два", three = "три", four = "четыре", five = "пять",
+    six = "шесть", seven = "семь", eight = "восемь", nine = "девять", ten = "десять" }
+
+local function ruMemAttempt(part)
+    local t = RU_MEM_ATTEMPT[part]
+    if t then return t end
+    local ci, tail = part:match("^the commander tried to (%a+) me (and .*)$")
+    if ci and tail and RU_MEM_GEN[tail] then
+        return "командир пытался повлиять на меня (" .. ci .. "), " .. RU_MEM_GEN[tail]
+    end
+    return nil
+end
+
+-- one "part" of a memory sentence: "We talked at X", "the commander paid 500 credits", an attempt
+local function ruMemPart(part)
+    local p = part
+    local where = p:match("^We talked at (.+)$")
+    if where then return "Мы говорили в " .. where end
+    if p == "We talked" then return "Мы говорили" end
+    local paid = p:match("^the commander paid ([%d,]+) credits$")
+    if paid then return "командир заплатил " .. paid .. " Кр" end
+    local began = p:match('^the commander began with "(.*)"$')
+    if began then return "командир начал с «" .. began .. "»" end
+    local a = ruMemAttempt(p)
+    if a then return a end
+    return p
+end
+
+-- "We talked at Argon Prime; the commander paid 500 credits; attempts" -> Russian, parts joined by "; "
+local function ruMemBody(s)
+    s = tostring(s or "")
+    local tailDot = (s:sub(-1) == ".") and "." or ""
+    if tailDot == "." then s = s:sub(1, -2) end
+    local out = {}
+    for part in (s .. ";"):gmatch("%s*(.-)%s*;") do
+        if part ~= "" then out[#out + 1] = ruMemPart(part) end
+    end
+    if #out == 0 then return nil end
+    return table.concat(out, "; ") .. tailDot
+end
+
+local function ruMemWhen(when)
+    if when == "Just now" then return "Только что" end
+    if when == "An hour ago" then return "Час назад" end
+    if when == "A day ago" then return "День назад" end
+    local n, unit = when:match("^(%d+) (%a+)$")
+    if not n then return nil end
+    n = tonumber(n) or 0
+    if unit == "hour" or unit == "hours" then return tostring(n) .. " " .. ruPlural(n, "час", "часа", "часов") .. " назад" end
+    if unit == "day" or unit == "days" then return tostring(n) .. " " .. ruPlural(n, "день", "дня", "дней") .. " назад" end
+    return nil
+end
+
+-- pure: the stamp of a conversation memory -> "Just now", "An hour ago", "3 hours ago", ... + where + rest
+-- (Lua patterns have no alternation, so every shape is tried on its own)
+local RU_MEM_STAMP = { "Just now", "An hour ago", "A day ago" }
+local function ruMemStamp(s)
+    for _, w in ipairs(RU_MEM_STAMP) do
+        local where, rest = s:match("^" .. w .. " at ([^:]+): (.*)$")
+        if where then return w, where, rest end
+        rest = s:match("^" .. w .. ": (.*)$")
+        if rest then return w, nil, rest end
+    end
+    local n, unit, where, rest = s:match("^(%d+) (hours?) ago at ([^:]+): (.*)$")
+    if n then return n .. " " .. unit, where, rest end
+    n, unit, rest = s:match("^(%d+) (hours?) ago: (.*)$")
+    if n then return n .. " " .. unit, nil, rest end
+    n, unit, where, rest = s:match("^(%d+) (days?) ago at ([^:]+): (.*)$")
+    if n then return n .. " " .. unit, where, rest end
+    n, unit, rest = s:match("^(%d+) (days?) ago: (.*)$")
+    if n then return n .. " " .. unit, nil, rest end
+    return nil
+end
+
+-- pure: one displayed memory line -> Russian (the same line when its shape is not known here)
+function A.RuMemory(s)
+    if type(s) ~= "string" or s == "" then return s end
+    -- 1. a stamped conversation: "Just now at Argon Prime: We talked at ...; ..."
+    local when, where, rest = ruMemStamp(s)
+    if when then
+        local w = ruMemWhen(when)
+        if w then
+            local body = ruMemBody(rest) or rest
+            if where then return w .. " в " .. where .. ": " .. body end
+            return w .. ": " .. body
+        end
+    end
+    -- 2. an unsummarised conversation: "We talked at Argon Prime; ..."
+    if s:match("^We talked") then
+        local b = ruMemBody(s)
+        if b then return b end
+    end
+    -- 3. the older reading of the same record: "Spoke with you at X - N exchanges; ..."
+    local where2, n, tail = s:match("^Spoke with you at ([^%-]+) %- (%d+) exchanges(.*)$")
+    if not n then n, tail = s:match("^Spoke with you %- (%d+) exchanges(.*)$") end
+    if n then
+        local rest2 = tostring(tail or ""):gsub("^;%s*", "")
+        local out = "Говорили с вами" .. (where2 and (" в " .. where2) or "") .. " — " .. n .. " " .. ruPlural(n, "реплика", "реплики", "реплик")
+        if rest2 ~= "" then
+            local b = ruMemBody(rest2)
+            if b then out = out .. "; " .. b:gsub("^the commander", "командир") end
+        end
+        return out
+    end
+    -- 4. the receipts of orders that did not happen
+    local lead, body = s:match("^(Orders of mine that could not be carried out): (.*)$")
+    if lead then return "Мои приказы, которые не удалось выполнить: " .. body end
+    if s == "Some of my orders could not be carried out." then return "Некоторые мои приказы не удалось выполнить." end
+    local ol = s:match("^The commander gave the order directly: (.*)%. It is in effect%.$")
+    if ol then return "Командир отдал приказ напрямую: " .. ol .. ". Он действует." end
+    -- 5. after-action records (MemTidy's openings)
+    if s:match("^After a fight in which no ship was lost on either side: ") then
+        return "После боя, в котором ни одна сторона не потеряла ни одного корабля: " .. s:match("^After a fight in which no ship was lost on either side: (.*)$")
+    end
+    local l, k, rest3 = s:match("^After a fight in which we lost (%a+) and destroyed (%a+): (.*)$")
+    if l and RU_MEM_NUM[l] and RU_MEM_NUM[k] then
+        return "После боя, в котором мы потеряли " .. RU_MEM_NUM[l] .. " и уничтожили " .. RU_MEM_NUM[k] .. ": " .. rest3
+    end
+    -- 6. a relayed report
+    local to, said = s:match("^I reported to ([^:]+): (.*)$")
+    if to then return "Я доложил " .. to .. ": " .. said end
+    return s
+end
+
+-- RU: HubMemories is what both HE REMEMBERS (aic_comm.lua) and the Dossier tab (aic_hub.lua) read.
+local function hookMemories()
+    if A._ruHubMem or type(A.HubMemories) ~= "function" then return end
+    A._ruHubMem = true
+    local orig = A.HubMemories
+    A.HubMemories = function(...)
+        local r = orig(...)
+        if type(r) == "table" then
+            for _, e in ipairs(r) do
+                if type(e) == "table" and type(e.event) == "string" then
+                    local t = A.RuMemory(e.event)
+                    if t ~= e.event then e.event = t end
+                end
+            end
+        end
+        return r
+    end
+end
+hookMemories()
 
 local function install()
     local H = rawget(_G, "Helper")

@@ -47,6 +47,20 @@ function AI_Influence.DocBranch(scope)
     for _, b in ipairs(AI_Influence.DOC_BRANCHES) do if b == s then return b end end
     return BRANCH_ALIAS[s] or "command"
 end
+-- RU: the same branches under their Russian names ("боевая: никогда не преследовать...")
+local BRANCH_RU = { ["командование"] = "command", ["общая"] = "command", ["боевая"] = "combat", ["бой"] = "combat",
+    ["наступление"] = "offensive", ["атака"] = "offensive", ["оборона"] = "defensive", ["защита"] = "defensive",
+    ["снабжение"] = "supply", ["торговля"] = "supply", ["добыча"] = "extraction", ["строительство"] = "construction",
+    ["разведка"] = "recon" }
+-- UTF-8-safe lower: string.lower is byte-wise and leaves Cyrillic alone in the game (or mangles it elsewhere)
+local function docLower(s)
+    s = tostring(s or "")
+    s = s:gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end)
+    s = s:gsub("\208([\144-\159])", function(c) return "\208" .. string.char(c:byte() + 32) end)   -- A-P
+    s = s:gsub("\208([\160-\175])", function(c) return "\209" .. string.char(c:byte() - 32) end)   -- R-YA
+    s = s:gsub("\208\129", "\209\145")   -- YO
+    return s
+end
 -- the orders the mod already issues, by branch (others - moves, waits, docking - fall back to the ship's purpose)
 local ORDER_BRANCH = { Attack = "offensive", AttackInRange = "offensive", Patrol = "offensive", TacticalOrder = "offensive",
     ProtectPosition = "defensive", ProtectShip = "defensive", ProtectStation = "defensive", Escort = "defensive",
@@ -109,6 +123,12 @@ function AI_Influence.DocAdd(list, text, src, day)
     local scope = "general"
     local sc, rest = t:match("^([%a%-]+)%s*:%s*(.+)$")
     if sc and AI_Influence.DOC_SCOPES[sc:lower()] then scope, t = sc:lower(), rest end
+    if scope == "general" then
+        -- RU: a Russian heading ("боевая: ...", "разведка: ...") names the branch too
+        local rsc, rrest = t:match("^([^%s:]+)%s*:%s*(.+)$")
+        local b = rsc and BRANCH_RU[docLower(rsc)]
+        if b then scope, t = b, rrest end
+    end
     if #t < 4 then return list, "too short - one clear sentence" end
     if #t > AI_Influence.DOC_MAXLEN then return list, "too long - keep a tenet to one sentence (" .. AI_Influence.DOC_MAXLEN .. " characters)" end
     if #list >= AI_Influence.DOC_MAX then return list, "the document is full (" .. AI_Influence.DOC_MAX .. " tenets) - remove one first" end
@@ -175,8 +195,14 @@ end
 -- "override doctrine" / "regardless of doctrine" in the player's own words lifts that guard for that order (and is recorded).
 local FENCE_PATTERNS = { "^never enter (.+)$", "^do not enter (.+)$", "^don't enter (.+)$", "^stay out of (.+)$", "^keep out of (.+)$",
                          "^never go to (.+)$", "^do not go to (.+)$", "^no ships? in (.+)$", "^never send ships? to (.+)$" }
+-- RU: the same fences in Russian ("никогда не входить в Бездна", "держаться подальше от ...")
+local FENCE_PATTERNS_RU = { "^никогда не входить в (.+)$", "^не входить в (.+)$", "^не заходить в (.+)$",
+    "^никогда не заходить в (.+)$", "^никогда не лететь в (.+)$", "^не лететь в (.+)$",
+    "^держаться подальше от (.+)$", "^держитесь подальше от (.+)$", "^никогда не в (.+)$",
+    "^никаких кораблей в (.+)$", "^не посылать корабли в (.+)$", "^не отправлять корабли в (.+)$",
+    "^не входить в сектор (.+)$", "^никогда не входить в сектор (.+)$", "^избегать (.+)$" }
 local function normSec(s)
-    s = tostring(s or ""):lower():gsub("[%.!;,]+$", ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("^the ", ""):gsub("%s+sector$", "")
+    s = docLower(s):gsub("[%.!;,]+$", ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("^the ", ""):gsub("%s+sector$", "")
     return s
 end
 -- pure: one doctrine line -> a clause { kind = "geofence", sector = <the real name>, text } or nil (stays prose)
@@ -192,6 +218,18 @@ function AI_Influence.DocClauseParse(text, sectors)
             return nil   -- a fence on a place we cannot name exactly blocks nothing
         end
     end
+    -- RU: Russian fences (case-insensitive, the sector name is compared in lower case too)
+    local tr = docLower(t)
+    for _, pat in ipairs(FENCE_PATTERNS_RU) do
+        local place = tr:match(pat)
+        if place then
+            place = normSec(docLower(place)):gsub("^сектор%s+", ""):gsub("%s+сектор$", "")
+            for _, s in ipairs(sectors or {}) do
+                if docLower(normSec(s)) == place then return { kind = "geofence", sector = s, text = tostring(text) } end
+            end
+            return nil   -- a fence on a place we cannot name exactly blocks nothing
+        end
+    end
     return nil
 end
 -- CLAUDE #104 part 2 (AGENT-WAYS hook, review note on the board): the place a fence names, whether it resolves or not, so the
@@ -201,6 +239,11 @@ function AI_Influence.DocFencePlace(text)
     for _, pat in ipairs(FENCE_PATTERNS) do
         local place = t:match(pat)
         if place then return normSec(place) end
+    end
+    local tr = docLower(t)
+    for _, pat in ipairs(FENCE_PATTERNS_RU) do
+        local place = tr:match(pat)
+        if place then return (normSec(docLower(place)):gsub("^сектор%s+", ""):gsub("%s+сектор$", "")) end
     end
     return nil
 end
@@ -274,6 +317,12 @@ function AI_Influence.DocOverride(said)
     for _, k in ipairs({ "override doctrine", "override the doctrine", "override our doctrine", "regardless of doctrine", "regardless of our doctrine",
                          "ignore doctrine", "ignore the doctrine", "despite doctrine", "despite our doctrine", "doctrine aside", "set doctrine aside" }) do
         if t:find(k, 1, true) then return true end
+    end
+    -- RU: "несмотря на доктрину", "игнорируй доктрину", "вопреки доктрине", "отменить доктрину"
+    local tr = docLower(said)
+    for _, k in ipairs({ "несмотря на доктрину", "несмотря на нашу доктрину", "вопреки доктрине", "вопреки нашей доктрине",
+                         "игнорируй доктрину", "игнорировать доктрину", "отменить доктрину", "отмени доктрину", "доктрина не важна" }) do
+        if tr:find(k, 1, true) then return true end
     end
     return false
 end

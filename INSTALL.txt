@@ -9,6 +9,7 @@ x4 AiLive - install
    and choose "Speak to AI".
 
 No other mod is needed.
+This archive is the complete mod with the Russian interface: the original AiLive is not required.
 The three library files in the lua3p folder are explained here, with their source and checksums:
     https://github.com/KennyG1990/AiLive/blob/main/docs/ABOUT-THE-DLLS.md
 Releases, guide and issues: https://github.com/KennyG1990/AiLive

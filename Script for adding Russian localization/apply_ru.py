@@ -49,7 +49,12 @@ REQUIRED_ROOT = ("content.xml", "ui.xml", "ui/addons/ai_influence_chat")
 CYR = re.compile(r"[\u0400-\u04FF]")
 # Patches that on purpose add Russian words to the mod code (the governor reader hears Russian
 # orders). Their Cyrillic is subtracted from the "no Russian text in the mod sources" check.
-CYR_OK_PATCHES = {"uix_gov_ru", "uix_gov_ru_update", "market_ru_words", "uix_ru_orders"}
+CYR_OK_PATCHES = {"uix_gov_ru", "uix_gov_ru_update", "market_ru_words", "uix_ru_orders",
+                  # localization03: Russian readers for the battle order and the doctrine document
+                  "uix_plan_ru", "doc_ru_lower", "doc_ru_add", "doc_ru_fence_norm", "doc_ru_clause",
+                  "doc_ru_fenceplace", "doc_ru_override",
+                  # localization03: an order JSON the model wrote into the reply text
+                  "uix_orders_in_text", "uix_orders_strip", "uix_orders_from_reply"}
 
 _log_lines: list[str] = []
 

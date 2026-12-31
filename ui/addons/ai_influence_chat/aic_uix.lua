@@ -9886,7 +9886,22 @@ end
 -- same plan shape FlattenPlan writes. A model plan is still preferred when it is at least as complete.
 function AI_Influence.PlanFromOrderText(text)
     text = tostring(text or "")
-    local low = string.lower(text)
+    -- RU: the player's order may be written in Russian ("Фаза 1: ... Фаза 2: ...", "Замысел: ...",
+    -- "если ..., то ..."). string.lower is not safe for Cyrillic (it is byte-wise and depends on the C
+    -- locale), so lower it the same UTF-8-safe way the governor reader does (offsets unchanged) and read
+    -- the Russian keys beside the English ones. The plan shape is unchanged: FlattenPlan still writes
+    -- PHASE N ... in English, so every reader keeps working.
+    -- NOTE: the governor reader's ruLowerGov is local to its own do-block (not visible here), so this
+    -- function carries its own copy: ASCII + Cyrillic byte-wise lower case, length and offsets unchanged.
+    local function _ruLow(s)
+        s = tostring(s or "")
+        s = s:gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end)
+        s = s:gsub("\208([\144-\159])", function(c) return "\208" .. string.char(c:byte() + 32) end)
+        s = s:gsub("\208([\160-\175])", function(c) return "\209" .. string.char(c:byte() - 32) end)
+        s = s:gsub("\208\129", "\209\145")
+        return s
+    end
+    local low = _ruLow(text)
     -- Batch221 F1: players write "Phase one" as well as "Phase 1". Read whole tokens,
     -- preserving original offsets/body; never rewrite the player's prose or invent another phase.
     local numbers = { one = 1, two = 2, three = 3, four = 4, five = 5, six = 6, seven = 7, eight = 8, nine = 9 }
@@ -9902,6 +9917,20 @@ function AI_Influence.PlanFromOrderText(text)
         if num then starts[#starts + 1] = { a = a, b = b, n = num } end
         pos = b + 1
     end
+    -- RU: "Фаза 1" / "Этап 1" - a Russian order numbers its phases the same way
+    for _, key in ipairs({ "фаза", "этап" }) do
+        local p2 = 1
+        while true do
+            local a, b, num = string.find(low, key .. "%s*(%d+)", p2)
+            if not a then break end
+            local prev = (a > 1) and string.byte(low, a - 1) or 0
+            if not (prev >= 208 or (prev >= 65 and prev <= 90) or (prev >= 97 and prev <= 122)) then
+                starts[#starts + 1] = { a = a, b = b, n = tonumber(num) }
+            end
+            p2 = b + 1
+        end
+    end
+    table.sort(starts, function(x, y) return x.a < y.a end)
     -- the same number can be mentioned again ("move to Phase 2 when..."): keep the first mention of each
     local seen, ph = {}, {}
     for _, st in ipairs(starts) do
@@ -9911,7 +9940,8 @@ function AI_Influence.PlanFromOrderText(text)
     -- a phase runs to the NEXT DISTINCT phase (re-mentions like "Phase 1 ends when..." stay inside it)
     local function stopAt(from, nextPhase)
         local e = nextPhase or (#text + 1)
-        for _, key in ipairs({ "branch", "4%s*service", "service support", "5%s*command", "command and signal" }) do
+        for _, key in ipairs({ "branch", "4%s*service", "service support", "5%s*command", "command and signal",
+                               "план б", "ветка", "4%.?%s*служба", "служба и обеспечение", "5%.?%s*командование", "командование и связь" }) do
             local k = string.find(low, key, from)
             if k and k < e then e = k end
         end
@@ -9919,9 +9949,26 @@ function AI_Influence.PlanFromOrderText(text)
     end
     local plan = { phases = {}, branches = {} }
     local ia = string.find(low, "intent", 1, true)
+    if not ia then ia = string.find(low, "замысел", 1, true) end
     if ia then
         local seg = string.sub(text, ia, ia + 300)
+        -- the window is cut by bytes: never leave half a Cyrillic letter at its end
+        do
+            local n = #seg
+            local i = n
+            while i > 0 and seg:byte(i) >= 0x80 and seg:byte(i) < 0xC0 do i = i - 1 end
+            if i > 0 and seg:byte(i) >= 0xC0 then
+                local b = seg:byte(i)
+                local need = (b >= 0xF0) and 3 or (b >= 0xE0) and 2 or 1
+                if n - i < need then seg = seg:sub(1, i - 1) end
+            end
+        end
         plan.intent = (string.match(seg, "^[Ii][Nn][Tt][Ee][Nn][Tt]%s*[-:]?%s*([^%.]+)") or ""):gsub("^%s+", "")
+        if plan.intent == "" then
+            -- RU: "Замысел: <one sentence>"
+            local rest = string.sub(text, ia + #"замысел"):gsub("^%s*[-:]*%s*", "")
+            plan.intent = (rest:match("^([^%.]+)") or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        end
         local es = string.match(text, "[Ee]nd state%s*[-:]?%s*([^%.]+)")
         if es and es ~= "" then plan.intent = plan.intent .. "; end state: " .. es end
     end
@@ -9930,16 +9977,29 @@ function AI_Influence.PlanFromOrderText(text)
         -- #524 "PHASE 1 (FORM): ..." names the phase in brackets; take it, and keep it out of the tasks
         local pname = string.match(seg, "^%s*%(([%a %-]+)%)")
         if pname then seg = seg:gsub("^%s*%([%a %-]+%)%s*[-:]?", " ", 1) end
-        local name = pname or string.match(seg, "^%s*([%a ]-)%s*[-:]") or string.match(seg, "^%s*(%a+)") or ("phase " .. st.n)
-        local lseg = string.lower(seg)
+        local name = pname or string.match(seg, "^%s*([%a ]-)%s*[-:]") or string.match(seg, "^%s*(%a+)")
+        -- RU: "Фаза 1 (Сбор): ..." / "Фаза 1: сбор у шахтёров" - %a is ASCII only, so read the name whole
+        if not name or name == "" then
+            local cyr = string.match(seg, "^%s*%(([^%)]-)%)")
+            if cyr then pname = cyr; seg = seg:gsub("^%s*%([^%)]-%)%s*[-:]?", " ", 1); name = cyr end
+        end
+        if not name or name == "" then
+            local fseg = seg:gsub("^%s*[-:]%s*", "")
+            local first = string.match(fseg, "^%s*([^%-%:;,%.]+)")
+            if first and #first <= 60 then name = first end
+        end
+        name = name or ("phase " .. st.n)
+        local lseg = _ruLow(seg)
         local dw = nil
-        for _, key in ipairs({ "ends when", "done when", "complete when", "until" }) do
+        local dwKey
+        for _, key in ipairs({ "ends when", "done when", "complete when", "until",
+                               "готово когда", "конец когда", "завершено когда", "пока не" }) do
             local d = string.find(lseg, key, 1, true)
-            if d then dw = (string.match(string.sub(seg, d + #key), "^%s*([^%.]+)")) break end
+            if d then dw = (string.match(string.sub(seg, d + #key), "^%s*([^%.]+)")); dwKey = key break end
         end
         local body = seg
         if dw then
-            local d2 = string.find(lseg, "ends when", 1, true) or string.find(lseg, "done when", 1, true)
+            local d2 = string.find(lseg, dwKey, 1, true)
             if d2 then body = string.sub(seg, 1, d2 - 1) end
             -- the "Phase 1" that introduced "ends when" belongs to that sentence, not to the tasks
             body = body:gsub("(%f[%a][Pp][Hh][Aa][Ss][Ee]%f[%A]%s*)(%w+)%s*$", function(prefix, token)
@@ -9954,9 +10014,29 @@ function AI_Influence.PlanFromOrderText(text)
         }
     end
     local ba = string.find(low, "branch", 1, true)
+    if not ba then ba = string.find(low, "план б", 1, true) end
+    if not ba then ba = string.find(low, "ветка", 1, true) end
+    if not ba then
+        -- RU: "если <условие>, то <действие>" is the branch even without the word "ветка"
+        local e = string.find(low, "если", 1, true)
+        if e then
+            local tail = string.sub(low, e)
+            if string.find(tail, ", то", 1, true) or string.find(tail, " то ", 1, true) then ba = e end
+        end
+    end
     if ba then
         local seg = string.sub(text, ba, stopAt(ba + 6) - 1)
         local w, t = string.match(seg, "[Ii]f%s+(.-),%s*(.-)%.?%s*$")
+        if not w then
+            -- RU: "если <условие>, то <действие>" (or "Если ... то ..." without a comma)
+            w, t = string.match(seg, "[Ее]сли%s+(.-)[,%s]+то%s*(.-)%.?%s*$")
+            if not w then w, t = string.match(seg, "[Ее]сли%s+(.-),%s*(.-)%.?%s*$") end
+        end
+        -- the branch belongs to EXECUTION: drop the SUPPORT / COMMAND sections that follow a composed SMESC order
+        if t then
+            t = t:gsub("%s+[Ss][Uu][Pp][Pp][Oo][Rr][Tt]%s*%-.*$", "")
+            t = t:gsub("%s+[Cc][Oo][Mm][Mm][Aa][Nn][Dd]%s*%-.*$", "")
+        end
         if w then plan.branches[1] = { ["when"] = w, ["then"] = t } end
     end
     return plan
@@ -13233,6 +13313,16 @@ function AI_Influence.SendDirectChat(ctx, text, onReply)
             if not dndBlocked and json and json.decode and AddUITriggeredEvent then
                 local oko, objo = AI_Influence.DecodeReplyJson(raw)
                 local olist = (oko and type(objo) == "table" and type(objo.orders) == "table") and objo.orders or nil
+                if not olist then
+                    -- RU: the model wrote the order JSON into the reply text instead of the "orders" field -
+                    -- read it from there (live 2026-12-30) so the order still runs
+                    local _src = (oko and type(objo) == "table" and type(objo.reply) == "string") and objo.reply or raw
+                    local _in = AI_Influence.OrdersInText and AI_Influence.OrdersInText(_src)
+                    if _in then
+                        olist = _in
+                        log("ORDERS - read from the reply text (the model wrote the JSON there, not in the orders field)")
+                    end
+                end
                 -- DEC-192: the player's question authorizes advice. A separate explicit Hold can also be authorized.
                 if allowOrderReply and npcIsOwned(ctx) and ctx.role == "captain"
                     and not ctx.courier and not ctx._dev and AI_Influence.CourierConsultIntent then
@@ -15297,6 +15387,69 @@ function AI_Influence._WrapReplyJson(j)
     }, { __index = base })
 end
 
+-- RU: the model sometimes writes the order JSON into the "reply" TEXT instead of the "orders" field
+-- (live 2026-12-30: "Отдано. Иду в общий удар... {\"orders\":[{\"verb\":\"engage\",...}]}" - the step
+-- never ran and the raw JSON was read out in the chat). Read the first balanced {...} that carries
+-- "orders" and decodes; the order then runs as if it had been in the field, and the text is cleaned.
+function AI_Influence.OrdersJsonSpan(s)
+    s = tostring(s or "")
+    if not s:find('"orders"', 1, true) then return nil end
+    local dec = json and json.decode
+    if not dec then return nil end
+    local n = #s
+    for i = 1, n do
+        if s:sub(i, i) == "{" then
+            local depth, inStr, esc = 0, false, false
+            for j = i, n do
+                local c = s:sub(j, j)
+                if inStr then
+                    if esc then esc = false
+                    elseif c == "\\" then esc = true
+                    elseif c == '"' then inStr = false end
+                elseif c == '"' then inStr = true
+                elseif c == "{" then depth = depth + 1
+                elseif c == "}" then
+                    depth = depth - 1
+                    if depth == 0 then
+                        local frag = s:sub(i, j)
+                        if frag:find('"orders"', 1, true) then
+                            local ok, obj = pcall(dec, frag)
+                            if ok and type(obj) == "table" and type(obj.orders) == "table" then return i, j end
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+-- the orders a reply text carries (a reply seen inside a JSON string has its quotes escaped)
+function AI_Influence.OrdersInText(s)
+    s = tostring(s or "")
+    if not s:find('"orders"', 1, true) then
+        local un = s:gsub('\\"', '"')
+        if un == s then return nil end
+        s = un
+    end
+    local a, b = AI_Influence.OrdersJsonSpan(s)
+    if not a then return nil end
+    local ok, obj = pcall(json.decode, s:sub(a, b))
+    if ok and type(obj) == "table" and type(obj.orders) == "table" then return obj.orders end
+    return nil
+end
+-- the same text without that JSON block
+function AI_Influence.StripOrdersJson(s)
+    s = tostring(s or "")
+    local a, b = AI_Influence.OrdersJsonSpan(s)
+    if not a then return s end
+    local out = s:sub(1, a - 1):gsub("%s+$", "")
+    local tail = s:sub(b + 1):gsub("^%s+", "")
+    if out ~= "" and tail ~= "" then out = out .. " " end
+    local r = (out .. tail):gsub("^%s+", "")
+    return (r:gsub("%s+$", ""))
+end
+
 function AI_Influence.ParseStructuredReply(raw)
     raw = tostring(raw or "")
     if raw == "" then return "", {}, {}, nil, nil, nil, false end
@@ -15315,7 +15468,16 @@ function AI_Influence.ParseStructuredReply(raw)
         local commitment = (type(obj.commitment) == "string" and obj.commitment ~= "") and obj.commitment or nil
         local persona = (type(obj.persona) == "string" and obj.persona ~= "") and obj.persona or nil
         local order = (type(obj.order) == "string" and obj.order ~= "") and obj.order or nil
-        return obj.reply, updates, topics, commitment, persona, order, false
+        -- RU: the order JSON must not be read out in the chat: strip it when it landed in the reply text
+        local rep = obj.reply
+        if type(obj.orders) ~= "table" then
+            local clean = AI_Influence.StripOrdersJson(rep)
+            if clean ~= rep then
+                log("ORDERS - the reply text carried the order JSON; stripped from the spoken line")
+                rep = clean
+            end
+        end
+        return rep, updates, topics, commitment, persona, order, false
     end
     local recovered, looksJson = recoverMalformedJsonReply(raw)
     if recovered then

@@ -117,7 +117,41 @@
         </do_if>
         <!-- #823 A COURIER IS ORDERED, NOT PICKED FROM A MENU (Ken 2026-10-25: "you open a comms channel with a person and tell them
              what to do ... a direct order to a person to deliver a message"). Out of range, the reason says how. -->
-        <add_player_choice_sub section="AIInf_Speak" text="'Speak to AI'" selectable="not $aicOutOfRange" tooltip="if $aicOutOfRange then 'Out of range: ' + event.object.sector.knownname + '. Go there' + (if $aicRangeMode == 2 then ', place a satellite there,' else '') + ' or order one of your pilots to carry a message.' else ''"/>
+        <!-- RU: "Speak to AI" takes a FREE slot. Without a position the choice landed on top_left -
+             the vanilla Hire (fee) button - and covered it. A hired NPC has top_left free; any other
+             NPC takes left (slot 2), which the station NPC menu leaves empty.
+             RU: a channel that opens the chat at once (Hail, a second hail) shows no Speak to AI - the
+             chat is already open and the button only re-opened it behind a Back. Hail shows Goodbye. -->
+        <set_value name="$aicWillOpen" exact="false"/>
+        <do_if value="not $aicOutOfRange">
+          <do_if value="event.param == 'aic_speak'">
+            <set_value name="$aicWillOpen" exact="true"/>
+          </do_if>
+          <do_elseif value="event.param == 'default' and @md.ai_influence_conversation.State.$hailActor == event.object and player.age - @md.ai_influence_conversation.State.$hailAt lt 2s">
+            <set_value name="$aicWillOpen" exact="true"/>
+          </do_elseif>
+        </do_if>
+        <do_if value="$aicWillOpen">
+          <do_if value="event.param == 'aic_speak'">
+            <add_player_choice_return text="{1002,2}" position="bottom_right"/>
+          </do_if>
+        </do_if>
+        <do_else>
+          <do_if value="event.object.isplayerowned">
+            <do_if value="event.object.station != null and event.object == event.object.station.tradenpc">
+              <!-- RU: the station manager (the station's trade NPC) already has top_left taken by the vanilla
+                   "Show me the Live Stream" choice (md/conversations.xml), so Speak to AI takes slot 3 (bottom_left),
+                   which vanilla leaves empty for a hired NPC that is not casual. -->
+              <add_player_choice_sub section="AIInf_Speak" text="'Speak to AI'" position="bottom_left" selectable="not $aicOutOfRange" tooltip="if $aicOutOfRange then 'Out of range: ' + event.object.sector.knownname + '. Go there' + (if $aicRangeMode == 2 then ', place a satellite there,' else '') + ' or order one of your pilots to carry a message.' else ''"/>
+            </do_if>
+            <do_else>
+              <add_player_choice_sub section="AIInf_Speak" text="'Speak to AI'" position="top_left" selectable="not $aicOutOfRange" tooltip="if $aicOutOfRange then 'Out of range: ' + event.object.sector.knownname + '. Go there' + (if $aicRangeMode == 2 then ', place a satellite there,' else '') + ' or order one of your pilots to carry a message.' else ''"/>
+            </do_else>
+          </do_if>
+          <do_else>
+            <add_player_choice_sub section="AIInf_Speak" text="'Speak to AI'" position="left" selectable="not $aicOutOfRange" tooltip="if $aicOutOfRange then 'Out of range: ' + event.object.sector.knownname + '. Go there' + (if $aicRangeMode == 2 then ', place a satellite there,' else '') + ' or order one of your pilots to carry a message.' else ''"/>
+          </do_else>
+        </do_else>
         <!-- #480 THE OFFICER CALLED AND THE PLAYER ANSWERED (pressed F on the incoming call). Same NPC setup as
              above, then straight into the chat - he called to say something, so the window opens with his
              report as the first line (the saved native queue retains it until the matching chat receipt). -->

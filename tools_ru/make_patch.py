@@ -743,6 +743,46 @@ MD_RETURN_ANCHOR = """        <!-- #228d: Back to the top level = the player LEF
              close path while the NATIVE conversation menu was opening (Ken's stuck wheel). -->
 """
 
+MD_SPEAK_ANCHOR = """        <add_player_choice_sub section="AIInf_Speak" text="'Speak to AI'" selectable="not $aicOutOfRange" tooltip="if $aicOutOfRange then 'Out of range: ' + event.object.sector.knownname + '. Go there' + (if $aicRangeMode == 2 then ', place a satellite there,' else '') + ' or order one of your pilots to carry a message.' else ''"/>"""
+
+MD_SPEAK_NEW = """        <!-- RU: "Speak to AI" takes a FREE slot. Without a position the choice landed on top_left -
+             the vanilla Hire (fee) button - and covered it. A hired NPC has top_left free; the station
+             manager (the station's trade NPC) has top_left taken by the vanilla "Show me the Live Stream",
+             so he takes bottom_left (slot 3) - empty in vanilla for a hired NPC that is not casual; any
+             other (not hired) NPC takes left (slot 2), which the station NPC menu leaves empty.
+             RU: a channel that opens the chat at once (Hail, a second hail) shows no Speak to AI - the
+             chat is already open and the button only re-opened it behind a Back. Hail shows Goodbye. -->
+        <set_value name="$aicWillOpen" exact="false"/>
+        <do_if value="not $aicOutOfRange">
+          <do_if value="event.param == 'aic_speak'">
+            <set_value name="$aicWillOpen" exact="true"/>
+          </do_if>
+          <do_elseif value="event.param == 'default' and @md.ai_influence_conversation.State.$hailActor == event.object and player.age - @md.ai_influence_conversation.State.$hailAt lt 2s">
+            <set_value name="$aicWillOpen" exact="true"/>
+          </do_elseif>
+        </do_if>
+        <do_if value="$aicWillOpen">
+          <do_if value="event.param == 'aic_speak'">
+            <add_player_choice_return text="{1002,2}" position="bottom_right"/>
+          </do_if>
+        </do_if>
+        <do_else>
+          <do_if value="event.object.isplayerowned">
+            <do_if value="event.object.station != null and event.object == event.object.station.tradenpc">
+              <!-- RU: the station manager (the station's trade NPC) already has top_left taken by the vanilla
+                   "Show me the Live Stream" choice (md/conversations.xml), so Speak to AI takes slot 3 (bottom_left),
+                   which vanilla leaves empty for a hired NPC that is not casual. -->
+              <add_player_choice_sub section="AIInf_Speak" text="'Speak to AI'" position="bottom_left" selectable="not $aicOutOfRange" tooltip="if $aicOutOfRange then 'Out of range: ' + event.object.sector.knownname + '. Go there' + (if $aicRangeMode == 2 then ', place a satellite there,' else '') + ' or order one of your pilots to carry a message.' else ''"/>
+            </do_if>
+            <do_else>
+              <add_player_choice_sub section="AIInf_Speak" text="'Speak to AI'" position="top_left" selectable="not $aicOutOfRange" tooltip="if $aicOutOfRange then 'Out of range: ' + event.object.sector.knownname + '. Go there' + (if $aicRangeMode == 2 then ', place a satellite there,' else '') + ' or order one of your pilots to carry a message.' else ''"/>
+            </do_else>
+          </do_if>
+          <do_else>
+            <add_player_choice_sub section="AIInf_Speak" text="'Speak to AI'" position="left" selectable="not $aicOutOfRange" tooltip="if $aicOutOfRange then 'Out of range: ' + event.object.sector.knownname + '. Go there' + (if $aicRangeMode == 2 then ', place a satellite there,' else '') + ' or order one of your pilots to carry a message.' else ''"/>
+          </do_else>
+        </do_else>"""
+
 MD_RETURN_INS = """        <!-- RU: Back in the action wheel returns to the top section - cancel the native conversation so Back
              ends the whole dialogue with the NPC instead of stepping the wheel one action back. -->
         <do_if value="md.ai_influence_conversation.State.$devNoConv != 1 and md.ai_influence_conversation.State.$current_npc? and md.ai_influence_conversation.State.$current_npc.exists">
@@ -835,6 +875,43 @@ NEW_RCOMM_LOG = r"""local function log(msg)
     -- RU: the same line goes to the Russian diagnostic file (aic_ru_diag.txt), see AI_Influence.RuDiag
     if AI_Influence and AI_Influence.RuDiag then pcall(AI_Influence.RuDiag, "RCOMM " .. tostring(msg)) end
 end"""
+
+RCOMM_TR = r"""-- RU: the interact menu is vanilla's own menu, so the widget hooks of aic_ru.lua never see the lines we insert
+-- into it - translate them here through the same dictionary (aic_ru_dict.lua, loaded after this file).
+local function tr(s)
+    local f = AI_Influence and AI_Influence.RuTranslate
+    if type(f) == "function" then
+        local ok, r = pcall(f, s)
+        if ok and type(r) == "string" and r ~= "" then return r end
+    end
+    return s
+end
+
+"""
+
+RCOMM_COMM_ANCHOR = r"""                menu.insertInteractionContent("main", { type = "comm", text = "Comm-link (AiLive)", script = function() return remoteComm(menu) end,
+                    mouseOverText = "Open a channel to whoever is in command aboard - then choose Speak to AI" })"""
+
+RCOMM_COMM_NEW = r"""                menu.insertInteractionContent("main", { type = "comm", text = tr("Comm-link (AiLive)"), script = function() return remoteComm(menu) end,
+                    mouseOverText = tr("Open a channel to whoever is in command aboard - then choose Speak to AI") })"""
+
+RCOMM_TALK_ANCHOR = r"""                menu.insertInteractionContent("main", { type = "aic_talk", text = name and ("Hail " .. name) or "Hail whoever is in command",
+                    script = function() return talk(menu, actor, name) end,
+                    mouseOverText = "Open a channel" .. (name and (" to " .. name) or "") })"""
+
+RCOMM_TALK_NEW = r"""                menu.insertInteractionContent("main", { type = "aic_talk", text = name and (tr("Hail: ") .. name) or tr("Hail whoever is in command"),
+                    script = function() return talk(menu, actor, name) end,
+                    mouseOverText = name and (tr("Open a channel to ") .. name) or tr("Open a channel") })"""
+
+RCOMM_TRACKER_ANCHOR = r"""                menu.insertInteractionContent("main", { type = "aic_tracker", text = "Battle Tracker (AiLive)",
+                    script = function() return openTracker(menu) end,
+                    mouseOverText = "Your chain of command, its orders and the enemy picture as you know it" })"""
+
+RCOMM_TRACKER_NEW = r"""                menu.insertInteractionContent("main", { type = "aic_tracker", text = tr("Battle Tracker (AiLive)"),
+                    script = function() return openTracker(menu) end,
+                    mouseOverText = tr("Your chain of command, its orders and the enemy picture as you know it") })"""
+
+RCOMM_TR_ANCHOR = NEW_RCOMM_LOG
 
 ORIG_COMM_BACK = r"""function comm.onCloseElement()
     if comm._handoff then comm._handoff = nil; comm.handOff(); return end
@@ -938,11 +1015,22 @@ function AI_Influence.EndConversationFromBack(m)
     local ev = rawget(_G, "AddUITriggeredEvent")
     if ev then pcall(ev, "ai_influence", "conv_end", {}) end
     local H = rawget(_G, "Helper")
-    if H and H.closeMenu then pcall(H.closeMenu, m, nil, false, false) end
-    local uc = rawget(_G, "UnsuspendConversation")
-    if uc then pcall(uc) end
+    -- RU: hand CancelConversation to the engine as the DEFERRED result of closeMenu (the same thing
+    -- vanilla closeMenuAndCancel does, but with allowAutoMenu = false so the action wheel does not come
+    -- back under the closed chat). The old immediate CancelConversation() ran before the menu was gone
+    -- and the standard action menu stayed open after Back.
+    local cm = rawget(_G, "closeMenu")
     local cc = rawget(_G, "CancelConversation")
-    if cc then pcall(cc) end
+    if cm and cc then
+        pcall(cm, m, cc, false)
+    elseif H and H.closeMenu then
+        pcall(H.closeMenu, m, nil, false, false)
+    end
+    if not (cm and cc) then
+        local uc = rawget(_G, "UnsuspendConversation")
+        if uc then pcall(uc) end
+        if cc then pcall(cc) end
+    end
     if AI_Influence.RuDiag then pcall(AI_Influence.RuDiag, "back: conversation ended (menu=" .. tostring(m and m.name) .. ")") end
 end
 
@@ -1213,6 +1301,46 @@ DATA = {
             "description": "aic_remotecomm.lua: remote comm-link log also goes to aic_ru_diag.txt (why the map offers no Hail)",
         },
         {
+            "id": "rcomm_tr",
+            "file": "ui/addons/ai_influence_chat/aic_remotecomm.lua",
+            "kind": "insert_before",
+            "anchor": RCOMM_TR_ANCHOR,
+            "content": RCOMM_TR,
+            "marker": "local function tr(s)",
+            "required": False,
+            "description": "aic_remotecomm.lua: tr() translates the lines the mod inserts into the vanilla interact menu (widget hooks never see them)",
+        },
+        {
+            "id": "rcomm_comm_ru",
+            "file": "ui/addons/ai_influence_chat/aic_remotecomm.lua",
+            "kind": "replace",
+            "anchor": RCOMM_COMM_ANCHOR,
+            "content": RCOMM_COMM_NEW,
+            "marker": 'tr("Comm-link (AiLive)")',
+            "required": False,
+            "description": "aic_remotecomm.lua: the Comm-link (AiLive) entry and its tooltip are translated",
+        },
+        {
+            "id": "rcomm_talk_ru",
+            "file": "ui/addons/ai_influence_chat/aic_remotecomm.lua",
+            "kind": "replace",
+            "anchor": RCOMM_TALK_ANCHOR,
+            "content": RCOMM_TALK_NEW,
+            "marker": 'tr("Hail: ")',
+            "required": False,
+            "description": "aic_remotecomm.lua: the Hail <name> entry and its tooltip are translated",
+        },
+        {
+            "id": "rcomm_tracker_ru",
+            "file": "ui/addons/ai_influence_chat/aic_remotecomm.lua",
+            "kind": "replace",
+            "anchor": RCOMM_TRACKER_ANCHOR,
+            "content": RCOMM_TRACKER_NEW,
+            "marker": 'tr("Battle Tracker (AiLive)")',
+            "required": False,
+            "description": "aic_remotecomm.lua: the Battle Tracker entry and its tooltip are translated",
+        },
+        {
             "id": "uix_close_grace",
             "file": "ui/addons/ai_influence_chat/aic_uix.lua",
             "kind": "replace",
@@ -1470,6 +1598,16 @@ DATA = {
             "description": "md: stamp the moment the chat was asked to open over the expanded channel",
         },
         {
+            "id": "md_speak_free_slot",
+            "file": "md/ai_influence_conversation.xml",
+            "kind": "replace",
+            "anchor": MD_SPEAK_ANCHOR,
+            "content": MD_SPEAK_NEW,
+            "marker": "the station manager (the station's trade NPC) already has top_left taken",
+            "required": False,
+            "description": "md: the Speak to AI choice takes a free slot (left for a station NPC, top_left for a hired one) instead of covering Hire (fee)",
+        },
+        {
             "id": "world_mod_guide",
             "file": "ui/addons/ai_influence_chat/aic_world_boardui.lua",
             "kind": "insert_after",
@@ -1481,6 +1619,620 @@ DATA = {
         },
     ],
 }
+
+ORIG_UIX_PLAN = r"""function AI_Influence.PlanFromOrderText(text)
+    text = tostring(text or "")
+    local low = string.lower(text)
+    -- Batch221 F1: players write "Phase one" as well as "Phase 1". Read whole tokens,
+    -- preserving original offsets/body; never rewrite the player's prose or invent another phase.
+    local numbers = { one = 1, two = 2, three = 3, four = 4, five = 5, six = 6, seven = 7, eight = 8, nine = 9 }
+    local function phaseNumber(token)
+        return token:match("^%d+$") and tonumber(token) or numbers[token:lower()]
+    end
+    local starts = {}
+    local pos = 1
+    while true do
+        local a, b, token = string.find(low, "%f[%a]phase%f[%A]%s*(%w+)%f[%W]", pos)
+        if not a then break end
+        local num = phaseNumber(token)
+        if num then starts[#starts + 1] = { a = a, b = b, n = num } end
+        pos = b + 1
+    end
+    -- the same number can be mentioned again ("move to Phase 2 when..."): keep the first mention of each
+    local seen, ph = {}, {}
+    for _, st in ipairs(starts) do
+        if not seen[st.n] then seen[st.n] = true; ph[#ph + 1] = st end
+    end
+    if #ph < 2 then return nil end
+    -- a phase runs to the NEXT DISTINCT phase (re-mentions like "Phase 1 ends when..." stay inside it)
+    local function stopAt(from, nextPhase)
+        local e = nextPhase or (#text + 1)
+        for _, key in ipairs({ "branch", "4%s*service", "service support", "5%s*command", "command and signal" }) do
+            local k = string.find(low, key, from)
+            if k and k < e then e = k end
+        end
+        return e
+    end
+    local plan = { phases = {}, branches = {} }
+    local ia = string.find(low, "intent", 1, true)
+    if ia then
+        local seg = string.sub(text, ia, ia + 300)
+        plan.intent = (string.match(seg, "^[Ii][Nn][Tt][Ee][Nn][Tt]%s*[-:]?%s*([^%.]+)") or ""):gsub("^%s+", "")
+        local es = string.match(text, "[Ee]nd state%s*[-:]?%s*([^%.]+)")
+        if es and es ~= "" then plan.intent = plan.intent .. "; end state: " .. es end
+    end
+    for k, st in ipairs(ph) do
+        local seg = string.sub(text, st.b + 1, stopAt(st.b + 1, ph[k + 1] and ph[k + 1].a) - 1)
+        -- #524 "PHASE 1 (FORM): ..." names the phase in brackets; take it, and keep it out of the tasks
+        local pname = string.match(seg, "^%s*%(([%a %-]+)%)")
+        if pname then seg = seg:gsub("^%s*%([%a %-]+%)%s*[-:]?", " ", 1) end
+        local name = pname or string.match(seg, "^%s*([%a ]-)%s*[-:]") or string.match(seg, "^%s*(%a+)") or ("phase " .. st.n)
+        local lseg = string.lower(seg)
+        local dw = nil
+        for _, key in ipairs({ "ends when", "done when", "complete when", "until" }) do
+            local d = string.find(lseg, key, 1, true)
+            if d then dw = (string.match(string.sub(seg, d + #key), "^%s*([^%.]+)")) break end
+        end
+        local body = seg
+        if dw then
+            local d2 = string.find(lseg, "ends when", 1, true) or string.find(lseg, "done when", 1, true)
+            if d2 then body = string.sub(seg, 1, d2 - 1) end
+            -- the "Phase 1" that introduced "ends when" belongs to that sentence, not to the tasks
+            body = body:gsub("(%f[%a][Pp][Hh][Aa][Ss][Ee]%f[%A]%s*)(%w+)%s*$", function(prefix, token)
+                return phaseNumber(token) and "" or (prefix .. token)
+            end)
+        end
+        plan.phases[#plan.phases + 1] = {
+            name = (name ~= "" and name or ("phase " .. st.n)):gsub("^%s+", ""):gsub("%s+$", ""),
+            status = (k == 1) and "active" or "pending",
+            tasks = body:gsub("^%s*[%a ]-%s*[-:]%s*", "", 1),
+            done_when = dw,
+        }
+    end
+    local ba = string.find(low, "branch", 1, true)
+    if ba then
+        local seg = string.sub(text, ba, stopAt(ba + 6) - 1)
+        local w, t = string.match(seg, "[Ii]f%s+(.-),%s*(.-)%.?%s*$")
+        if w then plan.branches[1] = { ["when"] = w, ["then"] = t } end
+    end
+    return plan
+end
+"""
+
+NEW_UIX_PLAN = r"""function AI_Influence.PlanFromOrderText(text)
+    text = tostring(text or "")
+    -- RU: the player's order may be written in Russian ("Фаза 1: ... Фаза 2: ...", "Замысел: ...",
+    -- "если ..., то ..."). string.lower is not safe for Cyrillic (it is byte-wise and depends on the C
+    -- locale), so lower it the same UTF-8-safe way the governor reader does (offsets unchanged) and read
+    -- the Russian keys beside the English ones. The plan shape is unchanged: FlattenPlan still writes
+    -- PHASE N ... in English, so every reader keeps working.
+    -- NOTE: the governor reader's ruLowerGov is local to its own do-block (not visible here), so this
+    -- function carries its own copy: ASCII + Cyrillic byte-wise lower case, length and offsets unchanged.
+    local function _ruLow(s)
+        s = tostring(s or "")
+        s = s:gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end)
+        s = s:gsub("\208([\144-\159])", function(c) return "\208" .. string.char(c:byte() + 32) end)
+        s = s:gsub("\208([\160-\175])", function(c) return "\209" .. string.char(c:byte() - 32) end)
+        s = s:gsub("\208\129", "\209\145")
+        return s
+    end
+    local low = _ruLow(text)
+    -- Batch221 F1: players write "Phase one" as well as "Phase 1". Read whole tokens,
+    -- preserving original offsets/body; never rewrite the player's prose or invent another phase.
+    local numbers = { one = 1, two = 2, three = 3, four = 4, five = 5, six = 6, seven = 7, eight = 8, nine = 9 }
+    local function phaseNumber(token)
+        return token:match("^%d+$") and tonumber(token) or numbers[token:lower()]
+    end
+    local starts = {}
+    local pos = 1
+    while true do
+        local a, b, token = string.find(low, "%f[%a]phase%f[%A]%s*(%w+)%f[%W]", pos)
+        if not a then break end
+        local num = phaseNumber(token)
+        if num then starts[#starts + 1] = { a = a, b = b, n = num } end
+        pos = b + 1
+    end
+    -- RU: "Фаза 1" / "Этап 1" - a Russian order numbers its phases the same way
+    for _, key in ipairs({ "фаза", "этап" }) do
+        local p2 = 1
+        while true do
+            local a, b, num = string.find(low, key .. "%s*(%d+)", p2)
+            if not a then break end
+            local prev = (a > 1) and string.byte(low, a - 1) or 0
+            if not (prev >= 208 or (prev >= 65 and prev <= 90) or (prev >= 97 and prev <= 122)) then
+                starts[#starts + 1] = { a = a, b = b, n = tonumber(num) }
+            end
+            p2 = b + 1
+        end
+    end
+    table.sort(starts, function(x, y) return x.a < y.a end)
+    -- the same number can be mentioned again ("move to Phase 2 when..."): keep the first mention of each
+    local seen, ph = {}, {}
+    for _, st in ipairs(starts) do
+        if not seen[st.n] then seen[st.n] = true; ph[#ph + 1] = st end
+    end
+    if #ph < 2 then return nil end
+    -- a phase runs to the NEXT DISTINCT phase (re-mentions like "Phase 1 ends when..." stay inside it)
+    local function stopAt(from, nextPhase)
+        local e = nextPhase or (#text + 1)
+        for _, key in ipairs({ "branch", "4%s*service", "service support", "5%s*command", "command and signal",
+                               "план б", "ветка", "4%.?%s*служба", "служба и обеспечение", "5%.?%s*командование", "командование и связь" }) do
+            local k = string.find(low, key, from)
+            if k and k < e then e = k end
+        end
+        return e
+    end
+    local plan = { phases = {}, branches = {} }
+    local ia = string.find(low, "intent", 1, true)
+    if not ia then ia = string.find(low, "замысел", 1, true) end
+    if ia then
+        local seg = string.sub(text, ia, ia + 300)
+        -- the window is cut by bytes: never leave half a Cyrillic letter at its end
+        do
+            local n = #seg
+            local i = n
+            while i > 0 and seg:byte(i) >= 0x80 and seg:byte(i) < 0xC0 do i = i - 1 end
+            if i > 0 and seg:byte(i) >= 0xC0 then
+                local b = seg:byte(i)
+                local need = (b >= 0xF0) and 3 or (b >= 0xE0) and 2 or 1
+                if n - i < need then seg = seg:sub(1, i - 1) end
+            end
+        end
+        plan.intent = (string.match(seg, "^[Ii][Nn][Tt][Ee][Nn][Tt]%s*[-:]?%s*([^%.]+)") or ""):gsub("^%s+", "")
+        if plan.intent == "" then
+            -- RU: "Замысел: <one sentence>"
+            local rest = string.sub(text, ia + #"замысел"):gsub("^%s*[-:]*%s*", "")
+            plan.intent = (rest:match("^([^%.]+)") or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        end
+        local es = string.match(text, "[Ee]nd state%s*[-:]?%s*([^%.]+)")
+        if es and es ~= "" then plan.intent = plan.intent .. "; end state: " .. es end
+    end
+    for k, st in ipairs(ph) do
+        local seg = string.sub(text, st.b + 1, stopAt(st.b + 1, ph[k + 1] and ph[k + 1].a) - 1)
+        -- #524 "PHASE 1 (FORM): ..." names the phase in brackets; take it, and keep it out of the tasks
+        local pname = string.match(seg, "^%s*%(([%a %-]+)%)")
+        if pname then seg = seg:gsub("^%s*%([%a %-]+%)%s*[-:]?", " ", 1) end
+        local name = pname or string.match(seg, "^%s*([%a ]-)%s*[-:]") or string.match(seg, "^%s*(%a+)")
+        -- RU: "Фаза 1 (Сбор): ..." / "Фаза 1: сбор у шахтёров" - %a is ASCII only, so read the name whole
+        if not name or name == "" then
+            local cyr = string.match(seg, "^%s*%(([^%)]-)%)")
+            if cyr then pname = cyr; seg = seg:gsub("^%s*%([^%)]-%)%s*[-:]?", " ", 1); name = cyr end
+        end
+        if not name or name == "" then
+            local fseg = seg:gsub("^%s*[-:]%s*", "")
+            local first = string.match(fseg, "^%s*([^%-%:;,%.]+)")
+            if first and #first <= 60 then name = first end
+        end
+        name = name or ("phase " .. st.n)
+        local lseg = _ruLow(seg)
+        local dw = nil
+        local dwKey
+        for _, key in ipairs({ "ends when", "done when", "complete when", "until",
+                               "готово когда", "конец когда", "завершено когда", "пока не" }) do
+            local d = string.find(lseg, key, 1, true)
+            if d then dw = (string.match(string.sub(seg, d + #key), "^%s*([^%.]+)")); dwKey = key break end
+        end
+        local body = seg
+        if dw then
+            local d2 = string.find(lseg, dwKey, 1, true)
+            if d2 then body = string.sub(seg, 1, d2 - 1) end
+            -- the "Phase 1" that introduced "ends when" belongs to that sentence, not to the tasks
+            body = body:gsub("(%f[%a][Pp][Hh][Aa][Ss][Ee]%f[%A]%s*)(%w+)%s*$", function(prefix, token)
+                return phaseNumber(token) and "" or (prefix .. token)
+            end)
+        end
+        plan.phases[#plan.phases + 1] = {
+            name = (name ~= "" and name or ("phase " .. st.n)):gsub("^%s+", ""):gsub("%s+$", ""),
+            status = (k == 1) and "active" or "pending",
+            tasks = body:gsub("^%s*[%a ]-%s*[-:]%s*", "", 1),
+            done_when = dw,
+        }
+    end
+    local ba = string.find(low, "branch", 1, true)
+    if not ba then ba = string.find(low, "план б", 1, true) end
+    if not ba then ba = string.find(low, "ветка", 1, true) end
+    if not ba then
+        -- RU: "если <условие>, то <действие>" is the branch even without the word "ветка"
+        local e = string.find(low, "если", 1, true)
+        if e then
+            local tail = string.sub(low, e)
+            if string.find(tail, ", то", 1, true) or string.find(tail, " то ", 1, true) then ba = e end
+        end
+    end
+    if ba then
+        local seg = string.sub(text, ba, stopAt(ba + 6) - 1)
+        local w, t = string.match(seg, "[Ii]f%s+(.-),%s*(.-)%.?%s*$")
+        if not w then
+            -- RU: "если <условие>, то <действие>" (or "Если ... то ..." without a comma)
+            w, t = string.match(seg, "[Ее]сли%s+(.-)[,%s]+то%s*(.-)%.?%s*$")
+            if not w then w, t = string.match(seg, "[Ее]сли%s+(.-),%s*(.-)%.?%s*$") end
+        end
+        -- the branch belongs to EXECUTION: drop the SUPPORT / COMMAND sections that follow a composed SMESC order
+        if t then
+            t = t:gsub("%s+[Ss][Uu][Pp][Pp][Oo][Rr][Tt]%s*%-.*$", "")
+            t = t:gsub("%s+[Cc][Oo][Mm][Mm][Aa][Nn][Dd]%s*%-.*$", "")
+        end
+        if w then plan.branches[1] = { ["when"] = w, ["then"] = t } end
+    end
+    return plan
+end
+"""
+
+ORIG_DOC_BRANCH = r"""function AI_Influence.DocBranch(scope)
+    local s = tostring(scope or ""):lower()
+    for _, b in ipairs(AI_Influence.DOC_BRANCHES) do if b == s then return b end end
+    return BRANCH_ALIAS[s] or "command"
+end
+"""
+
+NEW_DOC_BRANCH_RU = r"""-- RU: the same branches under their Russian names ("боевая: никогда не преследовать...")
+local BRANCH_RU = { ["командование"] = "command", ["общая"] = "command", ["боевая"] = "combat", ["бой"] = "combat",
+    ["наступление"] = "offensive", ["атака"] = "offensive", ["оборона"] = "defensive", ["защита"] = "defensive",
+    ["снабжение"] = "supply", ["торговля"] = "supply", ["добыча"] = "extraction", ["строительство"] = "construction",
+    ["разведка"] = "recon" }
+-- UTF-8-safe lower: string.lower is byte-wise and leaves Cyrillic alone in the game (or mangles it elsewhere)
+local function docLower(s)
+    s = tostring(s or "")
+    s = s:gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end)
+    s = s:gsub("\208([\144-\159])", function(c) return "\208" .. string.char(c:byte() + 32) end)   -- A-P
+    s = s:gsub("\208([\160-\175])", function(c) return "\209" .. string.char(c:byte() - 32) end)   -- R-YA
+    s = s:gsub("\208\129", "\209\145")   -- YO
+    return s
+end"""
+
+ORIG_DOC_ADD_LINE = r"""    if sc and AI_Influence.DOC_SCOPES[sc:lower()] then scope, t = sc:lower(), rest end"""
+
+NEW_DOC_ADD_RU = r"""    if scope == "general" then
+        -- RU: a Russian heading ("боевая: ...", "разведка: ...") names the branch too
+        local rsc, rrest = t:match("^([^%s:]+)%s*:%s*(.+)$")
+        local b = rsc and BRANCH_RU[docLower(rsc)]
+        if b then scope, t = b, rrest end
+    end"""
+
+NEW_DOC_FENCE_NORM = r"""-- RU: the same fences in Russian ("никогда не входить в Бездна", "держаться подальше от ...")
+local FENCE_PATTERNS_RU = { "^никогда не входить в (.+)$", "^не входить в (.+)$", "^не заходить в (.+)$",
+    "^никогда не заходить в (.+)$", "^никогда не лететь в (.+)$", "^не лететь в (.+)$",
+    "^держаться подальше от (.+)$", "^держитесь подальше от (.+)$", "^никогда не в (.+)$",
+    "^никаких кораблей в (.+)$", "^не посылать корабли в (.+)$", "^не отправлять корабли в (.+)$",
+    "^не входить в сектор (.+)$", "^никогда не входить в сектор (.+)$", "^избегать (.+)$" }
+local function normSec(s)
+    s = docLower(s):gsub("[%.!;,]+$", ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("^the ", ""):gsub("%s+sector$", "")
+    return s
+end"""
+
+ORIG_DOC_NORMSEC = r"""local function normSec(s)
+    s = tostring(s or ""):lower():gsub("[%.!;,]+$", ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("^the ", ""):gsub("%s+sector$", "")
+    return s
+end"""
+
+ORIG_DOC_CLAUSE = r"""function AI_Influence.DocClauseParse(text, sectors)
+    local t = normSec(text)
+    for _, pat in ipairs(FENCE_PATTERNS) do
+        local place = t:match(pat)
+        if place then
+            place = normSec(place)
+            for _, s in ipairs(sectors or {}) do
+                if normSec(s) == place then return { kind = "geofence", sector = s, text = tostring(text) } end
+            end
+            return nil   -- a fence on a place we cannot name exactly blocks nothing
+        end
+    end
+    return nil
+end
+"""
+
+NEW_DOC_CLAUSE = r"""function AI_Influence.DocClauseParse(text, sectors)
+    local t = normSec(text)
+    for _, pat in ipairs(FENCE_PATTERNS) do
+        local place = t:match(pat)
+        if place then
+            place = normSec(place)
+            for _, s in ipairs(sectors or {}) do
+                if normSec(s) == place then return { kind = "geofence", sector = s, text = tostring(text) } end
+            end
+            return nil   -- a fence on a place we cannot name exactly blocks nothing
+        end
+    end
+    -- RU: Russian fences (case-insensitive, the sector name is compared in lower case too)
+    local tr = docLower(t)
+    for _, pat in ipairs(FENCE_PATTERNS_RU) do
+        local place = tr:match(pat)
+        if place then
+            place = normSec(docLower(place)):gsub("^сектор%s+", ""):gsub("%s+сектор$", "")
+            for _, s in ipairs(sectors or {}) do
+                if docLower(normSec(s)) == place then return { kind = "geofence", sector = s, text = tostring(text) } end
+            end
+            return nil   -- a fence on a place we cannot name exactly blocks nothing
+        end
+    end
+    return nil
+end
+"""
+
+ORIG_DOC_FENCEPLACE = r"""function AI_Influence.DocFencePlace(text)
+    local t = normSec(text)
+    for _, pat in ipairs(FENCE_PATTERNS) do
+        local place = t:match(pat)
+        if place then return normSec(place) end
+    end
+    return nil
+end
+"""
+
+NEW_DOC_FENCEPLACE = r"""function AI_Influence.DocFencePlace(text)
+    local t = normSec(text)
+    for _, pat in ipairs(FENCE_PATTERNS) do
+        local place = t:match(pat)
+        if place then return normSec(place) end
+    end
+    local tr = docLower(t)
+    for _, pat in ipairs(FENCE_PATTERNS_RU) do
+        local place = tr:match(pat)
+        if place then return (normSec(docLower(place)):gsub("^сектор%s+", ""):gsub("%s+сектор$", "")) end
+    end
+    return nil
+end
+"""
+
+ORIG_DOC_OVERRIDE = r"""function AI_Influence.DocOverride(said)
+    local t = " " .. tostring(said or ""):lower() .. " "
+    for _, k in ipairs({ "override doctrine", "override the doctrine", "override our doctrine", "regardless of doctrine", "regardless of our doctrine",
+                         "ignore doctrine", "ignore the doctrine", "despite doctrine", "despite our doctrine", "doctrine aside", "set doctrine aside" }) do
+        if t:find(k, 1, true) then return true end
+    end
+    return false
+end
+"""
+
+NEW_DOC_OVERRIDE = r"""function AI_Influence.DocOverride(said)
+    local t = " " .. tostring(said or ""):lower() .. " "
+    for _, k in ipairs({ "override doctrine", "override the doctrine", "override our doctrine", "regardless of doctrine", "regardless of our doctrine",
+                         "ignore doctrine", "ignore the doctrine", "despite doctrine", "despite our doctrine", "doctrine aside", "set doctrine aside" }) do
+        if t:find(k, 1, true) then return true end
+    end
+    -- RU: "несмотря на доктрину", "игнорируй доктрину", "вопреки доктрине", "отменить доктрину"
+    local tr = docLower(said)
+    for _, k in ipairs({ "несмотря на доктрину", "несмотря на нашу доктрину", "вопреки доктрине", "вопреки нашей доктрине",
+                         "игнорируй доктрину", "игнорировать доктрину", "отменить доктрину", "отмени доктрину", "доктрина не важна" }) do
+        if tr:find(k, 1, true) then return true end
+    end
+    return false
+end
+"""
+
+# ---- localization03: Russian readers for the battle order (SMESC) and the doctrine document ----
+
+# ---- приказ, написанный моделью JSON-ом внутри текста reply (localization03) ----
+ORIG_PROV_ORDERS = """        .. ' CLEARLY given you one of these orders in this exchange, also include'"""
+NEW_PROV_ORDERS = """        .. ' CLEARLY given you one of these orders in this exchange, also include'
+        .. ' "orders" as a field of its OWN at the top level of the same JSON, beside "reply" -'"""
+
+ORIG_PROV_REPLY = """        .. ' the ONLY thing the player hears. It is never a status line, a confirmation or a receipt.'
+        .. ' Even when you are also taking an action, SPEAK first - react to it, have an opinion,'
+        .. ' sound like someone with a stake in what is happening>",'"""
+NEW_PROV_REPLY = """        .. ' the ONLY thing the player hears. It is never a status line, a confirmation or a receipt.'
+        .. ' It carries NO JSON, field names or brackets: an order goes in the "orders" field, never in reply.'
+        .. ' Even when you are also taking an action, SPEAK first - react to it, have an opinion,'
+        .. ' sound like someone with a stake in what is happening>",'"""
+
+ORIG_UIX_ORDERS_TEXT = """function AI_Influence.ParseStructuredReply(raw)"""
+NEW_UIX_ORDERS_TEXT = r"""-- RU: the model sometimes writes the order JSON into the "reply" TEXT instead of the "orders" field
+-- (live 2026-12-30: "Отдано. Иду в общий удар... {\"orders\":[{\"verb\":\"engage\",...}]}" - the step
+-- never ran and the raw JSON was read out in the chat). Read the first balanced {...} that carries
+-- "orders" and decodes; the order then runs as if it had been in the field, and the text is cleaned.
+function AI_Influence.OrdersJsonSpan(s)
+    s = tostring(s or "")
+    if not s:find('"orders"', 1, true) then return nil end
+    local dec = json and json.decode
+    if not dec then return nil end
+    local n = #s
+    for i = 1, n do
+        if s:sub(i, i) == "{" then
+            local depth, inStr, esc = 0, false, false
+            for j = i, n do
+                local c = s:sub(j, j)
+                if inStr then
+                    if esc then esc = false
+                    elseif c == "\\" then esc = true
+                    elseif c == '"' then inStr = false end
+                elseif c == '"' then inStr = true
+                elseif c == "{" then depth = depth + 1
+                elseif c == "}" then
+                    depth = depth - 1
+                    if depth == 0 then
+                        local frag = s:sub(i, j)
+                        if frag:find('"orders"', 1, true) then
+                            local ok, obj = pcall(dec, frag)
+                            if ok and type(obj) == "table" and type(obj.orders) == "table" then return i, j end
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+-- the orders a reply text carries (a reply seen inside a JSON string has its quotes escaped)
+function AI_Influence.OrdersInText(s)
+    s = tostring(s or "")
+    if not s:find('"orders"', 1, true) then
+        local un = s:gsub('\\"', '"')
+        if un == s then return nil end
+        s = un
+    end
+    local a, b = AI_Influence.OrdersJsonSpan(s)
+    if not a then return nil end
+    local ok, obj = pcall(json.decode, s:sub(a, b))
+    if ok and type(obj) == "table" and type(obj.orders) == "table" then return obj.orders end
+    return nil
+end
+-- the same text without that JSON block
+function AI_Influence.StripOrdersJson(s)
+    s = tostring(s or "")
+    local a, b = AI_Influence.OrdersJsonSpan(s)
+    if not a then return s end
+    local out = s:sub(1, a - 1):gsub("%s+$", "")
+    local tail = s:sub(b + 1):gsub("^%s+", "")
+    if out ~= "" and tail ~= "" then out = out .. " " end
+    local r = (out .. tail):gsub("^%s+", "")
+    return (r:gsub("%s+$", ""))
+end
+
+"""
+
+ORIG_UIX_ORDERS_STRIP = """        local order = (type(obj.order) == "string" and obj.order ~= "") and obj.order or nil
+        return obj.reply, updates, topics, commitment, persona, order, false"""
+NEW_UIX_ORDERS_STRIP = """        local order = (type(obj.order) == "string" and obj.order ~= "") and obj.order or nil
+        -- RU: the order JSON must not be read out in the chat: strip it when it landed in the reply text
+        local rep = obj.reply
+        if type(obj.orders) ~= "table" then
+            local clean = AI_Influence.StripOrdersJson(rep)
+            if clean ~= rep then
+                log("ORDERS - the reply text carried the order JSON; stripped from the spoken line")
+                rep = clean
+            end
+        end
+        return rep, updates, topics, commitment, persona, order, false"""
+
+ORIG_UIX_ORDERS_FROM_REPLY = """                local oko, objo = AI_Influence.DecodeReplyJson(raw)
+                local olist = (oko and type(objo) == "table" and type(objo.orders) == "table") and objo.orders or nil"""
+NEW_UIX_ORDERS_FROM_REPLY = """                local oko, objo = AI_Influence.DecodeReplyJson(raw)
+                local olist = (oko and type(objo) == "table" and type(objo.orders) == "table") and objo.orders or nil
+                if not olist then
+                    -- RU: the model wrote the order JSON into the reply text instead of the "orders" field -
+                    -- read it from there (live 2026-12-30) so the order still runs
+                    local _src = (oko and type(objo) == "table" and type(objo.reply) == "string") and objo.reply or raw
+                    local _in = AI_Influence.OrdersInText and AI_Influence.OrdersInText(_src)
+                    if _in then
+                        olist = _in
+                        log("ORDERS - read from the reply text (the model wrote the JSON there, not in the orders field)")
+                    end
+                end"""
+
+RU_PATCHES = [
+        {
+            "id": "uix_plan_ru",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_PLAN,
+            "content": NEW_UIX_PLAN,
+            "marker": "local function _ruLow(s)",
+            "required": False,
+            "description": "aic_uix.lua: PlanFromOrderText reads a Russian battle order (Фаза/Этап, Замысел, План Б/Ветка, если ... то ..., готово когда) with a UTF-8-safe lower case and a safe 300-byte window",
+        },
+        {
+            "id": "doc_ru_lower",
+            "file": "ui/addons/ai_influence_chat/aic_doctrine.lua",
+            "kind": "insert_after",
+            "anchor": ORIG_DOC_BRANCH,
+            "content": "\n" + NEW_DOC_BRANCH_RU + "\n",
+            "marker": "local BRANCH_RU =",
+            "required": False,
+            "description": "aic_doctrine.lua: Russian branch names (боевая:, разведка:, ...) and a UTF-8-safe docLower",
+        },
+        {
+            "id": "doc_ru_add",
+            "file": "ui/addons/ai_influence_chat/aic_doctrine.lua",
+            "kind": "insert_after",
+            "anchor": ORIG_DOC_ADD_LINE,
+            "content": "\n" + NEW_DOC_ADD_RU,
+            "marker": "BRANCH_RU[docLower(rsc)]",
+            "required": False,
+            "description": "aic_doctrine.lua: DocAdd takes the branch from a Russian heading",
+        },
+        {
+            "id": "doc_ru_fence_norm",
+            "file": "ui/addons/ai_influence_chat/aic_doctrine.lua",
+            "kind": "replace",
+            "anchor": ORIG_DOC_NORMSEC,
+            "content": NEW_DOC_FENCE_NORM,
+            "marker": "FENCE_PATTERNS_RU",
+            "required": False,
+            "description": "aic_doctrine.lua: Russian geofence patterns and normSec lowering Cyrillic safely",
+        },
+        {
+            "id": "doc_ru_clause",
+            "file": "ui/addons/ai_influence_chat/aic_doctrine.lua",
+            "kind": "replace",
+            "anchor": ORIG_DOC_CLAUSE,
+            "content": NEW_DOC_CLAUSE,
+            "marker": "docLower(normSec(s)) == place",
+            "required": False,
+            "description": "aic_doctrine.lua: DocClauseParse reads a Russian geofence (никогда не входить в <сектор>, держитесь подальше от <сектор>)",
+        },
+        {
+            "id": "doc_ru_fenceplace",
+            "file": "ui/addons/ai_influence_chat/aic_doctrine.lua",
+            "kind": "replace",
+            "anchor": ORIG_DOC_FENCEPLACE,
+            "content": NEW_DOC_FENCEPLACE,
+            "marker": "if place then return (normSec(docLower(place))",
+            "required": False,
+            "description": "aic_doctrine.lua: DocFencePlace names the place of a Russian geofence too (blocks-nothing warning)",
+        },
+        {
+            "id": "doc_ru_override",
+            "file": "ui/addons/ai_influence_chat/aic_doctrine.lua",
+            "kind": "replace",
+            "anchor": ORIG_DOC_OVERRIDE,
+            "content": NEW_DOC_OVERRIDE,
+            "marker": "docLower(said)",
+            "required": False,
+            "description": "aic_doctrine.lua: DocOverride lifts the doctrine guard on Russian words (несмотря на доктрину, игнорируй доктрину, вопреки доктрине)",
+        },
+        {
+            "id": "prov_orders_field",
+            "file": "ui/addons/ai_influence_chat/aic_providers.lua",
+            "kind": "replace",
+            "anchor": ORIG_PROV_ORDERS,
+            "content": NEW_PROV_ORDERS,
+            "marker": "as a field of its OWN at the top level of the same JSON",
+            "required": False,
+            "description": "aic_providers.lua: \"orders\" is a top-level field beside \"reply\", never inside the reply text",
+        },
+        {
+            "id": "prov_reply_no_json",
+            "file": "ui/addons/ai_influence_chat/aic_providers.lua",
+            "kind": "replace",
+            "anchor": ORIG_PROV_REPLY,
+            "content": NEW_PROV_REPLY,
+            "marker": "It carries NO JSON, field names or brackets",
+            "required": False,
+            "description": "aic_providers.lua: the reply carries no JSON, field names or brackets",
+        },
+        {
+            "id": "uix_orders_in_text",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "insert_before",
+            "anchor": ORIG_UIX_ORDERS_TEXT,
+            "content": NEW_UIX_ORDERS_TEXT,
+            "marker": "function AI_Influence.OrdersInText",
+            "required": False,
+            "description": "aic_uix.lua: OrdersInText/StripOrdersJson - read the order JSON the model wrote into the reply text",
+        },
+        {
+            "id": "uix_orders_strip",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_ORDERS_STRIP,
+            "content": NEW_UIX_ORDERS_STRIP,
+            "marker": "the reply text carried the order JSON; stripped from the spoken line",
+            "required": False,
+            "description": "aic_uix.lua: ParseStructuredReply strips the order JSON out of the spoken reply",
+        },
+        {
+            "id": "uix_orders_from_reply",
+            "file": "ui/addons/ai_influence_chat/aic_uix.lua",
+            "kind": "replace",
+            "anchor": ORIG_UIX_ORDERS_FROM_REPLY,
+            "content": NEW_UIX_ORDERS_FROM_REPLY,
+            "marker": "read from the reply text (the model wrote the JSON there",
+            "required": False,
+            "description": "aic_uix.lua: orders read from the reply text still run when the model did not use the orders field",
+        },
+    ]
+DATA["patches"].extend(RU_PATCHES)
 
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 with open(OUT, 'w', encoding='utf-8') as f:

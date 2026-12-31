@@ -3004,11 +3004,22 @@ function AI_Influence.EndConversationFromBack(m)
     local ev = rawget(_G, "AddUITriggeredEvent")
     if ev then pcall(ev, "ai_influence", "conv_end", {}) end
     local H = rawget(_G, "Helper")
-    if H and H.closeMenu then pcall(H.closeMenu, m, nil, false, false) end
-    local uc = rawget(_G, "UnsuspendConversation")
-    if uc then pcall(uc) end
+    -- RU: hand CancelConversation to the engine as the DEFERRED result of closeMenu (the same thing
+    -- vanilla closeMenuAndCancel does, but with allowAutoMenu = false so the action wheel does not come
+    -- back under the closed chat). The old immediate CancelConversation() ran before the menu was gone
+    -- and the standard action menu stayed open after Back.
+    local cm = rawget(_G, "closeMenu")
     local cc = rawget(_G, "CancelConversation")
-    if cc then pcall(cc) end
+    if cm and cc then
+        pcall(cm, m, cc, false)
+    elseif H and H.closeMenu then
+        pcall(H.closeMenu, m, nil, false, false)
+    end
+    if not (cm and cc) then
+        local uc = rawget(_G, "UnsuspendConversation")
+        if uc then pcall(uc) end
+        if cc then pcall(cc) end
+    end
     if AI_Influence.RuDiag then pcall(AI_Influence.RuDiag, "back: conversation ended (menu=" .. tostring(m and m.name) .. ")") end
 end
 
